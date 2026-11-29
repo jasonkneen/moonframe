@@ -121,10 +121,12 @@ pub(crate) fn bind_keys(cx: &mut App) {
 }
 
 /// The menu bar: the app menu (About, Check for Updates and Beta Releases
-/// when the app names its repository, Quit), the shell's `menus`, then
-/// View, into which a shell menu called View merges, and the shell's
-/// Window and Help. View's Components… opens the gallery, which lists
-/// every component itself.
+/// when the app names its repository, Quit), Edit, the shell's `menus`,
+/// then View, and the shell's Window and Help. A shell menu called Edit or
+/// View merges into Moonframe's and puts it where the shell lists it; Edit
+/// otherwise follows a shell File menu or the app menu, and View follows
+/// the shell's other menus. View's Components… opens the gallery, which
+/// lists every component itself.
 /// Outside Developer Mode only what the app's users need shows: no
 /// Components…, Inspect Element, Reload Modules, Undo and Redo of
 /// changes to the app's files, or Slow Animations.
@@ -164,18 +166,34 @@ pub(crate) fn menus(shell: &[AppMenu]) -> Vec<Menu> {
     }
     app_items.push(MenuItem::action(format!("Quit {title}"), Quit));
     let mut bar = vec![Menu::new(title.clone()).items(app_items)];
-    let mut view_items = Vec::new();
+    // The shell's menus in its order, with Edit and View held as places
+    // filled in below.
+    let mut middle = Vec::new();
+    let mut edit = (None, edit_items());
+    let mut view = (None, Vec::new());
     // Window and Help go last, after View, as macOS orders them.
     let mut last = Vec::new();
     for menu in shell {
         let items = shell_items(menu);
-        if menu.title == "View" {
-            view_items.extend(items);
-            view_items.push(MenuItem::separator());
-        } else if matches!(menu.title.as_str(), "Window" | "Help") {
-            last.push(Menu::new(menu.title.clone()).items(items));
-        } else {
-            bar.push(Menu::new(menu.title.clone()).items(items));
+        match menu.title.as_str() {
+            "Edit" => {
+                if edit.0.is_none() {
+                    edit.0 = Some(middle.len());
+                    middle.push(None);
+                }
+                edit.1.push(MenuItem::separator());
+                edit.1.extend(items);
+            },
+            "View" => {
+                if view.0.is_none() {
+                    view.0 = Some(middle.len());
+                    middle.push(None);
+                }
+                view.1.extend(items);
+                view.1.push(MenuItem::separator());
+            },
+            "Window" | "Help" => last.push(Menu::new(menu.title.clone()).items(items)),
+            _ => middle.push(Some(Menu::new(menu.title.clone()).items(items))),
         }
     }
     let shown = APPEARANCE.get();
@@ -187,29 +205,69 @@ pub(crate) fn menus(shell: &[AppMenu]) -> Vec<Menu> {
     .map(|(label, appearance)| {
         MenuItem::action(label, SetAppearance { appearance }).checked(appearance == shown)
     });
+    let mut view_items = view.1;
     view_items.extend([
         MenuItem::submenu(Menu::new("Appearance").items(appearances)),
         MenuItem::action("Themes…", ShowThemes),
         MenuItem::action("Toggle Dark Mode", ToggleTheme),
     ]);
-    if crate::release() {
-        bar.push(Menu::new("View").items(view_items));
-        bar.extend(last);
-        return bar;
+    if !crate::release() {
+        view_items.extend([
+            MenuItem::separator(),
+            MenuItem::action("Components…", BrowseComponents),
+            MenuItem::action("Reload Modules", Reload),
+            MenuItem::action("Undo Last Change", UndoChange),
+            MenuItem::action("Redo Change", RedoChange),
+            MenuItem::action("Inspect Element", Inspect),
+            MenuItem::action("Developer Tools", ToggleDevtools),
+            MenuItem::action("Slow Animations", ToggleSlowAnimations)
+                .checked(crate::motion::is_slow()),
+        ]);
     }
-    view_items.extend([
-        MenuItem::separator(),
-        MenuItem::action("Components…", BrowseComponents),
-        MenuItem::action("Reload Modules", Reload),
-        MenuItem::action("Undo Last Change", UndoChange),
-        MenuItem::action("Redo Change", RedoChange),
-        MenuItem::action("Inspect Element", Inspect),
-        MenuItem::action("Developer Tools", ToggleDevtools),
-        MenuItem::action("Slow Animations", ToggleSlowAnimations).checked(crate::motion::is_slow()),
-    ]);
-    bar.push(Menu::new("View").items(view_items));
+    // Edit follows a shell File menu, as macOS orders them, or the app menu.
+    let edit_at = edit.0.unwrap_or_else(|| {
+        let file = middle
+            .iter()
+            .position(|menu| menu.as_ref().is_some_and(|menu| menu.name == "File"));
+        let at = file.map_or(0, |at| at + 1);
+        middle.insert(at, None);
+        // A place it went before moved along.
+        if let Some(view) = view.0.as_mut()
+            && *view >= at
+        {
+            *view += 1;
+        }
+        at
+    });
+    let view_at = view.0.unwrap_or_else(|| {
+        middle.push(None);
+        middle.len() - 1
+    });
+    if let Some(place) = middle.get_mut(edit_at) {
+        *place = Some(Menu::new("Edit").items(edit.1));
+    }
+    if let Some(place) = middle.get_mut(view_at) {
+        *place = Some(Menu::new("View").items(view_items));
+    }
+    bar.extend(middle.into_iter().flatten());
     bar.extend(last);
     bar
+}
+
+/// The standard Edit menu: text fields take these as they take their
+/// keys, and on macOS a native view with focus (a web page) takes them
+/// through the responder chain.
+fn edit_items() -> Vec<MenuItem> {
+    use gpui_kit::{OsAction, component::input};
+    vec![
+        MenuItem::os_action("Undo", input::Undo, OsAction::Undo),
+        MenuItem::os_action("Redo", input::Redo, OsAction::Redo),
+        MenuItem::separator(),
+        MenuItem::os_action("Cut", input::Cut, OsAction::Cut),
+        MenuItem::os_action("Copy", input::Copy, OsAction::Copy),
+        MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
+        MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll),
+    ]
 }
 
 /// A shell menu's items, each sending its id when chosen.
@@ -292,8 +350,36 @@ pub(crate) fn bind_menu_keys(shell: &[AppMenu], cx: &mut App) {
             }
         }
     }
+    // Each item's key, bound to the item itself in a context no element
+    // has, so the menu bar shows the key beside it; the key itself still
+    // runs [`MenuKey`]. Kept for the app's life too: an item a reload took
+    // away runs nothing, and one whose key a reload changed shows the
+    // new key from the next launch.
+    thread_local! {
+        static LABELLED: std::cell::RefCell<std::collections::BTreeSet<(String, String)>> =
+            const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
+    }
+    for menu in shell {
+        for entry in &menu.items {
+            let MenuEntry::Item(item) = entry else {
+                continue;
+            };
+            let Some(chord) = item.shortcut.as_ref().filter(|chord| !chord.types_text()) else {
+                continue;
+            };
+            let id = item.id(&menu.title);
+            let keystroke = keystroke(chord);
+            if LABELLED.with_borrow_mut(|done| done.insert((id.clone(), keystroke.clone()))) {
+                let name: &'static str = Box::leak(keystroke.into_boxed_str());
+                bindings.push(KeyBinding::new(name, MenuSend { id }, Some(MENU_LABEL)));
+            }
+        }
+    }
     cx.bind_keys(bindings);
 }
+
+/// The key context of the bindings that only label shell menu items.
+pub(crate) const MENU_LABEL: &str = "MoonframeMenuLabel";
 
 /// GPUI's name for `chord`: `secondary` is ⌘ on macOS, Ctrl elsewhere.
 pub(crate) fn keystroke(chord: &Chord) -> String {
@@ -341,6 +427,61 @@ mod tests {
 
     fn browses(action: &dyn Action) -> bool {
         action.as_any().is::<BrowseComponents>()
+    }
+
+    fn shell(titles: &[&str]) -> Vec<AppMenu> {
+        titles
+            .iter()
+            .map(|title| AppMenu {
+                title: (*title).to_owned(),
+                items: vec![MenuEntry::Item(moonframe_core::MenuCommand {
+                    label: format!("{title} item"),
+                    action: moonframe_core::Action::Command(moonframe_core::Command::Reload),
+                    shortcut: None,
+                })],
+            })
+            .collect()
+    }
+
+    fn names(bar: &[Menu]) -> Vec<String> {
+        bar.iter()
+            .skip(1)
+            .map(|menu| menu.name.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn edit_and_view_go_where_macos_or_the_shell_puts_them() {
+        assert_eq!(names(&menus(&[])), ["Edit", "View"]);
+        assert_eq!(
+            names(&menus(&shell(&["Help", "Mail", "Window", "File"]))),
+            ["Mail", "File", "Edit", "View", "Help", "Window"]
+        );
+        assert_eq!(
+            names(&menus(&shell(&["Mail", "View", "Edit", "Message"]))),
+            ["Mail", "View", "Edit", "Message"]
+        );
+        assert_eq!(names(&menus(&shell(&["Mail", "View", "Message"]))), [
+            "Edit", "Mail", "View", "Message"
+        ]);
+    }
+
+    #[test]
+    fn a_shell_edit_menu_follows_the_standard_items() {
+        let bar = menus(&shell(&["Edit"]));
+        let edit: Vec<String> = actions(&bar[1..2])
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(edit, [
+            "Undo",
+            "Redo",
+            "Cut",
+            "Copy",
+            "Paste",
+            "Select All",
+            "Edit item"
+        ]);
     }
 
     #[test]

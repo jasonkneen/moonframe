@@ -613,9 +613,11 @@ pub(crate) fn main(mut launch: Moonframe) -> ExitCode {
     }
     // Developer Mode (Components, Inspect Element, the Developer tools,
     // Reload Modules) is on until the user turns it off in the app menu,
-    // in every build: changing the app as it runs is what Moonframe is
-    // for. `--release` and `--dev` override the choice for this run. An
-    // app that must never show the tools leaves out the `studio` feature.
+    // in every build run from its sources: changing the app as it runs is
+    // what Moonframe is for. A bundle runs as a release, with the tools
+    // off until its user turns them on. `--release` and `--dev` override
+    // the choice for this run. An app that must never show the tools
+    // leaves out the `studio` feature.
     let developer_file =
         paths::state(folders.profile.as_deref()).with_file_name(match &folders.profile {
             Some(profile) => format!("developer-{profile}"),
@@ -624,7 +626,9 @@ pub(crate) fn main(mut launch: Moonframe) -> ExitCode {
     let chosen = crate::developer_choice(&developer_file).map(|on| !on);
     let _ = crate::DEVELOPER_FILE.set(developer_file);
     crate::RELEASE.store(
-        args.release.or(chosen).unwrap_or_default(),
+        args.release
+            .or(chosen)
+            .unwrap_or_else(|| paths::resources().is_some()),
         Ordering::Relaxed,
     );
     let _ = crate::TITLE.set(folders.title());
