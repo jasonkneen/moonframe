@@ -388,6 +388,11 @@ impl Folders {
                 Roots::profile(self.builtin.clone(), packages, app, Some(user.clone()), own)
             },
             (user, _) => {
+                if cfg!(feature = "fixed")
+                    && let Some(host) = &self.host
+                {
+                    return Roots::hosted_fixed(self.builtin.clone(), host.clone(), user.clone());
+                }
                 let packages = user
                     .as_deref()
                     .map(|user| packages::enabled_layers(user, false).0)

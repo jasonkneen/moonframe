@@ -212,6 +212,25 @@ impl Roots {
         }
     }
 
+    /// An app on the library that runs only the code it ships, as an App
+    /// Store app must: `toolbox` and the host's `app`, as [`Roots::hosted`]
+    /// lays them, with no packages, and the user's folder bringing only its
+    /// stylesheet. Settings and state there still persist; mods, providers,
+    /// components or a shell put there do not load.
+    pub fn hosted_fixed(toolbox: PathBuf, app: AppLayer, user: Option<PathBuf>) -> Self {
+        let layers = [
+            Layer::new(toolbox, Role::Toolbox(app.keep)),
+            Layer::new(app.path, Role::App),
+        ]
+        .into_iter()
+        .chain(user.map(|path| Layer::new(path, Role::Style)))
+        .collect();
+        Self {
+            layers,
+            entries: BTreeMap::new(),
+        }
+    }
+
     /// These roots with the layer at `from` read from `to` instead: to load
     /// a copy of a folder as it was, without touching the folder.
     pub fn moved(&self, from: &Path, to: &Path) -> Self {

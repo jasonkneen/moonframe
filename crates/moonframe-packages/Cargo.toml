@@ -13,7 +13,10 @@ workspace = true
 
 [features]
 default = ["updates"]
-sealed  = []
+# A host app (`Moonframe::embedded_app`, `app_dir`) runs only the code it
+# ships: no packages, and the user's folder only for its stylesheet.
+fixed  = []
+sealed = []
 # Network release checks and installation, independent of package metadata.
 updates = ["dep:ureq"]
 # A bundle prebuilds its Wasm providers only when the app it bundles can

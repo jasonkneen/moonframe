@@ -24,6 +24,11 @@ alacritty = ["moonframe-terminal/alacritty", "terminal"]
 awake = ["dep:keepawake"]
 # Native web views for `ui.browser` (WebKit on macOS, WebView2 on Windows).
 browser = ["dep:dispatch2", "dep:objc2-web-kit", "dep:wry"]
+# A host app that runs only the code it ships, as the Mac App Store asks:
+# the user's folder keeps settings, state and its stylesheet, but its mods,
+# components, shell and installed packages do not load. Leave out `studio`
+# too, for Developer Mode, and keep no `feedback` mod.
+fixed = ["moonframe-packages/fixed"]
 # Developer-only export of this app's own rendered frame, without desktop capture,
 # and `render_entry`: one miniapp entry drawn headless to PNG.
 capture = ["dep:gpui-apple-capture", "dep:gpui-capture", "dep:gpui-platform-capture", "dep:image"]
