@@ -23,6 +23,7 @@ fn compiled() -> std::collections::BTreeMap<String, bool> {
         "dock",
         "docs",
         "documents",
+        "fixed",
         "forge",
         "ghostty",
         "git",
