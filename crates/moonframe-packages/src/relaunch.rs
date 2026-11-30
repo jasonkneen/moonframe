@@ -21,7 +21,8 @@ const WAIT_TENTHS: u32 = 600;
 /// will, and the app should stay.
 pub fn after_exit() -> io::Result<()> {
     let exe = std::env::current_exe()?;
-    let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // Paths made absolute: `open` starts the next one in `/`.
+    let arguments = launch_args();
     let (program, arguments) = match bundle(&exe) {
         Some(app) => {
             let mut opened: Vec<OsString> =
@@ -85,6 +86,59 @@ fn spawn_after(_: u32, program: &Path, arguments: &[OsString]) -> io::Result<()>
         .stderr(Stdio::null())
         .spawn()
         .map(drop)
+}
+
+/// This run's arguments, for the new app to open with; see
+/// [`relaunch_args`].
+pub(crate) fn launch_args() -> Vec<OsString> {
+    relaunch_args(
+        std::env::args_os().skip(1),
+        std::env::current_dir().ok().as_deref(),
+    )
+}
+
+/// `args` as the relaunched app takes them: but for the process serial
+/// number old macOS adds to a Finder launch, and with the paths among them
+/// (`--user DIR`, the app folder) made absolute, as `open` starts the app
+/// in `/`. Names (`--profile NAME`, `--component NAME`) and flags stay as
+/// they are, whatever files the folder holds.
+pub(crate) fn relaunch_args(
+    args: impl IntoIterator<Item = OsString>,
+    cwd: Option<&Path>,
+) -> Vec<OsString> {
+    /// What the next argument is, after a flag that takes one.
+    enum Next {
+        Path,
+        Name,
+    }
+    let absolute = |arg: OsString| match cwd {
+        Some(cwd) if Path::new(&arg).is_relative() => cwd.join(arg).into_os_string(),
+        _ => arg,
+    };
+    let mut next = None;
+    let mut out = Vec::new();
+    for arg in args {
+        let text = arg.to_string_lossy().into_owned();
+        match next.take() {
+            Some(Next::Path) => out.push(absolute(arg)),
+            Some(Next::Name) => out.push(arg),
+            None if text.starts_with("-psn_") => {},
+            None => {
+                match text.as_str() {
+                    "--user" => next = Some(Next::Path),
+                    "--profile" | "--component" => next = Some(Next::Name),
+                    _ => {},
+                }
+                // Anything else not a flag is the app folder.
+                out.push(if text.starts_with('-') {
+                    arg
+                } else {
+                    absolute(arg)
+                });
+            },
+        }
+    }
+    out
 }
 
 #[cfg(test)]

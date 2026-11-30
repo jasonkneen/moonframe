@@ -378,7 +378,7 @@ impl Ui {
                 if !windows::window_command(command)
                     && self.hand_to_main(from, &Action::Command(command)) => {},
             Some(Command::Quit) => tx.quit(),
-            Some(Command::Relaunch) => match moonframe_core::relaunch::after_exit() {
+            Some(Command::Relaunch) => match moonframe_packages::relaunch::after_exit() {
                 Ok(()) => tx.quit(),
                 Err(problem) => tracing::error!("cannot start the app again: {problem}"),
             },

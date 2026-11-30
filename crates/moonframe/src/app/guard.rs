@@ -60,12 +60,21 @@ fn waiting_for(waiting: Option<Closing>, closing: Closing) -> Closing {
 }
 
 fn leave(closing: Closing, cx: &mut App) {
-    let held = hub::every(cx)
-        .into_iter()
-        .any(|app| app.update(cx, |app, cx| app.held(closing, cx)));
-    if !held {
+    // The first window holding it back holds it; any may have had a
+    // relaunch waiting, which a quit now carries on.
+    let mut go = Some(closing);
+    for app in hub::every(cx) {
+        match app.update(cx, |app, cx| app.hold(closing, cx)) {
+            None => {
+                go = None;
+                break;
+            },
+            Some(after) => go = go.map(|going| waiting_for(Some(going), after)),
+        }
+    }
+    if let Some(closing) = go {
         if closing == Closing::Relaunch
-            && let Err(problem) = moonframe_core::relaunch::after_exit()
+            && let Err(problem) = moonframe_packages::relaunch::after_exit()
         {
             tracing::error!("cannot start the app again: {problem}");
             return;
@@ -96,14 +105,22 @@ impl MoonframeApp {
     /// Whether a mod holds `closing` back; it has been told. An attempt
     /// past the guard's timeout goes through, and ends the guard.
     pub(crate) fn held(&mut self, closing: Closing, cx: &mut Context<Self>) -> bool {
+        self.hold(closing, cx).is_none()
+    }
+
+    /// [`Self::held`], with what to do when it goes ahead: `closing`, or
+    /// what was waiting already when that outranks it (a relaunch that
+    /// waited past the guard's timeout still relaunches).
+    fn hold(&mut self, closing: Closing, cx: &mut Context<Self>) -> Option<Closing> {
         let Some(guard) = &mut self.close_guard else {
-            return false;
+            return Some(closing);
         };
         let first = guard.waiting.map_or_else(Instant::now, |(_, first)| first);
         if first.elapsed() > guard.timeout {
             tracing::warn!("{} did not release in time; closing", guard.owner);
+            let waiting = guard.waiting.map(|(waiting, _)| waiting);
             self.close_guard = None;
-            return false;
+            return Some(waiting_for(waiting, closing));
         }
         let effective = waiting_for(guard.waiting.map(|(waiting, _)| waiting), closing);
         guard.waiting = Some((effective, first));
@@ -114,7 +131,7 @@ impl MoonframeApp {
         );
         self.workspace.send("app:guard", &owner, msg);
         self.flush("app", cx);
-        true
+        None
     }
 
     /// Releases close-guard and keep-awake holds whose owning mod or mounted
