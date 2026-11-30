@@ -367,6 +367,21 @@ class TestCampfireEndToEnd(unittest.TestCase):
             self.assertTrue(self.rt.campfire.connected)
             self.assertEqual(self.rt.campfire.url, self.base_url)
             self.assertEqual(state_b.received_cookies, [])
+
+            # Failed server switch during bootstrap (sidebar fails on B) must NOT mix B's client with A's store
+            state_b.fail_sidebar = True
+            self.rt.handle_message({
+                "cmd": "connect_campfire",
+                "url": url_b,
+                "email": "fabien@example.com",
+                "password": "secret",
+            })
+            self.assertTrue(self.rt.campfire.connected)
+            self.assertEqual(self.rt.campfire.url, self.base_url)
+            self.assertEqual(self.rt.campfire.client.base_url, self.base_url)
+            self.rt.handle_message({"cmd": "send_message", "text": "Still on server A"})
+            self.assertTrue(any("Still on server A" in m["body"] for m in self.state.messages[1]))
+            self.assertFalse(any("Still on server A" in m["body"] for m in state_b.messages[1]))
         finally:
             server_b.shutdown()
             server_b.server_close()
@@ -533,6 +548,64 @@ class TestCampfireEndToEnd(unittest.TestCase):
         snap = self.rt.snapshot()
         self.assertEqual(snap["focused_message_id"], "150")
         self.assertTrue(any(m["id"] == "150" for m in snap["messages"]))
+
+        # Failed search clears stale results from the previous query
+        self.rt.handle_message({"cmd": "search_update", "query": "release"})
+        self.assertEqual(self.rt.snapshot()["search"]["total"], 3)
+        self.state.fail_searches = True
+        self.rt.handle_message({"cmd": "search_update", "query": "outage"})
+        failed_search = self.rt.snapshot()["search"]
+        self.assertEqual(failed_search["query"], "outage")
+        self.assertEqual(failed_search["results"], [])
+        self.assertEqual(failed_search["total"], 0)
+        self.state.fail_searches = False
+
+    def test_attachments_resolve_urls_and_update_on_live_edits(self):
+        with self.state.lock:
+            self.state.messages[1][0]["body"] = (
+                '<p>Initial doc</p>'
+                '<action-text-attachment filename="spec.pdf" content-type="application/pdf" '
+                'url="/rails/active_storage/spec.pdf"></action-text-attachment>'
+            )
+        self.rt.handle_message({
+            "cmd": "connect_campfire",
+            "url": self.base_url,
+            "email": "fabien@example.com",
+            "password": "secret",
+        })
+        self.assertTrue(self._wait_for(lambda: self.rt.campfire.cable.connected and len(self.state.ws_clients) == 1))
+        self.assertTrue(self._wait_for(lambda: len(self.state.ws_clients[0][1]) >= 4))
+
+        snap = self.rt.snapshot()
+        att = snap["messages"][0]["attachments"][0]
+        self.assertEqual(att["url"], f"{self.base_url}/rails/active_storage/spec.pdf")
+        self.assertEqual(snap["files"][0]["url"], f"{self.base_url}/rails/active_storage/spec.pdf")
+
+        # Live edit replaces the PDF attachment with an image attachment
+        turbo_replace = (
+            '<turbo-stream action="replace" target="presentation_message_101"><template>'
+            '<div id="presentation_message_101"><p>Updated with screenshot</p>'
+            '<action-text-attachment filename="shot.png" content-type="image/png" '
+            'url="/rails/active_storage/shot.png"></action-text-attachment></div>'
+            "</template></turbo-stream>"
+        )
+        self.state.broadcast_cable(
+            {"channel": "RoomMessagesChannel", "signed_stream_name": "signed-room-1"},
+            turbo_replace,
+        )
+        self.assertTrue(
+            self._wait_for(
+                lambda: self.rt.snapshot()["messages"][0]["attachments"]
+                and self.rt.snapshot()["messages"][0]["attachments"][0]["name"] == "shot.png"
+            )
+        )
+        updated = self.rt.snapshot()
+        img_att = updated["messages"][0]["attachments"][0]
+        self.assertEqual(img_att["url"], f"{self.base_url}/rails/active_storage/shot.png")
+        self.assertEqual(img_att["src"], f"{self.base_url}/rails/active_storage/shot.png")
+        self.assertEqual(len(updated["files"]), 1)
+        self.assertEqual(updated["files"][0]["name"], "shot.png")
+        self.assertEqual(updated["files"][0]["src"], f"{self.base_url}/rails/active_storage/shot.png")
 
 
 if __name__ == "__main__":

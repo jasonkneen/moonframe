@@ -240,6 +240,8 @@ return mod<<State>> {
 				state.lightbox_pic = msg.picture
 			elseif msg.scroll_at_end ~= nil then
 				state.at_end = msg.scroll_at_end == true
+			elseif msg.open_url and type(msg.open_url) == "string" and msg.open_url ~= "" then
+				return state, { { to = "app:open", msg = msg.open_url } }
 			elseif msg.cmd then
 				return state, send_provider(msg)
 			end
@@ -439,8 +441,10 @@ return mod<<State>> {
 							cards,
 							file_card {
 								name = att.name,
+								src = if att.kind == "image" then (att.src or att.url) else nil,
 								detail = att.detail,
 								layout = "row",
+								msg = if att.url and att.url ~= "" then { open_url = att.url } else nil,
 							}
 						)
 					end

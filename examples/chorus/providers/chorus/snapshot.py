@@ -166,8 +166,16 @@ def build_search(store):
     sort = cfg.get("sort") or "newest"
     q_low = query.lower()
 
-    if store.get("backend") == "campfire" and store.get("campfire_search_results") is not None:
-        return _filter_sort_campfire_hits(store["campfire_search_results"], query, tokens, sort)
+    if store.get("backend") == "campfire":
+        if query:
+            if (
+                store.get("campfire_search_results") is not None
+                and store.get("campfire_search_query") == query
+            ):
+                return _filter_sort_campfire_hits(store["campfire_search_results"], query, tokens, sort)
+            return {"query": query, "tokens": tokens, "sort": sort, "results": [], "total": 0}
+        if store.get("campfire_search_results") is not None:
+            return _filter_sort_campfire_hits(store["campfire_search_results"], query, tokens, sort)
 
     in_chan, from_user, has_file = _parse_search_tokens(tokens)
 

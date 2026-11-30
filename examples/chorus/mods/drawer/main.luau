@@ -124,6 +124,8 @@ return mod<<State>> {
 				state.details_member_query = tostring(msg.details_member_query)
 			elseif msg.unpin then
 				return state, send_provider({ cmd = "toggle_pin", message_id = msg.unpin })
+			elseif msg.open_url and type(msg.open_url) == "string" and msg.open_url ~= "" then
+				return state, { { to = "app:open", msg = msg.open_url } }
 			elseif msg.cmd then
 				return state, send_provider(msg)
 			end
@@ -253,6 +255,20 @@ return mod<<State>> {
 			})
 		end
 
+		local details_files: { any } = {}
+		for _, f in chorus.files or {} do
+			table.insert(details_files, {
+				id = f.id,
+				name = f.name,
+				src = if f.kind == "image" then (f.src or f.url) else f.src,
+				detail = f.detail,
+				kind = f.kind,
+				author = f.author,
+				time = f.time,
+				msg = if f.url and f.url ~= "" then { open_url = f.url } else f.msg,
+			})
+		end
+
 		return ui.column {
 			class = "ch-drawer",
 			grow = true,
@@ -291,7 +307,7 @@ return mod<<State>> {
 				pinned = chorus.pinned or {},
 				jump_pinned = "jump_pinned",
 				unpin = "unpin",
-				files = chorus.files or {},
+				files = details_files,
 				file_query = state.file_query,
 				file_search = "file_query",
 				file_type = state.file_type,

@@ -3,6 +3,7 @@
 from datetime import datetime
 import hashlib
 import re
+from urllib.parse import urljoin, urlparse
 
 
 AVATAR_PALETTE = [
@@ -101,6 +102,7 @@ def empty_store():
         "typing": {},
         "activity": [],
         "search": {"query": "", "tokens": [], "sort": "newest"},
+        "campfire_search_query": "",
         "campfire_search_results": None,
         "toast": None,
         "focused_message_id": None,
@@ -184,18 +186,68 @@ def apply_sidebar(store, sidebar):
             channels.pop(rid, None)
 
 
-def convert_message(store, self_id, raw):
+def resolve_attachment_url(raw_url, base_url=""):
+    raw = (raw_url or "").strip()
+    if not raw:
+        return ""
+    resolved = urljoin(base_url.rstrip("/") + "/", raw) if base_url else raw
+    parsed = urlparse(resolved)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return ""
+    return resolved
+
+
+def convert_attachments(raw_attachments, base_url=""):
+    out = []
+    for att in raw_attachments or []:
+        url = resolve_attachment_url(att.get("url") or "", base_url)
+        kind = "image" if att.get("kind") == "image" else "doc"
+        if url:
+            detail = "Image · Click to open" if kind == "image" else "Document · Click to open"
+        else:
+            detail = "Campfire attachment"
+        entry = {
+            "name": att.get("name", "attachment"),
+            "detail": detail,
+            "kind": kind,
+        }
+        if url:
+            entry["url"] = url
+            if kind == "image":
+                entry["src"] = url
+        out.append(entry)
+    return out
+
+
+def rebuild_channel_files(store, rid):
+    ch = store["channels"].get(str(rid))
+    if ch is None:
+        return
+    files = []
+    for msg in store["messages"].get(str(rid), []):
+        mid = msg.get("id", "")
+        for idx, att in enumerate(msg.get("attachments") or []):
+            kind = "image" if att.get("kind") == "image" else "document"
+            entry = {
+                "id": f"{mid}:att:{idx}",
+                "name": att["name"],
+                "detail": att.get("detail", ""),
+                "kind": kind,
+            }
+            if att.get("url"):
+                entry["url"] = att["url"]
+            if att.get("src"):
+                entry["src"] = att["src"]
+            files.append(entry)
+    ch["files"] = files
+
+
+def convert_message(store, self_id, raw, base_url=""):
     aid = str(raw.get("author_id") or "unknown")
     ensure_member(store, aid, raw.get("author_name"))
     date_label, time_label, ts_sec = fmt_time(raw.get("ts_ms"))
     boosts = raw.get("boosts") or []
-    atts = []
-    for att in raw.get("attachments") or []:
-        atts.append({
-            "name": att.get("name", "attachment"),
-            "detail": att.get("url") or "Campfire attachment",
-            "kind": att.get("kind", "doc"),
-        })
+    atts = convert_attachments(raw.get("attachments") or [], base_url=base_url)
     return {
         "id": str(raw["id"]),
         "entry": "message",
@@ -213,7 +265,7 @@ def convert_message(store, self_id, raw):
     }
 
 
-def ingest_room_page(store, self_id, room_streams, page):
+def ingest_room_page(store, self_id, room_streams, page, base_url=""):
     rid = str(page.get("room_id") or "")
     if not rid:
         return
@@ -254,16 +306,12 @@ def ingest_room_page(store, self_id, room_streams, page):
     if page.get("signed_stream_name"):
         room_streams[rid] = page["signed_stream_name"]
 
-    converted = [convert_message(store, self_id, m) for m in page.get("messages", [])]
+    converted = [convert_message(store, self_id, m, base_url=base_url) for m in page.get("messages", [])]
     store["messages"][rid] = converted
-    ch["files"] = [
-        {"name": a["name"], "detail": a.get("detail", ""), "kind": a.get("kind", "doc")}
-        for msg in converted
-        for a in (msg.get("attachments") or [])
-    ]
+    rebuild_channel_files(store, rid)
 
 
-def format_search_hit(store, self_id, raw, seq=0):
+def format_search_hit(store, self_id, raw, seq=0, base_url=""):
     rid = str(raw.get("room_id") or store.get("channel_id") or "")
     mid = str(raw.get("id") or "")
     ch = store["channels"].get(rid)
@@ -272,10 +320,7 @@ def format_search_hit(store, self_id, raw, seq=0):
     author = ensure_member(store, raw.get("author_id"), raw.get("author_name"))
     date_label, time_label, ts_sec = fmt_time(raw.get("ts_ms"))
     q = (store.get("search") or {}).get("query") or ""
-    atts = [
-        {"name": a.get("name", "attachment"), "detail": a.get("url"), "kind": a.get("kind", "doc")}
-        for a in (raw.get("attachments") or [])
-    ]
+    atts = convert_attachments(raw.get("attachments") or [], base_url=base_url)
     reactions = aggregate_reactions(raw.get("boosts") or [], self_id, store["members"])
     return {
         "id": f"{rid}:{mid}",

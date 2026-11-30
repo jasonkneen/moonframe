@@ -110,6 +110,8 @@ class MockCampfireState:
         self.received_cookies = []
         self.page_size = None
         self.disable_at_message = False
+        self.fail_sidebar = False
+        self.fail_searches = False
 
     def drop_ws_clients(self):
         with self.lock:
@@ -310,7 +312,10 @@ def make_handler(state):
             if path == "/":
                 self._send(302, "", headers={"Location": "/rooms/1"})
             elif path == "/users/me/sidebar":
-                self._send(200, state.render_sidebar())
+                if state.fail_sidebar:
+                    self._send(500, "Sidebar error")
+                else:
+                    self._send(200, state.render_sidebar())
             elif path == "/autocompletable/users.json":
                 payload = [
                     {"name": u["name"], "value": u["id"], "avatar_url": f"/users/{u['id']}/avatar", "sgid": f"sgid-{u['id']}"}
@@ -318,6 +323,9 @@ def make_handler(state):
                 ]
                 self._send(200, json.dumps(payload), ctype="application/json")
             elif path == "/searches":
+                if state.fail_searches:
+                    self._send(500, "Search error")
+                    return
                 q = (parse_qs(parsed.query).get("q") or [""])[0].lower()
                 hits = []
                 for msgs in state.messages.values():

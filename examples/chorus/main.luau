@@ -73,6 +73,36 @@ local function can_connect_campfire(state: State): boolean
 		)
 end
 
+local function submit_campfire(state: State): (State, { { to: string, msg: any } }?)
+	if not can_connect_campfire(state) then
+		return state, nil
+	end
+	local payload: { [string]: any } = {
+		cmd = "connect_campfire",
+		url = state.cf_url,
+		email = state.cf_email,
+	}
+	if state.cf_use_cookie then
+		payload.cookie = state.cf_cookie
+	else
+		payload.password = state.cf_password
+	end
+	state.cf_password = ""
+	state.cf_cookie = ""
+	return state, send_provider(payload)
+end
+
+local function submit_new_room(state: State): (State, { { to: string, msg: any } }?)
+	local name = state.room_name
+	local priv = state.room_private
+	if string.match(name, "%S") == nil then
+		return state, nil
+	end
+	state.room_name = ""
+	state.room_private = false
+	return state, send_provider({ cmd = "create_channel", name = name, private = priv })
+end
+
 local function demo_action(icon: string, label: string, sub: string, cmd: string): Element
 	return ui.row {
 		class = "ch-demo-action",
@@ -205,31 +235,9 @@ return mod<<State>> {
 		elseif msg == "toggle-room-private" then
 			state.room_private = not state.room_private
 		elseif msg == "submit-campfire" then
-			if not can_connect_campfire(state) then
-				return state
-			end
-			local payload: { [string]: any } = {
-				cmd = "connect_campfire",
-				url = state.cf_url,
-				email = state.cf_email,
-			}
-			if state.cf_use_cookie then
-				payload.cookie = state.cf_cookie
-			else
-				payload.password = state.cf_password
-			end
-			state.cf_password = ""
-			state.cf_cookie = ""
-			return state, send_provider(payload)
+			return submit_campfire(state)
 		elseif msg == "submit-new-room" then
-			local name = state.room_name
-			local priv = state.room_private
-			if string.match(name, "%S") == nil then
-				return state
-			end
-			state.room_name = ""
-			state.room_private = false
-			return state, send_provider({ cmd = "create_channel", name = name, private = priv })
+			return submit_new_room(state)
 		elseif msg == "close-profile" then
 			state.profile_draft = ""
 			return state, send_provider({ cmd = "close_profile" })
@@ -271,6 +279,33 @@ return mod<<State>> {
 				state.cf_cookie = tostring(msg.value or "")
 			elseif msg.msg == "room_name" then
 				state.room_name = tostring(msg.value or "")
+			elseif msg.msg == "submit-cf-url" then
+				if type(msg.value) == "string" then
+					state.cf_url = msg.value
+				end
+				return submit_campfire(state)
+			elseif msg.msg == "submit-cf-email" then
+				if type(msg.value) == "string" then
+					state.cf_email = msg.value
+				end
+				return submit_campfire(state)
+			elseif msg.msg == "submit-cf-password" then
+				if type(msg.value) == "string" then
+					state.cf_password = msg.value
+				end
+				return submit_campfire(state)
+			elseif msg.msg == "submit-cf-cookie" then
+				if type(msg.value) == "string" then
+					state.cf_cookie = msg.value
+				end
+				return submit_campfire(state)
+			elseif msg.msg == "submit-campfire" then
+				return submit_campfire(state)
+			elseif msg.msg == "submit-new-room" then
+				if type(msg.value) == "string" then
+					state.room_name = msg.value
+				end
+				return submit_new_room(state)
 			elseif msg.set_demo_mode ~= nil then
 				return state, send_provider({ cmd = "set_demo_mode", enabled = msg.set_demo_mode == true })
 			elseif msg.demo_cmd then
@@ -731,7 +766,7 @@ return mod<<State>> {
 							value = state.cf_url,
 							placeholder = "https://chat.example.com",
 							change = "cf_url",
-							submit = "submit-campfire",
+							submit = "submit-cf-url",
 							focus = true,
 						},
 					},
@@ -753,7 +788,7 @@ return mod<<State>> {
 								value = state.cf_cookie,
 								placeholder = "Paste signed session_token cookie value…",
 								change = "cf_cookie",
-								submit = "submit-campfire",
+								submit = "submit-cf-cookie",
 								secret = true,
 							},
 						}
@@ -767,7 +802,7 @@ return mod<<State>> {
 									value = state.cf_email,
 									placeholder = "you@example.com",
 									change = "cf_email",
-									submit = "submit-campfire",
+									submit = "submit-cf-email",
 								},
 							},
 							ui.column {
@@ -778,7 +813,7 @@ return mod<<State>> {
 									value = state.cf_password,
 									placeholder = "Your Campfire password",
 									change = "cf_password",
-									submit = "submit-campfire",
+									submit = "submit-cf-password",
 									secret = true,
 								},
 							},
