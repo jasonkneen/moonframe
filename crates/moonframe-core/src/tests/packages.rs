@@ -302,3 +302,38 @@ fn keeping_feedback_keeps_its_window() {
     assert!(!brings(&["terminal"]));
     assert!(!brings(&[]));
 }
+
+#[test]
+fn a_fixed_host_takes_only_the_users_stylesheet() {
+    const PANEL: &str = r#"return mod { view = function() return ui.text "x" end }"#;
+    let toolbox = app(&[]);
+    let dir = tempfile::tempdir().unwrap();
+    let (host, user) = (dir.path().join("host"), dir.path().join("user"));
+    write(&host, "main.luau", SHELL_SOURCE);
+    write(&host, "mods/sessions/main.luau", PANEL);
+    // What the user's folder could bring to an ordinary host, and must not
+    // bring to a fixed one: another shell, a mod, a component.
+    write(&user, "main.luau", "error('the user shell')");
+    write(&user, "mods/extra/main.luau", "error('the user mod')");
+    write(&user, "components/card.luau", "error('the user card')");
+    write(&user, "style.luau", "return style { radius = 7 }");
+    let roots = crate::Roots::hosted_fixed(
+        toolbox.path().to_owned(),
+        crate::AppLayer {
+            path: host.clone(),
+            keep: Vec::new(),
+        },
+        Some(user.clone()),
+    );
+    assert_eq!(roots.file("main.luau"), Some(host.join("main.luau")));
+    assert!(roots.mod_candidates("extra").is_empty());
+    assert_eq!(roots.files("style.luau"), [user.join("style.luau")]);
+    let workspace = Workspace::open(roots, false);
+    assert!(
+        workspace.problems().is_empty(),
+        "{:?}",
+        workspace.problems()
+    );
+    assert_eq!(workspace.mod_names().collect::<Vec<_>>(), ["sessions"]);
+    assert_eq!(workspace.stylesheet().radius, Some(7.0));
+}

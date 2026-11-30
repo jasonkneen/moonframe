@@ -140,6 +140,52 @@ mod sealed_tests {
     }
 }
 
+#[cfg(all(test, feature = "fixed"))]
+#[allow(clippy::unwrap_used)]
+mod fixed_tests {
+    use super::*;
+
+    #[test]
+    fn fixed_host_ignores_profiles_and_user_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let builtin = dir.path().join("toolbox");
+        let host = dir.path().join("host");
+        let user = dir.path().join("user");
+        let own = profile(&user, "custom");
+        let extra_mod = own.join("mods/extra");
+        let user_mod = user.join("mods/user_mod");
+        for folder in [&builtin, &host, &user, &own, &extra_mod, &user_mod] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(host.join("main.luau"), "return mod {}").unwrap();
+        std::fs::write(user.join("main.luau"), "error('user shell')").unwrap();
+        std::fs::write(own.join("main.luau"), "error('profile shell')").unwrap();
+        std::fs::write(extra_mod.join("main.luau"), "error('profile mod')").unwrap();
+        std::fs::write(user_mod.join("main.luau"), "error('user mod')").unwrap();
+        std::fs::write(user.join("style.luau"), "return style { radius = 7 }").unwrap();
+        std::fs::write(own.join("style.luau"), "error('profile style')").unwrap();
+
+        let folders = Folders {
+            builtin: builtin.clone(),
+            host: Some(AppLayer {
+                path: host.clone(),
+                keep: Vec::new(),
+            }),
+            user: Some(user.clone()),
+            profile: Some("custom".into()),
+            bundled: None,
+        };
+        let roots = folders.roots();
+        assert_eq!(roots.file("main.luau"), Some(host.join("main.luau")));
+        assert!(roots.mod_candidates("extra").is_empty());
+        assert!(roots.mod_candidates("user_mod").is_empty());
+        assert_eq!(roots.files("style.luau"), [user.join("style.luau")]);
+        assert_eq!(folders.app(), Some(host));
+        assert_eq!(folders.own(), Some(user.clone()));
+        assert_eq!(folders.settings(), [user.join("settings.toml")]);
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod overlay_tests {
@@ -325,8 +371,8 @@ impl Folders {
     pub fn own(&self) -> Option<PathBuf> {
         let user = self.user.as_ref()?;
         Some(match &self.profile {
-            Some(name) => profile(user, name),
-            None => user.clone(),
+            Some(name) if !(cfg!(feature = "fixed") && self.host.is_some()) => profile(user, name),
+            _ => user.clone(),
         })
     }
 
@@ -373,6 +419,11 @@ impl Folders {
                 bundled.app.clone(),
             );
         }
+        if cfg!(feature = "fixed")
+            && let Some(host) = &self.host
+        {
+            return Roots::hosted_fixed(self.builtin.clone(), host.clone(), self.user.clone());
+        }
         match (&self.user, &self.profile) {
             (Some(user), Some(name)) => {
                 let own = profile(user, name);
@@ -405,15 +456,26 @@ impl Folders {
     /// The `settings.toml` files, highest first: the profile's, then the
     /// user's, so a profile starts in the theme the user picked.
     pub fn settings(&self) -> Vec<PathBuf> {
+        let fixed_host = cfg!(feature = "fixed") && self.host.is_some();
         self.own()
             .into_iter()
-            .chain(self.profile.as_ref().and(self.user.clone()))
+            .chain(
+                self.profile
+                    .as_ref()
+                    .filter(|_| !fixed_host)
+                    .and(self.user.clone()),
+            )
             .map(|folder| folder.join("settings.toml"))
             .collect()
     }
 
     /// The profile's app package, as the layers have it.
     fn app(&self) -> Option<PathBuf> {
+        if cfg!(feature = "fixed")
+            && let Some(host) = &self.host
+        {
+            return Some(host.path.clone());
+        }
         if let Some(bundled) = &self.bundled {
             return Some(bundled.app.path.clone());
         }
