@@ -602,10 +602,12 @@ class TestCampfireEndToEnd(unittest.TestCase):
         updated = self.rt.snapshot()
         img_att = updated["messages"][0]["attachments"][0]
         self.assertEqual(img_att["url"], f"{self.base_url}/rails/active_storage/shot.png")
-        self.assertEqual(img_att["src"], f"{self.base_url}/rails/active_storage/shot.png")
+        self.assertEqual(img_att["kind"], "image")
+        self.assertNotIn("src", img_att)
         self.assertEqual(len(updated["files"]), 1)
         self.assertEqual(updated["files"][0]["name"], "shot.png")
-        self.assertEqual(updated["files"][0]["src"], f"{self.base_url}/rails/active_storage/shot.png")
+        self.assertEqual(updated["files"][0]["url"], f"{self.base_url}/rails/active_storage/shot.png")
+        self.assertNotIn("src", updated["files"][0])
 
 
 if __name__ == "__main__":

@@ -213,8 +213,6 @@ def convert_attachments(raw_attachments, base_url=""):
         }
         if url:
             entry["url"] = url
-            if kind == "image":
-                entry["src"] = url
         out.append(entry)
     return out
 

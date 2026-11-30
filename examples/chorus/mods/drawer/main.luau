@@ -260,7 +260,9 @@ return mod<<State>> {
 			table.insert(details_files, {
 				id = f.id,
 				name = f.name,
-				src = if f.kind == "image" then (f.src or f.url) else f.src,
+				src = if type(f.src) == "string" and f.src ~= "" and not string.match(f.src, "^https?://")
+					then f.src
+					else nil,
 				detail = f.detail,
 				kind = f.kind,
 				author = f.author,

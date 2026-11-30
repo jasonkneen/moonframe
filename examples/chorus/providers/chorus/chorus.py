@@ -12,7 +12,6 @@ import json
 import os
 import re
 import select
-import signal
 import sys
 import time
 
@@ -20,8 +19,6 @@ from campfire_backend import CampfireBackend
 from commands import handle, next_id, now_label
 from seed import make_seed
 from snapshot import find_message, member_of, out
-
-signal.signal(signal.SIGPIPE, signal.SIG_DFL)
 
 HOME = os.environ.get("HOME", "")
 _xdg = os.environ.get("XDG_DATA_HOME", "")
@@ -401,8 +398,11 @@ def main():
             rt.step()
             line = encode(rt.snapshot())
             if line != last:
-                sys.stdout.buffer.write(line.encode("utf-8") + b"\n")
-                sys.stdout.buffer.flush()
+                try:
+                    sys.stdout.buffer.write(line.encode("utf-8") + b"\n")
+                    sys.stdout.buffer.flush()
+                except BrokenPipeError:
+                    sys.exit(0)
                 last = line
             wait = (
                 0.25

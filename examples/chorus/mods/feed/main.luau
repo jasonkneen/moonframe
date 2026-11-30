@@ -441,7 +441,9 @@ return mod<<State>> {
 							cards,
 							file_card {
 								name = att.name,
-								src = if att.kind == "image" then (att.src or att.url) else nil,
+								src = if type(att.src) == "string" and att.src ~= "" and not string.match(att.src, "^https?://")
+									then att.src
+									else nil,
 								detail = att.detail,
 								layout = "row",
 								msg = if att.url and att.url ~= "" then { open_url = att.url } else nil,
