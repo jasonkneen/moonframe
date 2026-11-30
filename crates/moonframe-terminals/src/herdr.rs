@@ -448,6 +448,23 @@ pub(crate) fn find_hc() -> Option<PathBuf> {
     crate::programs::locate("hc")
 }
 
+#[cfg(all(test, unix))]
+#[allow(clippy::unwrap_used)]
+fn write_test_script(path: &std::path::Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+    // A sibling test can fork while a Rust file write is open, keeping
+    // that descriptor alive until exec and causing Linux ETXTBSY here.
+    // Only the single-threaded shell opens the executable for writing.
+    let status = new_command("/bin/sh")
+        .args(["-c", "printf '%s' \"$1\" > \"$2\"", "write-test-executable"])
+        .arg(body)
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(status.success(), "writing {}: {status}", path.display());
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -470,12 +487,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_hc_that_hangs_fails_in_time() {
-        use std::{os::unix::fs::PermissionsExt as _, time::Instant};
+        use std::time::Instant;
         let dir = std::env::temp_dir().join(format!("moonmux-hc-hangs-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let hc = dir.join("hc");
-        std::fs::write(&hc, "#!/bin/sh\nexec sleep 5\n").unwrap();
-        std::fs::set_permissions(&hc, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_test_script(&hc, "#!/bin/sh\nexec sleep 5\n");
         let mut core = HerdrCore {
             hc: Some(hc),
             deadline: Duration::from_millis(100),

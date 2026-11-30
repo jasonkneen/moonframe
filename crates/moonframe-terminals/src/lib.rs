@@ -542,6 +542,26 @@ pub(crate) fn new_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     command
 }
 
+/// How long to wait before starting a busy program again.
+const BUSY_WAIT: Duration = Duration::from_millis(10);
+
+/// Starts `command`, again a little later while its program is busy being
+/// written (`ETXTBSY`): the CLI being replaced by an update, or, in a
+/// process that starts others, one that forked while the file was open.
+fn spawn_within(command: &mut Command, deadline: Instant) -> io::Result<std::process::Child> {
+    loop {
+        match command.spawn() {
+            Err(error)
+                if error.kind() == io::ErrorKind::ExecutableFileBusy
+                    && Instant::now() + BUSY_WAIT < deadline =>
+            {
+                thread::sleep(BUSY_WAIT);
+            },
+            started => return started,
+        }
+    }
+}
+
 /// `command`'s output, as [`Command::output`] gives it, after writing
 /// `input` to it, unless it runs longer than `deadline`: then it is stopped
 /// and the error is [`io::ErrorKind::TimedOut`]. Its output is read as it
@@ -553,15 +573,16 @@ pub(crate) fn output_within(
     input: &[u8],
     deadline: Duration,
 ) -> io::Result<Output> {
-    let mut child = command
+    let started = Instant::now();
+    command
         .stdin(if input.is_empty() {
             Stdio::null()
         } else {
             Stdio::piped()
         })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+        .stderr(Stdio::piped());
+    let mut child = spawn_within(command, started + deadline)?;
     if let Some(mut stdin) = child.stdin.take() {
         let input = input.to_vec();
         // Dropped once written: the end of input.
@@ -569,7 +590,6 @@ pub(crate) fn output_within(
     }
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
-    let started = Instant::now();
     let mut pause = Duration::from_millis(1);
     let status = loop {
         if let Some(status) = child.try_wait()? {
