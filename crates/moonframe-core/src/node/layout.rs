@@ -263,6 +263,22 @@ pub struct Overlay {
     pub content: Box<Node>,
 }
 
+tokens! {
+    /// When a `ui.list`'s vertical scrollbar shows.
+    #[derive(Default)]
+    ListScrollbar {
+        /// Show while scrolling and fade out after idle (the default).
+        #[default]
+        Scrolling = "scrolling",
+        /// Always show the scrollbar when the list overflows.
+        Always = "always",
+        /// Show the scrollbar while hovered or scrolling.
+        Hover = "hover",
+        /// Scroll with no scrollbar drawn.
+        Never = "never",
+    }
+}
+
 /// Rows, of one height or each of its own, of which the host draws only
 /// those that show, so a list of any length costs what one screenful does.
 /// The view gives a `row` function rather than the rows; it is called for
@@ -287,6 +303,8 @@ pub struct List {
     pub range: Option<Action>,
     /// A row to reveal, or a `y` to go back to, when it changes.
     pub scroll_to: Option<ListScrollTo>,
+    /// When the vertical scrollbar shows.
+    pub scrollbar: ListScrollbar,
     /// Told of its end, and scrolled to it; boxed, as most lists have
     /// neither.
     pub ends: Option<Box<Ends>>,
