@@ -1,6 +1,6 @@
 -- A field's value drawn as a quiet pill (a status dot, an avatar and a
 -- name, label pills) that opens a popover: a search field over the options,
--- filtered by label as the user types, and a "Create" row when nothing
+-- filtered by label (and subtitle) as the user types, and a "Create" row when nothing
 -- matches exactly. Up and down move the highlight, Enter picks it. The mod
 -- keeps `open`, `selected`, `query` and `highlighted`.
 
@@ -12,6 +12,8 @@ type Option = {
 	id: string,
 	label: string?,
 	detail: string?,
+	subtitle: string?,
+	tooltip: string?,
 	icon: string?,
 	avatar: string?,
 	dot: string?,
@@ -126,14 +128,14 @@ return component {
 	description = "A field's value as a quiet pill that opens a searchable list of options (people, labels, statuses); one or several, with a Create row; picking sends { pick = id }.",
 	when = "A property of a record set from many options: assignee, labels, project, status, priority, \"blocked by\", in a task's detail panel or a row. For a setting in a form use `dropdown`; for a filter over a list use `filter-dropdown`; for 2 to 4 short choices use `segmented`; for addresses use `recipient-field`.",
 	props = {
-		["options"] = "list of { id, label, detail? (muted, on the right), icon?, avatar? (a person's name: a small round `avatar`), dot? (a colour: a small dot, as for a status), color? (a coloured label: a dot in the list, a `pill` on the trigger), disabled? }",
+		["options"] = "list of { id, label, detail? (muted, on the right), subtitle? (a muted second line under the label, cut to the list's width like it; the search matches it too), tooltip? (the row's, under the pointer: a full address the row cuts), icon?, avatar? (a person's name: a small round `avatar`), dot? (a colour: a small dot, as for a status), color? (a coloured label: a dot in the list, a `pill` on the trigger), disabled? }",
 		["selected"] = "the picked id, or with `multiple` a list of ids",
 		["multiple"] = "several can be picked: each pick toggles one (the mod keeps the popover open) and the trigger shows them all (pills, avatars, or the first label and how many more)",
 		["open"] = "true while the popover shows",
 		["toggle"] = "message the trigger sends (open or close)",
 		["dismiss"] = "message sent on a click outside or Escape",
 		["event"] = "key of the message a pick sends, default \"pick\": { pick = id }",
-		["query"] = "the search text; the list shows the options whose label holds it, case aside (set it to \"\" on close)",
+		["query"] = "the search text; the list shows the options whose label or subtitle holds it, case aside (set it to \"\" on close)",
 		["search"] = "message sent on each edit of the search field, with `value` set to the text; no search field when unset",
 		["id"] = "keeps the search text across renders (default \"picker\")",
 		["create"] = "message of a \"Create “text”\" row under the list, shown while the query matches no label exactly; sent with `value` set to the query",
@@ -217,11 +219,16 @@ picker {
 			end
 			local lower = string.lower(label)
 			exact = exact or lower == needle
-			if needle == "" or string.find(lower, needle, 1, true) then
+			local found = needle == ""
+				or string.find(lower, needle, 1, true) ~= nil
+				or (option.subtitle ~= nil and string.find(string.lower(option.subtitle), needle, 1, true) ~= nil)
+			if found then
 				table.insert(items, {
 					id = option.id,
 					label = label,
 					detail = option.detail,
+					subtitle = option.subtitle,
+					tooltip = option.tooltip,
 					icon = option.icon,
 					avatar = option.avatar,
 					dot = option.dot or option.color,

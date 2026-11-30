@@ -1511,9 +1511,9 @@ A whole mod using it, with state: `app/components/demos/icon-button.luau`.
 | `keys` | more keys while open, e.g. { tab = "next-field" }; they replace the built-in up, down and enter |
 | `multiple` | several can be picked: each pick toggles one (the mod keeps the popover open) and the trigger shows them all (pills, avatars, or the first label and how many more) |
 | `open` | true while the popover shows |
-| `options` | list of { id, label, detail? (muted, on the right), icon?, avatar? (a person's name: a small round `avatar`), dot? (a colour: a small dot, as for a status), color? (a coloured label: a dot in the list, a `pill` on the trigger), disabled? } |
+| `options` | list of { id, label, detail? (muted, on the right), subtitle? (a muted second line under the label, cut to the list's width like it; the search matches it too), tooltip? (the row's, under the pointer: a full address the row cuts), icon?, avatar? (a person's name: a small round `avatar`), dot? (a colour: a small dot, as for a status), color? (a coloured label: a dot in the list, a `pill` on the trigger), disabled? } |
 | `placeholder` | trigger text while nothing is picked ("Add labels"), muted after `icon` |
-| `query` | the search text; the list shows the options whose label holds it, case aside (set it to "" on close) |
+| `query` | the search text; the list shows the options whose label or subtitle holds it, case aside (set it to "" on close) |
 | `search` | message sent on each edit of the search field, with `value` set to the text; no search field when unset |
 | `selected` | the picked id, or with `multiple` a list of ids |
 | `to` | mod to send messages to, if not the drawing one |
@@ -8139,13 +8139,13 @@ A whole mod using it, with state: `app/components/demos/lightbox.luau`.
 | `expand` | key of the message an item with a submenu sends, default "expand": { expand = id } |
 | `expanded` | id of the item whose submenu shows beside it (on the right, or the left near the window's edge); a click on an item with `items` sends { expand = id } (the mod sets this, or clears it on a second click) |
 | `highlighted` | the keyboard-highlighted row: an item id, or its index in `items` |
-| `items` | list of { id, label, icon?, avatar? (a name: a small round `avatar` instead of the icon), dot? (a colour: a small round dot instead of the icon), shortcut? (kbd keys, "cmd-s"), checked? (true/false shows the check column), danger?, disabled?, detail? (muted text on the right), items? (a submenu: the same kinds of entries, one level deep), msg? (sent instead of the default) }, the string "separator", or { heading = "Text" } |
+| `items` | list of { id, label, icon?, avatar? (a name: a small round `avatar` instead of the icon), dot? (a colour: a small round dot instead of the icon), shortcut? (kbd keys, "cmd-s"), checked? (true/false shows the check column), danger?, disabled?, detail? (muted text on the right), subtitle? (a muted line under the label, cut to the row's width like it), tooltip? (the row's, under the pointer), items? (a submenu: the same kinds of entries, one level deep), msg? (sent instead of the default) }, the string "separator", or { heading = "Text" } |
 | `max_height` | cap the menu height in pixels and scroll; changing `highlighted` reveals that row |
 | `submenu_highlighted` | the keyboard-highlighted row of the open submenu: an id or an index |
 | `submenu_width` | the submenu's width in pixels (default 200) |
 | `to` | mod to send messages to, if not the drawing one |
 
-**Styles:** `.menu` `.menu-check` `.menu-chevron` `.menu-detail` `.menu-dot` `.menu-heading` `.menu-icon` `.menu-item` `.menu-item:hover` `.menu-item:selected` `.menu-item-danger` `.menu-item-danger:hover` `.menu-item-danger-icon` `.menu-item-disabled` `.menu-separator` `.menu-submenu`
+**Styles:** `.menu` `.menu-check` `.menu-chevron` `.menu-detail` `.menu-dot` `.menu-heading` `.menu-icon` `.menu-item` `.menu-item:hover` `.menu-item:selected` `.menu-item-danger` `.menu-item-danger:hover` `.menu-item-danger-icon` `.menu-item-disabled` `.menu-separator` `.menu-submenu` `.menu-subtitle`
 
 ```lua
 local menu = use "menu"
