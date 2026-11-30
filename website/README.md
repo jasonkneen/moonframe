@@ -45,6 +45,14 @@ uv run --with pillow website/tools/component-shots.py NAME ...
 
 A component without a picture shows a pointer to the app instead.
 
+## Linking to an app
+
+Each plate has an anchor, `#app-<id>` with the id from `APPS` in
+`site/home.js` (for example <https://moonframe.dev/#app-chorus>). Opening
+that link shows the app's screenshot in the viewer, over the plates; the
+address bar follows the viewer as it steps through apps, and its Copy link
+button copies the current one.
+
 ## Renderer screenshots
 
 The home page's **GPUI by default. Rune, experimentally.** section uses

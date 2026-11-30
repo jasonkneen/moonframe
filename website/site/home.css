@@ -190,6 +190,8 @@ kbd { font:12px var(--mono); border:1px solid var(--rule); border-bottom-width:2
 .lb-cmd code { background:none; color:inherit; padding:0; user-select:all }
 .lb-cmd span { font:600 11px var(--sans); letter-spacing:.08em; text-transform:uppercase; color:#f2b33d }
 .lb-pct { font:12px var(--mono); color:#f2b33d; min-width:120px }
+.lb .lb-link { position:static; width:auto; height:auto; border-radius:4px; padding:4px 10px; font:600 11px var(--sans); letter-spacing:.08em; text-transform:uppercase; color:#f2b33d }
+.lb .lb-link[hidden] { display:none }
 .lb-pct .retry { position:static; width:auto; height:auto; border-radius:4px; font:600 12px var(--sans); padding:4px 10px; margin-left:8px; background:#f2b33d; color:#1c120b }
 .lb button { position:absolute; background:#ffffff14; color:#fff; border:0; width:44px; height:44px; border-radius:50%; font-size:20px; cursor:pointer }
 .lb button:hover { background:#ffffff2a }
