@@ -2,7 +2,8 @@
 // pickers, the hero demo and the copy buttons.
 mountComponents(document.getElementById("cbrowser"), "agent-run");
 
-// The apps in examples/ that have a screenshot, with the README's one-liners.
+// The apps in examples/ that have a screenshot, with the README's one-liners
+// and, for one that runs from a clone, what it needs beyond Moonframe.
 const APPS = [
   ["sessions","Sessions","coding sessions across your repositories"],
   ["t3-overview","T3 Overview","see which T3 Code sessions need you and reply to a thread"],
@@ -34,8 +35,8 @@ const APPS = [
   ["storefront","Storefront","a store's admin with its audit log"],
   ["folio","Folio","a quiet place to write, with focus mode"],
   ["orbit","Orbit","a task workspace with connected boards, lists, calendars and timelines"],
-  ["chorus","Chorus","a team chat with channels, threads and voice huddles"],
-  ["commonplace","Commonplace","a second brain of notes, sources and a wiki an LLM keeps, in markdown"],
+  ["chorus","Chorus","a team chat with channels, threads and voice huddles","Needs Python 3, on macOS or Linux."],
+  ["commonplace","Commonplace","a second brain of notes, sources and a wiki an LLM keeps, in markdown","Its agent chat needs Claude Code, Codex or Gemini, signed in."],
 ];
 // The apps that ship on their own (a [release] table in their moonframe.toml),
 // each a Homebrew cask moonframe-<id> and an asset of the apps-v release.
@@ -110,14 +111,14 @@ function loadFull(url, onProgress) {
   return d.promise.finally(() => d.listeners.delete(onProgress));
 }
 // A set of images the viewer steps through: { lo, full, caption }.
-const PLATES = APPS.map(([id, title, d]) => ({ lo:`img/${id}.webp`, full:`img/full/${id}.png`,
+const PLATES = APPS.map(([id, title, d, needs]) => ({ lo:`img/${id}.webp`, full:`img/full/${id}.png`,
   caption:`<b>${title}</b> ${d[0].toUpperCase() + d.slice(1)}.`,
   // A released app installs on its own. The others run from a clone: link the
   // example in place, then open its profile. The link refuses a profile that
   // already exists, so the open runs either way.
   cmd: RELEASED[id] ? brew(id) : `moonframe app link examples/${id} --yes; moonframe --profile ${id}`,
   how: RELEASED[id] ? `<b>Install ${title}</b> on a Mac; Linux and Windows builds are in the <a href="https://github.com/moonframehq/moonframe/releases?q=apps-v&amp;expanded=true">apps release</a>. ${RELEASED[id][2]}`
-    : `<b>Run ${title}</b> from a clone of the repository, with Moonframe installed.` }));
+    : `<b>Run ${title}</b> from a clone of the repository, with Moonframe installed.${needs ? ` ${needs}` : ""}` }));
 const SHOTS = [["week-calendar","Week calendar","Day, week and month, with events"],["palette","Command palette","Spotlight, classic, compact or cards"],
   ["table","Table","Sortable, filterable, paged"],["notification-drawer","Notification drawer","Behind a bell, with a badge"]]
   .map(([id, title, d]) => ({ lo:`img/c-${id}.webp`, full:`img/full/c-${id}.png`, caption:`<b>${title}</b> ${d}.` }));
