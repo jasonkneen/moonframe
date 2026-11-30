@@ -6,7 +6,7 @@
 
 use {
     crate::Error,
-    rusqlite::{Transaction, params},
+    rusqlite::{Connection, Transaction, params},
     std::collections::{HashMap, HashSet},
 };
 
@@ -22,13 +22,13 @@ pub(super) struct Resolver {
 }
 
 impl Resolver {
-    pub(super) fn load(tx: &Transaction) -> Result<Self, Error> {
+    pub(super) fn load(db: &Connection) -> Result<Self, Error> {
         let mut paths = HashMap::new();
         let mut titles: HashMap<String, Vec<(i64, String)>> = HashMap::new();
         let mut aliases: HashMap<String, Vec<(i64, String)>> = HashMap::new();
         let mut all = Vec::new();
         {
-            let mut statement = tx.prepare("SELECT id, path, path_key, title_key FROM notes")?;
+            let mut statement = db.prepare("SELECT id, path, path_key, title_key FROM notes")?;
             let rows = statement.query_map([], |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
@@ -48,7 +48,7 @@ impl Resolver {
             }
         }
         {
-            let mut statement = tx.prepare("SELECT aliases.note, aliases.key, notes.path FROM aliases JOIN notes ON notes.id = aliases.note")?;
+            let mut statement = db.prepare("SELECT aliases.note, aliases.key, notes.path FROM aliases JOIN notes ON notes.id = aliases.note")?;
             let rows = statement.query_map([], |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
@@ -109,7 +109,7 @@ impl Resolver {
     /// Resolves the links of the given notes.
     pub(super) fn resolve_notes(&self, tx: &Transaction, notes: &[i64]) -> Result<(), Error> {
         for &note in notes {
-            self.update(tx, "SELECT links.rowid, links.target_key, notes.path, links.note FROM links JOIN notes ON notes.id = links.note WHERE links.note = ?1", params![note])?;
+            self.update(tx, "SELECT links.rowid, links.target_key, notes.path, links.note, links.dst FROM links JOIN notes ON notes.id = links.note WHERE links.note = ?1", params![note])?;
         }
         Ok(())
     }
@@ -126,14 +126,14 @@ impl Resolver {
             }
             self.update(
                 tx,
-                "SELECT links.rowid, links.target_key, notes.path, links.note FROM links JOIN notes ON notes.id = links.note WHERE links.target_key = ?1",
+                "SELECT links.rowid, links.target_key, notes.path, links.note, links.dst FROM links JOIN notes ON notes.id = links.note WHERE links.target_key = ?1",
                 params![key],
             )?;
             // `[[folder/name]]` written against a note deeper in the vault.
             let name = key.rsplit('/').next().unwrap_or(key);
             self.update(
                 tx,
-                "SELECT links.rowid, links.target_key, notes.path, links.note FROM links JOIN notes ON notes.id = links.note
+                "SELECT links.rowid, links.target_key, notes.path, links.note, links.dst FROM links JOIN notes ON notes.id = links.note
                  WHERE links.target_name = ?1 AND links.target_key != ?2",
                 params![name, key],
             )?;
@@ -142,7 +142,42 @@ impl Resolver {
     }
 
     pub(super) fn resolve_all(&self, tx: &Transaction) -> Result<(), Error> {
-        self.update(tx, "SELECT links.rowid, links.target_key, notes.path, links.note FROM links JOIN notes ON notes.id = links.note", [])
+        self.update(tx, "SELECT links.rowid, links.target_key, notes.path, links.note, links.dst FROM links JOIN notes ON notes.id = links.note", [])
+    }
+
+    /// Computes `(link_rowid, new_dst)` for every link whose resolved target
+    /// differs from its stored `dst`. Runs purely read-only so background scans
+    /// can plan link updates off the SQLite writer thread.
+    #[cfg(feature = "provider")]
+    pub(super) fn compute_all_updates(
+        &self,
+        db: &Connection,
+    ) -> Result<Vec<(i64, Option<i64>)>, Error> {
+        let mut statement = db.prepare_cached(
+            "SELECT links.rowid, links.target_key, notes.path, links.note, links.dst FROM links JOIN notes ON notes.id = links.note",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, Option<i64>>(4)?,
+            ))
+        })?;
+        let mut updates = Vec::new();
+        for row in rows {
+            let (rowid, target_key, from, note, current_dst) = row?;
+            let dst = if target_key.is_empty() {
+                Some(note)
+            } else {
+                self.resolve(&target_key, &from)
+            };
+            if dst != current_dst {
+                updates.push((rowid, dst));
+            }
+        }
+        Ok(updates)
     }
 
     fn update(
@@ -151,22 +186,30 @@ impl Resolver {
         select: &str,
         args: impl rusqlite::Params,
     ) -> Result<(), Error> {
-        let found: Vec<(i64, String, String, i64)> = {
+        let found: Vec<(i64, String, String, i64, Option<i64>)> = {
             let mut statement = tx.prepare_cached(select)?;
             let rows = statement.query_map(args, |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
             })?;
             rows.collect::<Result<_, _>>()?
         };
         let mut statement = tx.prepare_cached("UPDATE links SET dst = ?2 WHERE rowid = ?1")?;
-        for (rowid, target_key, from, note) in found {
+        for (rowid, target_key, from, note, current_dst) in found {
             // `[[#Heading]]` points into its own note.
             let dst = if target_key.is_empty() {
                 Some(note)
             } else {
                 self.resolve(&target_key, &from)
             };
-            statement.execute(params![rowid, dst])?;
+            if dst != current_dst {
+                statement.execute(params![rowid, dst])?;
+            }
         }
         Ok(())
     }

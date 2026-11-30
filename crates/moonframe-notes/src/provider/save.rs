@@ -97,12 +97,13 @@ impl Provider {
             .map(|(key, _)| key.clone())
             .collect();
         let mut answers = Vec::new();
+        let mut dirty_paths = Vec::new();
         for key in ready {
             let Some(mut pending) = self.pending.remove(&key) else {
                 continue;
             };
             let (from, path) = key.clone();
-            let Some(vault) = &mut self.vault else {
+            let Some(vault) = &self.vault else {
                 // No vault to write to: keep it, and say so.
                 answers.push((from, failed(&pending, &path, "no vault is open")));
                 pending.failures += 1;
@@ -111,8 +112,9 @@ impl Provider {
                 continue;
             };
             let stamp = chrono::Local::now().format("%Y-%m-%d %H%M").to_string();
-            match vault.write(&path, &pending.text, pending.base.as_deref(), &stamp) {
-                Ok(saved) => {
+            match vault.write_file_only(&path, &pending.text, pending.base.as_deref(), &stamp) {
+                Ok((saved, dirty)) => {
+                    dirty_paths.extend(dirty);
                     let hash = match &saved {
                         // The editor gets the merged text in this answer.
                         crate::Saved::Merged { text, hash } => {
@@ -145,6 +147,12 @@ impl Provider {
                     self.pending.insert(key, pending);
                 },
             }
+        }
+        if !dirty_paths.is_empty()
+            && let Some(vault) = &self.vault
+            && let Err(problem) = vault.refresh_paths_high("save_batch_refresh", &dirty_paths)
+        {
+            tracing::warn!(target: "commonplace", %problem, "could not index flushed saves");
         }
         answers
     }
