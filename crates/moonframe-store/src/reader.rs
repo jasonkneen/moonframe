@@ -22,8 +22,10 @@ use {
 const MAX_IDLE_READERS: usize = 8;
 
 pub(crate) enum Readers {
+    // keep-sorted start
     Disk(DiskPool),
     Memory(Mutex<Connection>),
+    // keep-sorted end
 }
 
 pub(crate) struct DiskPool {

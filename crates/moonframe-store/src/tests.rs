@@ -390,6 +390,48 @@ fn sustained_writes_bound_wal_size_without_idle_gaps() {
 }
 
 #[test]
+fn small_writes_after_threshold_checkpoint_do_not_recheckpoint_every_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("reuse_wal.sqlite");
+    let wal_path = dir.path().join("reuse_wal.sqlite-wal");
+    let store = Store::open(&path).unwrap();
+
+    // Write > 3 MiB in one burst so the physical WAL grows past 3 MiB and the
+    // threshold PASSIVE checkpoint runs while leaving the WAL file allocated
+    // at >= 3 MiB on disk for reuse.
+    let big = Data::String("b".repeat(64 * 1024));
+    for i in 0..56 {
+        store.save_state(&format!("mod:fill-{i}"), &big);
+    }
+    store.flush();
+    // Second flush acts as a barrier after the post-commit passive checkpoint.
+    store.flush();
+
+    let after_first_cp = store.passive_checkpoint_count();
+    assert!(
+        after_first_cp > 0,
+        "expected threshold passive checkpoint once WAL exceeded 3 MiB"
+    );
+    let retained_wal_len = std::fs::metadata(&wal_path).map_or(0, |m| m.len());
+    assert!(
+        retained_wal_len >= WAL_CHECKPOINT_BYTES,
+        "PASSIVE checkpoint should leave WAL file allocated >= 3 MiB (got {retained_wal_len})"
+    );
+
+    // Subsequent small writes must not keep re-triggering checkpoints every
+    // four batches just because the retained WAL file stays >= 3 MiB.
+    for i in 0..24 {
+        store.save_state("mod:tiny", &Data::Integer(i));
+        store.flush();
+    }
+    assert_eq!(
+        store.passive_checkpoint_count(),
+        after_first_cp,
+        "small writes after a PASSIVE checkpoint must not spam extra checkpoints"
+    );
+}
+
+#[test]
 fn clean_shutdown_drains_queued_writes_and_truncates_wal() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("shutdown_truncate.sqlite");

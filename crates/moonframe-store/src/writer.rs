@@ -6,12 +6,14 @@
 //! threshold, and executes a zero-wait `PRAGMA wal_checkpoint(TRUNCATE)` (with
 //! passive fallback) on clean shutdown.
 
+#[cfg(test)]
+use std::sync::atomic::{AtomicU64, Ordering};
 use {
     crate::{BUSY_TIMEOUT, Error, Table},
     rusqlite::{Connection, TransactionBehavior, params},
     std::{
         collections::BTreeMap,
-        path::PathBuf,
+        path::{Path, PathBuf},
         sync::{
             Arc, Condvar, Mutex,
             mpsc::{self, Receiver, RecvTimeoutError, Sender},
@@ -32,13 +34,18 @@ pub(crate) const WAL_CHECKPOINT_BYTES: u64 = 3 * 1024 * 1024;
 /// Bounded wait when [`crate::Store`] is dropped so shutdown never hangs.
 pub(crate) const DROP_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Minimum per-commit WAL page overhead used to track growth across reused WAL space.
+const WAL_COMMIT_PAGE_BYTES: u64 = 4096;
+
 pub(crate) enum Write {
-    Set(Table, String, String),
+    // keep-sorted start
     Delete(Table, String),
     /// Answers once everything sent before it is written.
     Flush(Sender<()>),
     #[cfg(test)]
     InspectPragmas(Sender<(i64, i64)>),
+    Set(Table, String, String),
+    // keep-sorted end
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -50,8 +57,10 @@ struct WalCheckpoint {
 
 #[derive(Clone, Copy)]
 enum CheckpointMode {
+    // keep-sorted start
     Passive,
     Truncate,
+    // keep-sorted end
 }
 
 impl CheckpointMode {
@@ -66,6 +75,8 @@ impl CheckpointMode {
 struct ShutdownState {
     finished: Mutex<bool>,
     done: Condvar,
+    #[cfg(test)]
+    passive_checkpoints: AtomicU64,
 }
 
 pub(crate) struct Writer {
@@ -86,6 +97,8 @@ impl Writer {
         let shutdown = Arc::new(ShutdownState {
             finished: Mutex::new(false),
             done: Condvar::new(),
+            #[cfg(test)]
+            passive_checkpoints: AtomicU64::new(0),
         });
         let worker_shutdown = Arc::clone(&shutdown);
         let thread = thread::Builder::new()
@@ -154,6 +167,11 @@ impl Writer {
         }
         completed
     }
+
+    #[cfg(test)]
+    pub(crate) fn passive_checkpoint_count(&self) -> u64 {
+        self.shutdown.passive_checkpoints.load(Ordering::Acquire)
+    }
 }
 
 /// The writer thread: takes every write waiting, keeps the last of each key,
@@ -170,15 +188,27 @@ fn run_writer(mut connection: Connection, writes: &Receiver<Write>, shutdown: &S
     let mut dirty_commits = 0u64;
     let mut commits_since_stat = 0u64;
     let mut bytes_since_stat = 0usize;
+    let mut bytes_since_checkpoint = 0u64;
+    let mut last_checkpoint_wal_len = 0u64;
     let mut pending_wrap = false;
 
     loop {
-        let first = if dirty_commits > 0 && wal_path.is_some() {
+        let first = if dirty_commits > 0
+            && let Some(path) = &wal_path
+        {
             match writes.recv_timeout(IDLE_CHECKPOINT_DELAY) {
                 Ok(write) => write,
                 Err(RecvTimeoutError::Timeout) => {
-                    if let Some(cp) = run_passive_checkpoint(&connection) {
-                        pending_wrap = cp.checkpointed_frames < cp.log_frames;
+                    if let Some(cp) = run_passive_checkpoint(&connection, shutdown) {
+                        if cp.checkpointed_frames >= cp.log_frames {
+                            pending_wrap = false;
+                            bytes_since_checkpoint = 0;
+                            commits_since_stat = 0;
+                            bytes_since_stat = 0;
+                            last_checkpoint_wal_len = wal_file_len(path);
+                        } else {
+                            pending_wrap = true;
+                        }
                     }
                     // Sleep fully until the next write rather than polling while idle.
                     dirty_commits = 0;
@@ -246,28 +276,43 @@ fn run_writer(mut connection: Connection, writes: &Receiver<Write>, shutdown: &S
             dirty_commits += 1;
             commits_since_stat += 1;
             bytes_since_stat = bytes_since_stat.saturating_add(batch_bytes);
+            let estimated_wal = u64::try_from(batch_bytes)
+                .unwrap_or(u64::MAX)
+                .saturating_add(WAL_COMMIT_PAGE_BYTES);
+            bytes_since_checkpoint = bytes_since_checkpoint.saturating_add(estimated_wal);
         }
 
         if let Some(path) = &wal_path {
-            let should_checkpoint =
-                if pending_wrap && commits_since_stat >= WAL_STAT_INTERVAL_COMMITS {
-                    commits_since_stat = 0;
-                    bytes_since_stat = 0;
-                    true
-                } else if commits_since_stat >= WAL_STAT_INTERVAL_COMMITS
-                    || bytes_since_stat >= WAL_STAT_INTERVAL_BYTES
-                {
-                    commits_since_stat = 0;
-                    bytes_since_stat = 0;
-                    std::fs::metadata(path).is_ok_and(|meta| meta.len() >= WAL_CHECKPOINT_BYTES)
-                } else {
-                    false
-                };
+            let should_checkpoint = if (pending_wrap
+                && commits_since_stat >= WAL_STAT_INTERVAL_COMMITS)
+                || bytes_since_checkpoint >= WAL_CHECKPOINT_BYTES
+            {
+                commits_since_stat = 0;
+                bytes_since_stat = 0;
+                true
+            } else if commits_since_stat >= WAL_STAT_INTERVAL_COMMITS
+                || bytes_since_stat >= WAL_STAT_INTERVAL_BYTES
+            {
+                commits_since_stat = 0;
+                bytes_since_stat = 0;
+                let wal_len = wal_file_len(path);
+                if wal_len < last_checkpoint_wal_len {
+                    last_checkpoint_wal_len = wal_len;
+                }
+                // PASSIVE leaves the WAL file allocated for reuse, so only
+                // trigger on physical size when the file actually grew past
+                // the size left by the last completed checkpoint.
+                wal_len >= WAL_CHECKPOINT_BYTES && wal_len > last_checkpoint_wal_len
+            } else {
+                false
+            };
 
-            if should_checkpoint && let Some(cp) = run_passive_checkpoint(&connection) {
+            if should_checkpoint && let Some(cp) = run_passive_checkpoint(&connection, shutdown) {
                 if cp.checkpointed_frames >= cp.log_frames {
                     dirty_commits = 0;
                     pending_wrap = false;
+                    bytes_since_checkpoint = 0;
+                    last_checkpoint_wal_len = wal_file_len(path);
                 } else {
                     pending_wrap = true;
                 }
@@ -346,9 +391,20 @@ fn wal_checkpoint(
     })
 }
 
-fn run_passive_checkpoint(connection: &Connection) -> Option<WalCheckpoint> {
+fn wal_file_len(path: &Path) -> u64 {
+    std::fs::metadata(path).map_or(0, |meta| meta.len())
+}
+
+fn run_passive_checkpoint(
+    connection: &Connection,
+    #[cfg_attr(not(test), allow(unused_variables))] shutdown: &ShutdownState,
+) -> Option<WalCheckpoint> {
     match wal_checkpoint(connection, CheckpointMode::Passive) {
-        Ok(checkpoint) => Some(checkpoint),
+        Ok(checkpoint) => {
+            #[cfg(test)]
+            shutdown.passive_checkpoints.fetch_add(1, Ordering::Release);
+            Some(checkpoint)
+        },
         Err(error) => {
             tracing::warn!("state writer passive WAL checkpoint failed: {error}");
             None

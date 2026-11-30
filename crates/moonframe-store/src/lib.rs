@@ -216,6 +216,13 @@ impl Store {
         writer.send(Write::InspectPragmas(tx));
         rx.recv().ok()
     }
+
+    #[cfg(test)]
+    pub(crate) fn passive_checkpoint_count(&self) -> u64 {
+        self.writer
+            .as_ref()
+            .map_or(0, Writer::passive_checkpoint_count)
+    }
 }
 
 impl Drop for Store {
