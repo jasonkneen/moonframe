@@ -580,7 +580,7 @@ fn run_rapid_search_storm(harness: &ProviderHarness, notes: usize) -> BenchResul
         receive_latencies.push(ack.recv_timeout(timeout)?);
     }
 
-    let mut final_latency = Duration::ZERO;
+    let mut final_latency = None;
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         let rem = deadline.saturating_duration_since(Instant::now());
@@ -597,11 +597,13 @@ fn run_rapid_search_storm(harness: &ProviderHarness, notes: usize) -> BenchResul
                     })
                 });
             if hits_final {
-                final_latency = at.saturating_duration_since(final_sent);
+                final_latency = Some(at.saturating_duration_since(final_sent));
                 break;
             }
         }
     }
+    let final_latency =
+        final_latency.ok_or("timed out waiting for final rapid search query answer")?;
     let delivered = harness.hub.view_count(view_id).saturating_sub(before_count);
     let _ = harness.send_msg("library", json!({ "unwatch": view_id }));
 

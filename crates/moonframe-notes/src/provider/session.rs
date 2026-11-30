@@ -25,16 +25,22 @@ use {
     std::{
         collections::BTreeSet,
         path::{Path, PathBuf},
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
         time::Duration,
     },
 };
 
-/// Bounded wait for `IndexWriter::shutdown_fast` when closing a vault.
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
+/// Bounded wait for worker and writer shutdown when closing a vault.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(250);
+const WRITER_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
 
 pub(super) struct VaultSession {
     root: PathBuf,
     journal: Journal,
+    links_ready: Arc<AtomicBool>,
     scanner: Option<BackgroundScanner>,
     search: Option<SearchWorker>,
     reader: Option<Index>,
@@ -48,12 +54,19 @@ impl VaultSession {
         // read-only connections so `open_read_only` always sees `SCHEMA`.
         let writer = IndexWriter::start(index_file)?;
         let reader = Index::open_read_only(index_file)?;
-        let scanner =
-            BackgroundScanner::start(root.clone(), index_file.to_path_buf(), writer.handle())?;
+        // Renames wait until the initial scan finishes resolving links.
+        let links_ready = Arc::new(AtomicBool::new(false));
+        let scanner = BackgroundScanner::start(
+            root.clone(),
+            index_file.to_path_buf(),
+            writer.handle(),
+            Arc::clone(&links_ready),
+        )?;
         let search = SearchWorker::start(index_file)?;
         Ok(Self {
             root,
             journal,
+            links_ready,
             scanner: Some(scanner),
             search: Some(search),
             reader: Some(reader),
@@ -119,16 +132,30 @@ impl VaultSession {
         self.refresh_paths_high("trash_refresh", &[path.to_string()])
     }
 
-    /// Renames a note and rewrites links using the read-only [`Index`], then
-    /// commits all affected paths in one `write_high` batch.
+    /// Renames a note and rewrites links atomically on the `write_high` lane,
+    /// requiring a complete link graph and preventing concurrent background
+    /// writes from interleaving with the rename's index reads or updates.
     pub(super) fn rename(&self, from: &str, to: &str) -> Result<Renamed, Error> {
-        let reader = self
-            .reader
+        let writer = self
+            .writer
             .as_ref()
             .ok_or_else(|| Error::Invalid("vault session closed".to_string()))?;
-        let (renamed, dirty) = rename::rename_files(&self.root, &self.journal, reader, from, to)?;
-        self.refresh_paths_high("rename_refresh", &dirty)?;
-        Ok(renamed)
+        let root = self.root.clone();
+        let journal = self.journal.clone();
+        let links_ready = Arc::clone(&self.links_ready);
+        let from = from.to_string();
+        let to = to.to_string();
+        writer.handle().write_high_labeled("rename", move |index| {
+            if !links_ready.load(Ordering::Acquire) {
+                return Err(Error::Invalid(
+                    "vault is still indexing; try renaming once indexing finishes".to_string(),
+                ));
+            }
+            let (renamed, dirty) = rename::rename_files(&root, &journal, index, &from, &to)?;
+            let (changed, removed) = scan::prepare_refresh_batch(&root, &dirty);
+            index.apply(&changed, &removed, &[])?;
+            Ok(renamed)
+        })
     }
 
     /// Refreshes one path on `write_high` (used by tests and interactive ops).
@@ -194,17 +221,18 @@ impl VaultSession {
 
 impl Drop for VaultSession {
     fn drop(&mut self) {
-        // Stop background readers before shutting down the writer so no
-        // lingering read transaction blocks `wal_checkpoint(TRUNCATE)`.
+        // Stop background readers with bounded waits before shutting down the
+        // writer so switching vaults or quitting never blocks on slow I/O and
+        // no lingering read transaction blocks `wal_checkpoint(TRUNCATE)`.
         if let Some(mut scanner) = self.scanner.take() {
-            scanner.stop();
+            scanner.stop_fast(SHUTDOWN_TIMEOUT);
         }
         if let Some(mut search) = self.search.take() {
-            search.stop();
+            search.stop_fast(SHUTDOWN_TIMEOUT);
         }
         self.reader = None;
         if let Some(mut writer) = self.writer.take() {
-            writer.shutdown_fast(SHUTDOWN_TIMEOUT);
+            writer.shutdown_fast(WRITER_SHUTDOWN_TIMEOUT);
         }
     }
 }

@@ -250,6 +250,60 @@ impl IndexWriterHandle {
         self.submit(Priority::Low, label, op)
     }
 
+    /// Submits a low-priority write that runs only if the writer's commit
+    /// generation still equals `expected_gen`. Returns `Ok(Some(new_gen))`
+    /// when applied or `Ok(None)` when skipped due to intervening writes
+    /// (without advancing the generation or notifying subscribers).
+    #[cfg(feature = "provider")]
+    pub(crate) fn write_low_if_generation<F>(
+        &self,
+        label: &'static str,
+        expected_gen: u64,
+        op: F,
+    ) -> Result<Option<u64>, Error>
+    where
+        F: FnOnce(&mut Index) -> Result<(), Error> + Send + 'static,
+    {
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        let task = Task {
+            label,
+            enqueued: Instant::now(),
+            run: Box::new(move |index: &mut Index, state: &State| {
+                if state.generation.load(Ordering::Acquire) != expected_gen {
+                    let _ = reply_tx.send(Ok(None));
+                    return false;
+                }
+                match op(index) {
+                    Ok(()) => {
+                        let generation = state.generation.fetch_add(1, Ordering::AcqRel) + 1;
+                        notify_subscribers(state, generation);
+                        let _ = reply_tx.send(Ok(Some(generation)));
+                        true
+                    },
+                    Err(error) => {
+                        let _ = reply_tx.send(Err(error));
+                        false
+                    },
+                }
+            }),
+        };
+        {
+            let mut queues = self
+                .state
+                .queues
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if queues.stopped {
+                return Err(Error::Invalid("index writer has stopped".to_string()));
+            }
+            queues.low.push_back(task);
+        }
+        self.state.wake.notify_one();
+        reply_rx.recv().map_err(|_| {
+            Error::Invalid("index writer stopped before completing write".to_string())
+        })?
+    }
+
     /// Requests a non-blocking passive WAL checkpoint on the low-priority lane.
     pub fn wal_checkpoint_passive(&self) -> Result<WalCheckpoint, Error> {
         self.write_low_labeled("wal_checkpoint_passive", |index| {

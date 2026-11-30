@@ -13,6 +13,7 @@ use {
         collections::HashMap,
         fs,
         path::{Path, PathBuf},
+        sync::atomic::{AtomicBool, Ordering},
         thread,
         time::UNIX_EPOCH,
     },
@@ -68,8 +69,9 @@ pub(crate) fn stamp_of(file: &Path) -> Option<(i64, i64)> {
     ))
 }
 
-/// Every note file under `root`, with its size and time.
-fn walk(root: &Path) -> Vec<(String, PathBuf, i64, i64)> {
+/// Every note file under `root`, with its size and time, stopping early if
+/// `cancel` becomes true.
+fn walk(root: &Path, cancel: Option<&AtomicBool>) -> Vec<(String, PathBuf, i64, i64)> {
     let mut out = Vec::new();
     let walker = WalkDir::new(root)
         .follow_links(false)
@@ -78,6 +80,9 @@ fn walk(root: &Path) -> Vec<(String, PathBuf, i64, i64)> {
             entry.depth() == 0 || !entry.file_name().to_string_lossy().starts_with('.')
         });
     for entry in walker.flatten() {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            break;
+        }
         if !entry.file_type().is_file() {
             continue;
         }
@@ -107,7 +112,35 @@ pub(crate) struct ScanBatch {
 /// Walks `root` and parses changed files on every core without holding any
 /// SQLite connection or lock.
 pub(crate) fn prepare_scan(root: &Path, known: HashMap<String, Stamp>) -> ScanBatch {
-    let files = walk(root);
+    prepare_scan_inner(root, known, None)
+}
+
+/// Cancellable variant of [`prepare_scan`] for background vault scans.
+#[cfg(feature = "provider")]
+pub(crate) fn prepare_scan_cancellable(
+    root: &Path,
+    known: HashMap<String, Stamp>,
+    cancel: &AtomicBool,
+) -> ScanBatch {
+    prepare_scan_inner(root, known, Some(cancel))
+}
+
+fn prepare_scan_inner(
+    root: &Path,
+    known: HashMap<String, Stamp>,
+    cancel: Option<&AtomicBool>,
+) -> ScanBatch {
+    let files = walk(root, cancel);
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return ScanBatch {
+            report: Report::default(),
+            changed: Vec::new(),
+            removed: Vec::new(),
+            touched: Vec::new(),
+            #[cfg(feature = "provider")]
+            expected_hashes: HashMap::new(),
+        };
+    }
     let mut report = Report {
         files: files.len(),
         ..Report::default()
@@ -127,7 +160,17 @@ pub(crate) fn prepare_scan(root: &Path, known: HashMap<String, Stamp>) -> ScanBa
         .cloned()
         .collect();
 
-    let results = read_all(to_read);
+    let results = read_all(to_read, cancel);
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return ScanBatch {
+            report: Report::default(),
+            changed: Vec::new(),
+            removed: Vec::new(),
+            touched: Vec::new(),
+            #[cfg(feature = "provider")]
+            expected_hashes: HashMap::new(),
+        };
+    }
     let mut changed: Vec<(Note, Stamp)> = Vec::new();
     let mut touched = Vec::new();
     for result in results {
@@ -201,9 +244,30 @@ pub(crate) fn prepare_refresh_batch(
     root: &Path,
     paths: &[String],
 ) -> (Vec<(Note, Stamp)>, Vec<String>) {
+    prepare_refresh_batch_inner(root, paths, None)
+}
+
+/// Cancellable variant of [`prepare_refresh_batch`] for background refreshes.
+#[cfg(feature = "provider")]
+pub(crate) fn prepare_refresh_batch_cancellable(
+    root: &Path,
+    paths: &[String],
+    cancel: &AtomicBool,
+) -> (Vec<(Note, Stamp)>, Vec<String>) {
+    prepare_refresh_batch_inner(root, paths, Some(cancel))
+}
+
+fn prepare_refresh_batch_inner(
+    root: &Path,
+    paths: &[String],
+    cancel: Option<&AtomicBool>,
+) -> (Vec<(Note, Stamp)>, Vec<String>) {
     let mut to_read = Vec::new();
     let mut removed = Vec::new();
     for relative in paths {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return (Vec::new(), Vec::new());
+        }
         let file = root.join(relative);
         if !is_note(relative) || !file.is_file() {
             removed.push(relative.clone());
@@ -214,11 +278,14 @@ pub(crate) fn prepare_refresh_batch(
         }
     }
     let mut changed = Vec::new();
-    for result in read_all(to_read) {
+    for result in read_all(to_read, cancel) {
         match result {
             Read::Note(note, stamp) => changed.push((*note, stamp)),
             Read::Skipped(path) => removed.push(path),
         }
+    }
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return (Vec::new(), Vec::new());
     }
     (changed, removed)
 }
@@ -256,13 +323,17 @@ fn read_one(relative: String, file: &Path) -> Read {
     }
 }
 
-/// Reads and parses files on every core.
-fn read_all(files: Vec<(String, PathBuf, i64, i64)>) -> Vec<Read> {
+/// Reads and parses files on every core, stopping early if `cancel` is set.
+fn read_all(files: Vec<(String, PathBuf, i64, i64)>, cancel: Option<&AtomicBool>) -> Vec<Read> {
     if files.len() < 64 {
-        return files
-            .into_iter()
-            .map(|(relative, file, ..)| read_one(relative, &file))
-            .collect();
+        let mut out = Vec::with_capacity(files.len());
+        for (relative, file, ..) in files {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                break;
+            }
+            out.push(read_one(relative, &file));
+        }
+        return out;
     }
     let workers = thread::available_parallelism()
         .map_or(4, |count| count.get())
@@ -278,10 +349,14 @@ fn read_all(files: Vec<(String, PathBuf, i64, i64)>) -> Vec<Read> {
             .into_iter()
             .map(|chunk| {
                 scope.spawn(move || {
-                    chunk
-                        .into_iter()
-                        .map(|(relative, file, ..)| read_one(relative, &file))
-                        .collect::<Vec<_>>()
+                    let mut out = Vec::with_capacity(chunk.len());
+                    for (relative, file, ..) in chunk {
+                        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                            break;
+                        }
+                        out.push(read_one(relative, &file));
+                    }
+                    out
                 })
             })
             .collect();

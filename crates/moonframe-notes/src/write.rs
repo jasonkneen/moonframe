@@ -64,6 +64,7 @@ pub(crate) struct BatchWrite {
     pub text: String,
 }
 
+#[derive(Clone)]
 pub(crate) struct Journal {
     folder: PathBuf,
 }

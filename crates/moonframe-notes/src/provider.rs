@@ -438,6 +438,16 @@ impl Provider {
                 .get(&key)
                 .is_some_and(|view| view.query == *watch);
             if !unchanged {
+                let was_search = self.views.get(&key).is_some_and(|view| {
+                    view.query.get("kind").and_then(Value::as_str) == Some("search")
+                });
+                let is_search = watch.get("kind").and_then(Value::as_str) == Some("search");
+                if was_search
+                    && !is_search
+                    && let Some(vault) = &self.vault
+                {
+                    vault.cancel_search(&key);
+                }
                 self.views.insert(key.clone(), View {
                     owner: from.to_string(),
                     id,

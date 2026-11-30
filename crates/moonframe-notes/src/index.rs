@@ -290,6 +290,12 @@ impl Index {
         self.db.get_interrupt_handle()
     }
 
+    /// Re-reads and indexes one note file at `relative` under `root` (or
+    /// removes it from the index if missing or unreadable).
+    pub fn refresh_file(&mut self, root: &Path, relative: &str) -> Result<(), Error> {
+        crate::scan::refresh(root, self, relative)
+    }
+
     /// Every indexed path with its stamp.
     pub(crate) fn stamps(&self) -> Result<Vec<(String, Stamp)>, Error> {
         let mut statement = self

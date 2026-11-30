@@ -99,23 +99,7 @@ fn concurrent_read_only_queries_during_active_indexing() {
     let index_path = dir.path().join("index.sqlite");
     write_synthetic_notes(&vault_root, 200);
 
-    // Seed initial 50 notes so queries have rows immediately.
-    let writer = IndexWriter::start(&index_path).unwrap();
-    let handle = writer.handle();
-    {
-        let seed_root = vault_root.clone();
-        handle
-            .write_low(move |index| {
-                // Re-use Vault's parser via scan by writing a small seed set.
-                let mut vault = Vault::open_in_memory(&seed_root)?;
-                let _ = vault.scan()?;
-                let _ = index.count("")?;
-                Ok(())
-            })
-            .unwrap();
-    }
-    // Use Vault to populate the index file cleanly, then hand it to IndexWriter.
-    writer.shutdown();
+    // Populate the initial 200 notes so read-only queries exercise populated tables.
     {
         let mut vault = Vault::open_with_index(&vault_root, &index_path).unwrap();
         vault.scan().unwrap();
@@ -128,7 +112,8 @@ fn concurrent_read_only_queries_during_active_indexing() {
     let read_err = Arc::new(AtomicUsize::new(0));
 
     // Spawn 4 concurrent read-only reader threads running search, list, tags,
-    // backlinks, and resolve_path while IndexWriter commits continuous writes.
+    // backlinks, and resolve_path while IndexWriter commits real FTS5 and
+    // note/link mutations on both write_low and write_high lanes.
     let mut readers = Vec::new();
     for tid in 0..4usize {
         let path = index_path.clone();
@@ -156,19 +141,35 @@ fn concurrent_read_only_queries_during_active_indexing() {
         }));
     }
 
-    // Drive 80 low-priority writes + 20 high-priority writes concurrently.
+    // Drive real low-priority background reindexes + high-priority interactive
+    // note creates/updates concurrently with the 4 read-only query threads.
     let commit_gen_before = writer.generation();
-    for i in 0..80usize {
-        let res = handle.write_low(move |index| {
-            // Execute a real read+write check inside the writer lane.
-            let _ = index.count("")?;
-            let _ = index.search("learning", 0, 5)?;
-            Ok(i)
-        });
-        assert!(res.is_ok());
-        if i % 4 == 0 {
-            let hi = handle.write_high(|index| index.count(""));
-            assert!(hi.is_ok());
+    for i in 0..60usize {
+        let low_rel = format!("notes/Note {}.md", (i * 2) % 200);
+        fs::write(
+            vault_root.join(&low_rel),
+            format!(
+                "# Note {}\n\nUpdated background indexing revision {i} linking [[Note 1]] #learning.\n- [ ] task {i}\n",
+                (i * 2) % 200
+            ),
+        )
+        .unwrap();
+        let root_for_low = vault_root.clone();
+        let res = handle.write_low(move |index| index.refresh_file(&root_for_low, &low_rel));
+        assert!(res.is_ok(), "write_low refresh failed: {res:?}");
+
+        if i % 3 == 0 {
+            let high_rel = format!("notes/Interactive-{i}.md");
+            fs::write(
+                vault_root.join(&high_rel),
+                format!(
+                    "# Interactive {i}\n\nHigh-priority concurrent write token_hi_{i} linking [[Note 0]] #interactive.\n"
+                ),
+            )
+            .unwrap();
+            let root_for_high = vault_root.clone();
+            let hi = handle.write_high(move |index| index.refresh_file(&root_for_high, &high_rel));
+            assert!(hi.is_ok(), "write_high refresh failed: {hi:?}");
         }
     }
 
@@ -177,7 +178,16 @@ fn concurrent_read_only_queries_during_active_indexing() {
         reader.join().unwrap();
     }
 
-    assert!(writer.generation() >= commit_gen_before + 100);
+    // Verify the concurrent writes actually committed and are visible to read-only readers.
+    let verify_ro = Index::open_read_only(&index_path).unwrap();
+    assert_eq!(verify_ro.count("").unwrap(), 220);
+    assert!(
+        !verify_ro.search("token_hi_0", 0, 5).unwrap().is_empty(),
+        "interactive write_high note must be searchable via read-only index"
+    );
+    drop(verify_ro);
+
+    assert!(writer.generation() >= commit_gen_before + 80);
     assert!(
         read_ok.load(Ordering::Relaxed) > 0,
         "readers must have completed queries"
@@ -418,5 +428,138 @@ fn provider_latest_query_wins_search_coalescing_and_unwatch() {
         &host,
         "library",
         from_json(&json!({ "unwatch": "search-box" })).unwrap(),
+    );
+
+    // Replacing a search watch with another view kind under the same ID cancels
+    // the search so stale search replies never overwrite the new view.
+    provider.receive(
+        &host,
+        "library",
+        from_json(
+            &json!({ "watch": { "id": "shared-view", "kind": "search", "q": "spaced", "limit": 50 } }),
+        )
+        .unwrap(),
+    );
+    provider.receive(
+        &host,
+        "library",
+        from_json(&json!({ "watch": { "id": "shared-view", "kind": "tags", "limit": 10 } }))
+            .unwrap(),
+    );
+    thread::sleep(Duration::from_millis(50));
+    let last_shared = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|msg| msg.get("view").and_then(Value::as_str) == Some("shared-view"))
+        .cloned()
+        .unwrap();
+    assert!(
+        last_shared["data"]["rows"]
+            .as_array()
+            .is_some_and(|rows| rows.first().is_some_and(|r| r.get("tag").is_some())),
+        "non-search view must not be overwritten by cancelled search: {last_shared}"
+    );
+}
+
+#[cfg(feature = "provider")]
+#[test]
+fn provider_refuses_rename_before_initial_scan_finishes() {
+    use {
+        moonframe_notes::native,
+        moonframe_providers::{Event, Handle, from_json, to_json},
+        serde_json::{Value, json},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let vault_root = dir.path().join("vault");
+    let index_path = dir.path().join("index.sqlite");
+    write_synthetic_notes(&vault_root, 10);
+
+    let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let sink = Arc::clone(&seen);
+    let events: moonframe_providers::Events = Arc::new(move |event| match event {
+        Event::Sent { msg, .. } => sink.lock().unwrap().push(to_json(&msg)),
+        Event::Published { data, .. } => sink.lock().unwrap().push(to_json(&data)),
+        _ => {},
+    });
+    let settings = from_json(&json!({
+        "vault": vault_root.display().to_string(),
+        "index": index_path.display().to_string(),
+        "writers": ["library"],
+    }))
+    .unwrap();
+    let provider_dir = dir.path().join("provider");
+    fs::create_dir_all(&provider_dir).unwrap();
+    let host = Handle::new("notes", &provider_dir, settings, events);
+
+    let mut provider = native();
+    provider.start(&host).unwrap();
+    // Before initial scan finishes, rename must be refused rather than running
+    // against an incomplete link graph.
+    provider.receive(
+        &host,
+        "library",
+        from_json(&json!({
+            "rename": { "from": "notes/Note 0.md", "to": "notes/Moved.md" },
+            "id": "r1"
+        }))
+        .unwrap(),
+    );
+    let reply = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|msg| msg.get("reply").and_then(Value::as_str) == Some("r1"))
+        .cloned()
+        .unwrap();
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(
+        reply["error"]
+            .as_str()
+            .is_some_and(|err| err.contains("still indexing")),
+        "{reply}"
+    );
+
+    // Once initial scan completes, rename succeeds and rewrites incoming links.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        provider.tick(&host);
+        if seen
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .any(|msg| msg.get("status").and_then(Value::as_str) == Some("ready"))
+        {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    provider.receive(
+        &host,
+        "library",
+        from_json(&json!({
+            "rename": { "from": "notes/Note 0.md", "to": "notes/Moved.md" },
+            "id": "r2"
+        }))
+        .unwrap(),
+    );
+    let reply = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|msg| msg.get("reply").and_then(Value::as_str) == Some("r2"))
+        .cloned()
+        .unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(vault_root.join("notes/Moved.md").is_file());
+    assert!(
+        fs::read_to_string(vault_root.join("wiki/Note 9.md"))
+            .unwrap()
+            .contains("[[Moved]]")
     );
 }

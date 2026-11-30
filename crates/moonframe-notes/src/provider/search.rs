@@ -4,8 +4,9 @@
 //! Rapid typing into a live `search` view overwrites any queued search for that
 //! `(owner, view_id)` and bumps its per-view [`AtomicU64`] generation. If the
 //! worker is currently executing an older query for the same view, SQLite is
-//! interrupted via [`rusqlite::InterruptHandle`] so stale FTS5 scans abort
-//! immediately and never delay the newest keystroke.
+//! interrupted via [`rusqlite::InterruptHandle`] while holding the queue lock
+//! so stale FTS5 scans abort immediately without interrupting another view's
+//! query.
 
 use {
     super::{send_to_origin, slow, views},
@@ -20,7 +21,7 @@ use {
             atomic::{AtomicU64, Ordering},
         },
         thread::{self, JoinHandle},
-        time::Instant,
+        time::{Duration, Instant},
     },
 };
 
@@ -44,15 +45,17 @@ struct Queue {
     order: VecDeque<ViewKey>,
     pending: HashMap<ViewKey, SearchJob>,
     generations: HashMap<ViewKey, Arc<AtomicU64>>,
+    sent: HashMap<ViewKey, String>,
     in_flight: Option<ViewKey>,
     stopped: bool,
+    finished: bool,
 }
 
 struct Shared {
     queue: Mutex<Queue>,
     wake: Condvar,
+    done: Condvar,
     interrupt: rusqlite::InterruptHandle,
-    sent: Mutex<HashMap<ViewKey, String>>,
 }
 
 pub(super) struct SearchWorker {
@@ -67,8 +70,8 @@ impl SearchWorker {
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue::default()),
             wake: Condvar::new(),
+            done: Condvar::new(),
             interrupt,
-            sent: Mutex::new(HashMap::new()),
         });
         let worker_shared = Arc::clone(&shared);
         let worker = thread::Builder::new()
@@ -108,7 +111,7 @@ impl SearchWorker {
             .map_or(50, |value| value as usize)
             .clamp(1, 500);
 
-        let should_interrupt = {
+        {
             let mut queue = self
                 .shared
                 .queue
@@ -124,6 +127,9 @@ impl SearchWorker {
                     .or_insert_with(|| Arc::new(AtomicU64::new(0))),
             );
             let generation = latest_gen.fetch_add(1, Ordering::AcqRel) + 1;
+            if force_send {
+                queue.sent.remove(&key);
+            }
             let already_queued = queue.pending.contains_key(&key);
             queue.pending.insert(key.clone(), SearchJob {
                 owner,
@@ -140,66 +146,69 @@ impl SearchWorker {
             if !already_queued {
                 queue.order.push_back(key.clone());
             }
-            queue.in_flight.as_ref() == Some(&key)
-        };
-        if force_send {
-            let mut sent = self
-                .shared
-                .sent
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            sent.remove(&key);
-        }
-        if should_interrupt {
-            self.shared.interrupt.interrupt();
+            // Check `in_flight` and interrupt together under the queue lock so
+            // we never interrupt a different view's query that starts after
+            // releasing the lock.
+            if queue.in_flight.as_ref() == Some(&key) {
+                self.shared.interrupt.interrupt();
+            }
         }
         self.shared.wake.notify_one();
     }
 
     /// Cancels any queued or in-flight search for `(owner, view_id)`.
     pub(super) fn cancel(&self, key: &ViewKey) {
-        let should_interrupt = {
-            let mut queue = self
-                .shared
-                .queue
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if let Some(latest_gen) = queue.generations.remove(key) {
-                latest_gen.fetch_add(1, Ordering::AcqRel);
-            }
-            queue.pending.remove(key);
-            queue.in_flight.as_ref() == Some(key)
-        };
-        {
-            let mut sent = self
-                .shared
-                .sent
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            sent.remove(key);
+        let mut queue = self
+            .shared
+            .queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(latest_gen) = queue.generations.remove(key) {
+            latest_gen.fetch_add(1, Ordering::AcqRel);
         }
-        if should_interrupt {
+        queue.pending.remove(key);
+        queue.sent.remove(key);
+        if queue.in_flight.as_ref() == Some(key) {
             self.shared.interrupt.interrupt();
         }
     }
 
-    pub(super) fn stop(&mut self) {
-        {
-            let mut queue = self
-                .shared
-                .queue
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            queue.stopped = true;
-            for latest_gen in queue.generations.values() {
-                latest_gen.fetch_add(1, Ordering::AcqRel);
-            }
-            queue.pending.clear();
-            queue.order.clear();
+    /// Stops the search worker, waiting up to `timeout` before detaching so
+    /// closing a vault session is always bounded.
+    pub(super) fn stop_fast(&mut self, timeout: Duration) {
+        let mut queue = self
+            .shared
+            .queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        queue.stopped = true;
+        for latest_gen in queue.generations.values() {
+            latest_gen.fetch_add(1, Ordering::AcqRel);
         }
+        queue.pending.clear();
+        queue.order.clear();
         self.shared.interrupt.interrupt();
         self.shared.wake.notify_all();
-        if let Some(worker) = self.worker.take() {
+        let deadline = Instant::now() + timeout;
+        while !queue.finished {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let (guard, wait) = self
+                .shared
+                .done
+                .wait_timeout(queue, remaining)
+                .unwrap_or_else(PoisonError::into_inner);
+            queue = guard;
+            if wait.timed_out() {
+                break;
+            }
+        }
+        let finished = queue.finished;
+        drop(queue);
+        if let Some(worker) = self.worker.take()
+            && finished
+        {
             let _ = worker.join();
         }
     }
@@ -207,7 +216,7 @@ impl SearchWorker {
 
 impl Drop for SearchWorker {
     fn drop(&mut self) {
-        self.stop();
+        self.stop_fast(Duration::from_millis(250));
     }
 }
 
@@ -229,6 +238,9 @@ fn run_search(index: Index, shared: &Shared) {
                 }
                 if let Some(key) = queue.order.pop_front() {
                     if let Some(job) = queue.pending.remove(&key) {
+                        if job.generation != job.latest_gen.load(Ordering::Acquire) {
+                            continue;
+                        }
                         queue.in_flight = Some(key.clone());
                         break Some((key, job));
                     }
@@ -245,22 +257,25 @@ fn run_search(index: Index, shared: &Shared) {
             break;
         };
 
-        if job.generation != job.latest_gen.load(Ordering::Acquire) {
-            clear_in_flight(shared);
-            continue;
-        }
-
         let started = Instant::now();
         let result = index.search(&job.query, job.offset, job.limit);
-        clear_in_flight(shared);
-
-        if job.generation != job.latest_gen.load(Ordering::Acquire) {
-            continue;
-        }
 
         let answer = match result {
             Ok(rows) => json!({ "rows": rows, "offset": job.offset }),
-            Err(error) if is_interrupted(&error) => continue,
+            Err(error) if is_interrupted(&error) => {
+                // If this query is still current, retry it rather than dropping
+                // it on a teardown race from an earlier interrupted query.
+                let mut queue = shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+                queue.in_flight = None;
+                if !queue.stopped
+                    && job.generation == job.latest_gen.load(Ordering::Acquire)
+                    && !queue.pending.contains_key(&key)
+                {
+                    queue.pending.insert(key.clone(), job);
+                    queue.order.push_front(key);
+                }
+                continue;
+            },
             Err(problem) => json!({ "error": problem.to_string() }),
         };
 
@@ -271,20 +286,22 @@ fn run_search(index: Index, shared: &Shared) {
         );
 
         let print = views::fingerprint(&answer);
+        // Clear `in_flight`, verify the result is still current, and record the
+        // sent fingerprint atomically under `queue` so an unsent stale result
+        // is never cached in `sent`.
         let should_send = {
-            let mut sent = shared.sent.lock().unwrap_or_else(PoisonError::into_inner);
-            if !job.force_send && sent.get(&key) == Some(&print) {
+            let mut queue = shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+            queue.in_flight = None;
+            let stale = queue.stopped || job.generation != job.latest_gen.load(Ordering::Acquire);
+            let unchanged = !job.force_send && queue.sent.get(&key) == Some(&print);
+            if stale || unchanged {
                 false
             } else {
-                sent.insert(key, print);
+                queue.sent.insert(key, print);
                 true
             }
         };
         if !should_send {
-            continue;
-        }
-        // Final staleness check right before sending to the mod.
-        if job.generation != job.latest_gen.load(Ordering::Acquire) {
             continue;
         }
         let message = json!({ "view": job.view_id, "data": answer });
@@ -297,9 +314,12 @@ fn run_search(index: Index, shared: &Shared) {
         );
         send_to_origin(&job.host, job.origin, &job.owner, message);
     }
-}
 
-fn clear_in_flight(shared: &Shared) {
-    let mut queue = shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
-    queue.in_flight = None;
+    drop(index);
+    {
+        let mut queue = shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        queue.in_flight = None;
+        queue.finished = true;
+    }
+    shared.done.notify_all();
 }
