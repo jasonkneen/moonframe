@@ -106,21 +106,11 @@ def _message_attachments(raw):
     return attachments
 
 
-def build_search(store):
-    cfg = store.get("search", {})
-    query = (cfg.get("query") or "").strip()
-    tokens = cfg.get("tokens") or []
-    sort = cfg.get("sort") or "newest"
-    q_low = query.lower()
-
-    if store.get("backend") == "campfire" and store.get("campfire_search_results") is not None:
-        server_hits = list(store["campfire_search_results"])
-        return {"query": query, "tokens": tokens, "sort": sort, "results": server_hits[:30], "total": len(server_hits)}
-
+def _parse_search_tokens(tokens):
     in_chan = None
     from_user = None
     has_file = False
-    for tok in tokens:
+    for tok in tokens or []:
         k = (tok.get("key") or "").lower()
         v = (tok.get("value") or "").lstrip("#@").lower()
         if k == "in":
@@ -129,6 +119,57 @@ def build_search(store):
             from_user = v
         elif k == "has" and v in ("file", "attachment", "media", "embed"):
             has_file = True
+    return in_chan, from_user, has_file
+
+
+def _filter_sort_campfire_hits(raw_hits, query, tokens, sort):
+    in_chan, from_user, has_file = _parse_search_tokens(tokens)
+    q_low = query.lower()
+    filtered = []
+    for idx, hit in enumerate(raw_hits):
+        room_name = str(hit.get("_room_name") or str(hit.get("channel") or "").lstrip("#")).lower()
+        if in_chan and in_chan not in room_name:
+            continue
+        author_name = str(hit.get("author") or "").lower()
+        author_handle = str(hit.get("_author_handle") or "").lower()
+        if from_user and from_user not in author_name and from_user not in author_handle:
+            continue
+        attachments = hit.get("attachments") or []
+        if has_file and not attachments:
+            continue
+        snippet = str(hit.get("snippet") or "")
+        att_text = " ".join(str(a.get("name") or "") for a in attachments)
+        score = (
+            3 if q_low and q_low in snippet.lower() else (2 if q_low and q_low in att_text.lower() else 1)
+        ) + len(attachments)
+        ts = int(hit.get("_ts") or 0)
+        seq = int(hit.get("_seq", idx))
+        filtered.append((hit, ts, seq, score))
+
+    if sort == "oldest":
+        filtered.sort(key=lambda item: (item[1], item[2]))
+    elif sort == "relevant":
+        filtered.sort(key=lambda item: (-item[3], -item[1], item[2]))
+    else:
+        filtered.sort(key=lambda item: (-item[1], -item[2]))
+
+    cleaned = []
+    for hit, _ts, _seq, _score in filtered[:30]:
+        cleaned.append({k: v for k, v in hit.items() if not k.startswith("_")})
+    return {"query": query, "tokens": tokens, "sort": sort, "results": cleaned, "total": len(filtered)}
+
+
+def build_search(store):
+    cfg = store.get("search", {})
+    query = (cfg.get("query") or "").strip()
+    tokens = cfg.get("tokens") or []
+    sort = cfg.get("sort") or "newest"
+    q_low = query.lower()
+
+    if store.get("backend") == "campfire" and store.get("campfire_search_results") is not None:
+        return _filter_sort_campfire_hits(store["campfire_search_results"], query, tokens, sort)
+
+    in_chan, from_user, has_file = _parse_search_tokens(tokens)
 
     results = []
     seq = 0

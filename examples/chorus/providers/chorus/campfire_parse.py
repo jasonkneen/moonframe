@@ -27,6 +27,30 @@ _TEMPLATE_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _ATTR_RE = re.compile(r'([a-zA-Z0-9_:-]+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+))')
+_VOID_TAGS = frozenset({
+    "area",
+    "base",
+    "br",
+    "col",
+    "embed",
+    "hr",
+    "img",
+    "input",
+    "link",
+    "meta",
+    "param",
+    "source",
+    "track",
+    "wbr",
+})
+
+
+def _fence_for_code(code):
+    longest = 0
+    for m in re.finditer(r"`+", code):
+        if len(m.group(0)) > longest:
+            longest = len(m.group(0))
+    return "`" * max(3, longest + 1)
 
 
 def _parse_attrs(raw):
@@ -92,23 +116,36 @@ class _MarkdownConverter(HTMLParser):
         self._stack = []
         self._link_href = None
         self._link_buf = None
-        self._in_pre = False
+        self._pre_depth = 0
+        self._pre_buf = None
         self._skip_depth = 0
 
     def handle_starttag(self, tag, attrs):
         tag = tag.lower()
         attr = dict(attrs)
+        is_void = tag in _VOID_TAGS
         if self._skip_depth > 0:
-            self._skip_depth += 1
+            if not is_void:
+                self._skip_depth += 1
             return
         if tag in ("script", "style"):
             self._skip_depth = 1
             return
         if _has_class(attr, "for-screen-reader"):
-            self._skip_depth = 1
+            if not is_void:
+                self._skip_depth = 1
             return
 
-        self._stack.append(tag)
+        if not is_void:
+            self._stack.append(tag)
+
+        if self._pre_depth > 0:
+            if tag == "pre":
+                self._pre_depth += 1
+            elif tag == "br" and self._pre_buf is not None:
+                self._pre_buf.append("\n")
+            return
+
         if tag in ("strong", "b"):
             self._emit("**")
         elif tag in ("em", "i"):
@@ -116,9 +153,9 @@ class _MarkdownConverter(HTMLParser):
         elif tag == "del" or tag == "s":
             self._emit("~~")
         elif tag == "pre":
-            self._in_pre = True
-            self._emit("\n```\n")
-        elif tag == "code" and not self._in_pre:
+            self._pre_depth = 1
+            self._pre_buf = []
+        elif tag == "code":
             self._emit("`")
         elif tag == "br":
             self._emit("\n")
@@ -150,21 +187,28 @@ class _MarkdownConverter(HTMLParser):
 
     def handle_endtag(self, tag):
         tag = tag.lower()
+        is_void = tag in _VOID_TAGS
         if self._skip_depth > 0:
-            self._skip_depth -= 1
+            if not is_void:
+                self._skip_depth -= 1
+            return
+        if is_void:
             return
         if self._stack and self._stack[-1] == tag:
             self._stack.pop()
+        if self._pre_depth > 0:
+            if tag == "pre":
+                self._pre_depth -= 1
+                if self._pre_depth == 0:
+                    self._flush_pre()
+            return
         if tag in ("strong", "b"):
             self._emit("**")
         elif tag in ("em", "i"):
             self._emit("*")
         elif tag in ("del", "s"):
             self._emit("~~")
-        elif tag == "pre":
-            self._in_pre = False
-            self._emit("\n```\n")
-        elif tag == "code" and not self._in_pre:
+        elif tag == "code":
             self._emit("`")
         elif tag in ("p", "div"):
             self._emit("\n")
@@ -183,8 +227,8 @@ class _MarkdownConverter(HTMLParser):
     def handle_data(self, data):
         if self._skip_depth > 0:
             return
-        if self._in_pre:
-            self._emit(data)
+        if self._pre_depth > 0 and self._pre_buf is not None:
+            self._pre_buf.append(data)
         else:
             collapsed = re.sub(r"[ \t\r\n]+", " ", data)
             self._emit(collapsed)
@@ -193,22 +237,56 @@ class _MarkdownConverter(HTMLParser):
         if self._link_buf is not None:
             self._link_buf.append(text)
         else:
-            self.parts.append(text)
+            self.parts.append(("text", text))
+
+    def _flush_pre(self):
+        if self._pre_buf is None:
+            return
+        raw_code = "".join(self._pre_buf).replace("\r\n", "\n").replace("\r", "\n")
+        self._pre_buf = None
+        code = raw_code.strip("\n")
+        fence = _fence_for_code(code)
+        block = f"{fence}\n{code}\n{fence}" if code else f"{fence}\n{fence}"
+        if self._link_buf is not None:
+            self._link_buf.append(f"\n{block}\n")
+        else:
+            self.parts.append(("pre", block))
 
     def result(self):
-        raw = "".join(self.parts)
-        lines = [line.strip() for line in raw.splitlines()]
+        if self._pre_buf is not None:
+            self._flush_pre()
+            self._pre_depth = 0
         cleaned = []
         blank = False
-        for line in lines:
-            if not line:
-                if not blank and cleaned:
-                    cleaned.append("")
-                blank = True
+        text_buf = []
+
+        def flush_text():
+            nonlocal blank
+            if not text_buf:
+                return
+            raw = "".join(text_buf)
+            text_buf.clear()
+            for line in raw.splitlines():
+                stripped = line.strip()
+                if not stripped:
+                    if not blank and cleaned:
+                        cleaned.append("")
+                    blank = True
+                else:
+                    cleaned.append(stripped)
+                    blank = False
+
+        for kind, chunk in self.parts:
+            if kind == "text":
+                text_buf.append(chunk)
             else:
-                cleaned.append(line)
+                flush_text()
+                cleaned.append(chunk)
                 blank = False
-        text = "\n".join(cleaned).strip()
+        flush_text()
+        while cleaned and cleaned[-1] == "":
+            cleaned.pop()
+        text = "\n".join(cleaned)
         return text, self.attachments
 
 
@@ -236,6 +314,8 @@ class _SidebarParser(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         tag = tag.lower()
+        if tag in _VOID_TAGS:
+            return
         attr = dict(attrs)
         el_id = attr.get("id") or ""
         if el_id == "shared_rooms":
@@ -273,10 +353,13 @@ class _SidebarParser(HTMLParser):
                 self._text = []
 
     def handle_endtag(self, tag):
+        tag = tag.lower()
+        if tag in _VOID_TAGS:
+            return
         if self._current_a is not None:
             if self._sr_depth > 0:
                 self._sr_depth -= 1
-            self._a_depth -= 1
+            self._a_depth = 0 if tag == "a" else max(0, self._a_depth - 1)
             if self._a_depth == 0:
                 text_name = re.sub(r"\s+", " ", "".join(self._text)).strip()
                 if not self._current_a["name"]:
@@ -286,6 +369,7 @@ class _SidebarParser(HTMLParser):
                 else:
                     self.shared.append(self._current_a)
                 self._current_a = None
+                self._sr_depth = 0
                 self._text = []
 
         if self._section:

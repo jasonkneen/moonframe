@@ -197,7 +197,7 @@ class Runtime:
     def has_active_timer(self):
         if self.pending_replies or self.store.get("toast") or self.any_audio_playing() or self.has_typing():
             return True
-        if self.active_backend == "campfire" and self.campfire.connected:
+        if self.campfire.connected or self.campfire.has_pending_work():
             return True
         h = self.demo_store.get("huddle")
         return isinstance(h, dict) and bool(h.get("connected")) and bool(self.demo_store.get("demo_mode"))
@@ -211,9 +211,11 @@ class Runtime:
             self.toast_until = 0.0
             changed = True
 
-        if self.active_backend == "campfire":
+        if self.campfire.connected:
             if self.campfire.step():
                 changed = True
+
+        if self.active_backend == "campfire":
             if self.has_typing():
                 self.typing_phase = (self.typing_phase % 3) + 1
                 changed = True
@@ -318,6 +320,7 @@ class Runtime:
                 password=msg.get("password", ""),
                 cookie=msg.get("cookie") or None,
                 save_session=msg.get("save_session", True),
+                allow_saved_session=False,
             )
             if ok:
                 self.clear_pending_replies()
@@ -339,6 +342,8 @@ class Runtime:
         if cmd == "switch_backend":
             target = msg.get("backend")
             if target == "demo":
+                if self.campfire.connected:
+                    self.campfire.disconnect(clear_saved=False)
                 self.active_backend = "demo"
                 self.demo_store["demo_mode"] = True
                 self.set_toast("Switched to Demo Mode")
@@ -347,8 +352,8 @@ class Runtime:
                 if self.campfire.connected:
                     self.active_backend = "campfire"
                     self.set_toast(f"Switched to ONCE Campfire ({self.campfire._server_name()})")
-                elif self.campfire.url and self.campfire.status_dict().get("has_saved_session"):
-                    ok, err = self.campfire.connect(url=self.campfire.url, email=self.campfire.email)
+                elif self.campfire.status_dict().get("has_saved_session"):
+                    ok, err = self.campfire.reconnect_saved()
                     if ok:
                         self.active_backend = "campfire"
                         self.set_toast(f"Reconnected to ONCE Campfire ({self.campfire._server_name()})")
@@ -357,6 +362,8 @@ class Runtime:
                 return
 
         if cmd == "set_demo_mode" and msg.get("enabled"):
+            if self.campfire.connected:
+                self.campfire.disconnect(clear_saved=False)
             self.active_backend = "demo"
 
         if cmd == "create_channel" and self.active_backend == "campfire":
@@ -397,7 +404,11 @@ def main():
                 sys.stdout.buffer.write(line.encode("utf-8") + b"\n")
                 sys.stdout.buffer.flush()
                 last = line
-            wait = 0.25 if (rt.pending_replies or rt.has_typing()) else (1.0 if rt.has_active_timer() else 30.0)
+            wait = (
+                0.25
+                if (rt.pending_replies or rt.has_typing() or rt.campfire.has_pending_work())
+                else (1.0 if rt.has_active_timer() else 30.0)
+            )
             ready, _, _ = select.select([stdin, rt.wake_r], [], [], wait)
             if rt.wake_r in ready:
                 rt.drain_wake()

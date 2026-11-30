@@ -26,6 +26,12 @@ _OP_CLOSE = 0x8
 _OP_PING = 0x9
 _OP_PONG = 0xA
 
+MAX_FRAME_BYTES = 2 * 1024 * 1024
+MAX_MESSAGE_BYTES = 4 * 1024 * 1024
+MAX_CONTROL_FRAME_BYTES = 125
+_RECV_CHUNK_BYTES = 65536
+MAX_QUEUED_EVENTS = 2048
+
 
 class WebSocketError(Exception):
     pass
@@ -34,10 +40,19 @@ class WebSocketError(Exception):
 class _RawWebSocket:
     """Minimal RFC 6455 WebSocket client over `socket` + optional `ssl`."""
 
-    def __init__(self, url, headers=None, timeout=15.0):
+    def __init__(
+        self,
+        url,
+        headers=None,
+        timeout=15.0,
+        max_frame_bytes=MAX_FRAME_BYTES,
+        max_message_bytes=MAX_MESSAGE_BYTES,
+    ):
         self.url = url
         self.headers = dict(headers or {})
         self.timeout = timeout
+        self.max_frame_bytes = max_frame_bytes
+        self.max_message_bytes = max_message_bytes
         self._sock = None
         self._buf = bytearray()
         self._send_lock = threading.Lock()
@@ -103,8 +118,13 @@ class _RawWebSocket:
         self._sock.settimeout(20.0)
 
     def _read_exact(self, n):
+        limit = max(8, self.max_frame_bytes)
+        if n < 0 or n > limit:
+            raise WebSocketError(f"WebSocket read exceeds frame limit ({n} > {self.max_frame_bytes} bytes)")
         while len(self._buf) < n:
-            chunk = self._sock.recv(max(4096, n - len(self._buf)))
+            remaining = n - len(self._buf)
+            want = min(_RECV_CHUNK_BYTES, max(4096, remaining))
+            chunk = self._sock.recv(want)
             if not chunk:
                 raise WebSocketError("Connection closed")
             self._buf.extend(chunk)
@@ -153,9 +173,10 @@ class _RawWebSocket:
         """Read next complete text message, answering pings automatically.
 
         Returns `None` on socket timeout (caller may check stop flag and loop).
-        Raises `WebSocketError` on close or network error.
+        Raises `WebSocketError` on close, protocol/size limit violation, or network error.
         """
         fragments = []
+        total_bytes = 0
         while True:
             try:
                 head = self._read_exact(2)
@@ -172,6 +193,20 @@ class _RawWebSocket:
                 length = struct.unpack("!H", self._read_exact(2))[0]
             elif length == 127:
                 length = struct.unpack("!Q", self._read_exact(8))[0]
+                if length & (1 << 63):
+                    raise WebSocketError("Invalid 64-bit WebSocket frame length")
+
+            is_control = opcode >= 0x8
+            if is_control:
+                if not fin or length > MAX_CONTROL_FRAME_BYTES:
+                    raise WebSocketError(f"Invalid WebSocket control frame (fin={fin}, length={length})")
+            if length > self.max_frame_bytes:
+                raise WebSocketError(f"WebSocket frame too large ({length} > {self.max_frame_bytes} bytes)")
+            if opcode in (_OP_TEXT, _OP_BINARY, _OP_CONT) and (total_bytes + length > self.max_message_bytes):
+                raise WebSocketError(
+                    f"WebSocket message too large ({total_bytes + length} > {self.max_message_bytes} bytes)"
+                )
+
             mask = self._read_exact(4) if masked else None
             payload = self._read_exact(length) if length else b""
             if mask:
@@ -184,10 +219,23 @@ class _RawWebSocket:
                 continue
             if opcode == _OP_CLOSE:
                 raise WebSocketError("Server closed WebSocket")
-            if opcode in (_OP_TEXT, _OP_BINARY, _OP_CONT):
+            if opcode == _OP_CONT:
+                if not fragments:
+                    raise WebSocketError("Unexpected continuation frame")
+                total_bytes += len(payload)
                 fragments.append(payload)
                 if fin:
                     return b"".join(fragments).decode("utf-8", errors="replace")
+                continue
+            if opcode in (_OP_TEXT, _OP_BINARY):
+                if fragments:
+                    raise WebSocketError("Expected continuation frame")
+                total_bytes += len(payload)
+                fragments.append(payload)
+                if fin:
+                    return b"".join(fragments).decode("utf-8", errors="replace")
+                continue
+            raise WebSocketError(f"Unsupported WebSocket opcode: {opcode}")
 
     def close(self):
         self._closed = True
@@ -211,7 +259,17 @@ def encode_identifier(ident):
 class ActionCableClient:
     """Managed ActionCable WebSocket connection with auto-reconnect."""
 
-    def __init__(self, ws_url, cookie_header, origin, user_agent, on_wake=None):
+    def __init__(
+        self,
+        ws_url,
+        cookie_header,
+        origin,
+        user_agent,
+        on_wake=None,
+        max_frame_bytes=MAX_FRAME_BYTES,
+        max_message_bytes=MAX_MESSAGE_BYTES,
+        max_queued_events=MAX_QUEUED_EVENTS,
+    ):
         self.ws_url = ws_url
         self.headers = {
             "Origin": origin,
@@ -220,7 +278,10 @@ class ActionCableClient:
         if cookie_header:
             self.headers["Cookie"] = cookie_header
         self._on_wake = on_wake
-        self._events = queue.Queue()
+        self._max_frame_bytes = max_frame_bytes
+        self._max_message_bytes = max_message_bytes
+        self._events = queue.Queue(maxsize=max_queued_events)
+        self._queue_overflowed = False
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._subscriptions = {}
@@ -258,6 +319,11 @@ class ActionCableClient:
                 out.append(self._events.get_nowait())
             except queue.Empty:
                 break
+        with self._lock:
+            overflowed = self._queue_overflowed
+            self._queue_overflowed = False
+        if overflowed:
+            out.append(("resync_needed", None, None))
         return out
 
     def subscribe(self, identifier):
@@ -299,7 +365,20 @@ class ActionCableClient:
             pass
 
     def _push(self, kind, identifier=None, payload=None):
-        self._events.put((kind, identifier, payload))
+        item = (kind, identifier, payload)
+        try:
+            self._events.put_nowait(item)
+        except queue.Full:
+            try:
+                self._events.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self._events.put_nowait(item)
+            except queue.Full:
+                pass
+            with self._lock:
+                self._queue_overflowed = True
         if self._on_wake:
             try:
                 self._on_wake()
@@ -309,7 +388,12 @@ class ActionCableClient:
     def _run(self):
         backoff = 1.0
         while not self._stop.is_set():
-            ws = _RawWebSocket(self.ws_url, headers=self.headers)
+            ws = _RawWebSocket(
+                self.ws_url,
+                headers=self.headers,
+                max_frame_bytes=self._max_frame_bytes,
+                max_message_bytes=self._max_message_bytes,
+            )
             try:
                 ws.connect()
                 with self._lock:

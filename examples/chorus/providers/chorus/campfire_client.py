@@ -232,8 +232,22 @@ class CampfireClient:
             return []
         return data
 
-    def fetch_room(self, room_id):
-        """Fetch `GET /rooms/:id` and parse room details + initial message page."""
+    def fetch_room(self, room_id, message_id=None):
+        """Fetch `GET /rooms/:id` (or `/rooms/:id/@:message_id`) and parse room + messages."""
+        if message_id:
+            try:
+                _status, _hdrs, html, final_url = self._request(
+                    "GET",
+                    f"/rooms/{room_id}/@{message_id}",
+                    accept="text/html,application/xhtml+xml",
+                    follow_redirects=True,
+                )
+                if "/session/new" in final_url:
+                    raise CampfireError("Session expired", status=401)
+                return parse_room_page(html)
+            except CampfireError as exc:
+                if exc.status != 404:
+                    raise
         _status, _hdrs, html, final_url = self._request(
             "GET",
             f"/rooms/{room_id}",

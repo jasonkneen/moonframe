@@ -1,7 +1,5 @@
 """Campfire backend adapter translating `basecamp/once-campfire` into Chorus state."""
 
-from datetime import datetime
-import hashlib
 import json
 import os
 import re
@@ -9,36 +7,25 @@ import time
 from urllib.parse import urlparse
 import uuid
 
-from campfire_client import CampfireClient, CampfireError, USER_AGENT
+from campfire_client import CampfireClient, CampfireError, USER_AGENT, normalize_base_url
 from campfire_parse import (
     parse_boost,
     parse_messages,
     parse_presentation_fragment,
     parse_turbo_streams,
 )
+from campfire_state import (
+    CAMPFIRE_CAPABILITIES,
+    aggregate_reactions,
+    apply_sidebar,
+    convert_message,
+    empty_store,
+    format_search_hit,
+    ingest_room_page,
+    make_member,
+)
 from campfire_ws import ActionCableClient
 
-
-AVATAR_PALETTE = [
-    "#ea580c",
-    "#4f46e5",
-    "#0d9488",
-    "#d97706",
-    "#db2777",
-    "#2563eb",
-    "#7c3aed",
-    "#16a34a",
-]
-
-CAMPFIRE_CAPABILITIES = {
-    "threads": False,
-    "voice": False,
-    "polls": False,
-    "pins": False,
-    "bookmarks": False,
-    "create_channel": True,
-    "live_ws": True,
-}
 
 _PRES_TARGET_RE = re.compile(r"^presentation_message_(\d+)$")
 _MSG_TARGET_RE = re.compile(r"^message_(\d+)$")
@@ -46,60 +33,15 @@ _BOOSTS_TARGET_RE = re.compile(r"^boosts_message_(\d+)$")
 _BOOST_TARGET_RE = re.compile(r"^boost_(\d+)$")
 _ROOM_MSGS_TARGET_RE = re.compile(r"^room_(\d+)_messages$")
 
-
-def _color_for(key):
-    digest = hashlib.sha256(str(key or "").encode("utf-8")).digest()
-    return AVATAR_PALETTE[digest[0] % len(AVATAR_PALETTE)]
+_MAX_JUMP_BACK_PAGES = 20
+_RESYNC_RETRY_DELAY = 2.0
 
 
-def _handle_for(name):
-    slug = re.sub(r"[^a-z0-9]+", "-", (name or "user").lower()).strip("-")
-    return slug or "user"
-
-
-def _fmt_time(ts_ms):
-    if not ts_ms:
-        dt = datetime.now()
-    else:
-        dt = datetime.fromtimestamp(ts_ms / 1000.0)
-    today = datetime.now().date()
-    if dt.date() == today:
-        date_label = "Today"
-    else:
-        date_label = dt.strftime("%b %-d, %Y")
-    time_label = dt.strftime("%-I:%M %p")
-    return date_label, time_label, int(dt.timestamp())
-
-
-def _aggregate_reactions(boosts, self_id, members):
-    grouped = {}
-    order = []
-    for b in boosts or []:
-        emoji = (b.get("content") or "").strip()
-        if not emoji:
-            continue
-        if emoji not in grouped:
-            grouped[emoji] = {"emoji": emoji, "count": 0, "mine": False, "names": []}
-            order.append(emoji)
-        g = grouped[emoji]
-        g["count"] += 1
-        bid = str(b.get("booster_id") or "")
-        if bid and bid == str(self_id):
-            g["mine"] = True
-            g["names"].append("You")
-        else:
-            m = members.get(bid)
-            g["names"].append(m["name"] if m else "Teammate")
-    out = []
-    for emoji in order:
-        g = grouped[emoji]
-        out.append({
-            "emoji": g["emoji"],
-            "count": g["count"],
-            "mine": g["mine"],
-            "tooltip": ", ".join(g["names"][:6]),
-        })
-    return out
+def _try_int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 class CampfireBackend:
@@ -114,44 +56,26 @@ class CampfireBackend:
         self.error = None
         self.url = ""
         self.email = ""
+        self._saved_url = ""
+        self._saved_email = ""
+        self._saved_cookie = None
         self.self_id = ""
         self.cable_path = "/cable"
         self._room_streams = {}
+        self._sidebar_streams = []
         self._subscribed_room_id = None
         self._subscribed_room_stream = None
         self._typing_expires = {}
         self._last_presence_refresh = 0.0
         self._last_sidebar_refresh = 0.0
-        self.store = self._empty_store()
+        self._sidebar_refresh_due = 0.0
+        self._sidebar_refresh_interval = 1.0
+        self._cable_connected_once = False
+        self._needs_resync = False
+        self._resync_retry_due = 0.0
+        self._viewing_history_room = None
+        self.store = empty_store()
         self._load_saved_config()
-
-    def _empty_store(self):
-        return {
-            "backend": "campfire",
-            "demo_mode": False,
-            "self_id": "self",
-            "capabilities": dict(CAMPFIRE_CAPABILITIES),
-            "view": "feed",
-            "drawer": None,
-            "workspace_id": "campfire",
-            "workspaces": [],
-            "folders": [],
-            "channel_id": None,
-            "channels": {},
-            "voice_channels": [],
-            "members": {},
-            "messages": {},
-            "typing": {},
-            "activity": [],
-            "search": {"query": "", "tokens": [], "sort": "newest"},
-            "campfire_search_results": None,
-            "toast": None,
-            "focused_message_id": None,
-            "focused_reply_id": None,
-            "focus_seq": 0,
-            "events_triggered": 0,
-            "next_id": 100,
-        }
 
     def status_dict(self):
         return {
@@ -161,65 +85,131 @@ class CampfireBackend:
             "live_ws": bool(self.cable and self.cable.connected),
             "error": self.error,
             "server_name": self._server_name(),
-            "has_saved_session": bool(self._saved_cookie),
+            "has_saved_session": bool(self._saved_cookie and self._saved_url),
+            "saved_url": self._saved_url,
+            "saved_email": self._saved_email,
         }
 
+    def has_pending_work(self):
+        if self._sidebar_refresh_due > 0.0:
+            return True
+        return bool(self._needs_resync and self.cable is not None and self.cable.connected)
+
     def _server_name(self):
-        if not self.url:
+        target = self.url or self._saved_url
+        if not target:
             return "ONCE Campfire"
-        host = urlparse(self.url).hostname or self.url
-        return host
+        return urlparse(target).hostname or target
 
     def _load_saved_config(self):
         self._saved_cookie = None
+        self._saved_url = ""
+        self._saved_email = ""
         try:
             with open(self.config_path, encoding="utf-8") as fh:
                 data = json.load(fh)
             if isinstance(data, dict):
-                self.url = str(data.get("url") or "")
-                self.email = str(data.get("email") or "")
-                self._saved_cookie = data.get("session_token") or None
+                raw_url = str(data.get("url") or "").strip()
+                norm_url = ""
+                if raw_url:
+                    try:
+                        norm_url = normalize_base_url(raw_url)
+                    except CampfireError:
+                        norm_url = ""
+                raw_email = str(data.get("email") or "").strip()
+                raw_token = str(data.get("session_token") or "").strip() or None
+                self.url = norm_url
+                self.email = raw_email
+                if raw_token and norm_url:
+                    self._saved_cookie = raw_token
+                    self._saved_url = norm_url
+                    self._saved_email = raw_email.lower()
         except (OSError, ValueError):
             pass
 
     def _save_config(self, save_cookie=True):
         try:
             os.makedirs(os.path.dirname(self.config_path), exist_ok=True)
+            token = self.client.get_session_cookie() if (save_cookie and self.client) else None
             payload = {
                 "url": self.url,
                 "email": self.email,
-                "session_token": (self.client.get_session_cookie() if (save_cookie and self.client) else None),
+                "session_token": token,
             }
             tmp = self.config_path + ".tmp"
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(json.dumps(payload, indent=2) + "\n")
             os.replace(tmp, self.config_path)
-            self._saved_cookie = payload["session_token"]
+            self._saved_cookie = token
+            if token and self.url:
+                self._saved_url = self.url
+                self._saved_email = self.email.strip().lower()
+            else:
+                self._saved_url = ""
+                self._saved_email = ""
         except OSError:
             pass
 
-    def connect(self, url, email="", password="", cookie=None, save_session=True):
+    def _saved_cookie_matches(self, target_url, target_email):
+        if not self._saved_cookie or not self._saved_url:
+            return False
+        if target_url != self._saved_url:
+            return False
+        req_email = (target_email or "").strip().lower()
+        if req_email:
+            return req_email == self._saved_email
+        return True
+
+    def reconnect_saved(self):
+        if not (self._saved_cookie and self._saved_url):
+            self.error = "No saved Campfire session"
+            return False, self.error
+        return self.connect(
+            url=self._saved_url,
+            email=self._saved_email,
+            save_session=True,
+            allow_saved_session=True,
+        )
+
+    def connect(
+        self,
+        url,
+        email="",
+        password="",
+        cookie=None,
+        save_session=True,
+        allow_saved_session=True,
+    ):
         """Authenticate against a Campfire instance and populate the initial store."""
-        self.disconnect(clear_saved=False)
         self.error = None
         try:
             client = CampfireClient(url)
-            self.url = client.base_url
-            self.email = (email or "").strip()
+            target_url = client.base_url
+            target_email = (email or "").strip()
+            explicit_cookie = (cookie or "").strip()
 
-            token = (cookie or "").strip() or (self._saved_cookie if (not password and self._saved_cookie) else "")
+            used_saved = False
+            token = explicit_cookie
+            if not password and not token and allow_saved_session:
+                if self._saved_cookie_matches(target_url, target_email):
+                    token = self._saved_cookie
+                    used_saved = True
+
             if password:
-                if not self.email:
+                if not target_email:
                     raise CampfireError("Email address is required when signing in with a password")
-                home = client.login(self.email, password)
+                home = client.login(target_email, password)
             elif token:
                 client.set_session_cookie(token)
                 home = client.fetch_home()
             else:
                 raise CampfireError("Enter your password or a Campfire session_token cookie")
 
+            self.disconnect(clear_saved=False)
             self.client = client
+            self.url = target_url
+            self.email = target_email or (self._saved_email if used_saved else "")
             self._bootstrap(home)
             self.connected = True
             self._save_config(save_cookie=save_session)
@@ -227,8 +217,8 @@ class CampfireBackend:
             return True, None
         except CampfireError as exc:
             self.error = str(exc)
-            self.connected = False
-            self.client = None
+            if self.client is None:
+                self.connected = False
             return False, self.error
 
     def disconnect(self, clear_saved=False):
@@ -240,11 +230,19 @@ class CampfireBackend:
         self.client = None
         self.connected = False
         self._room_streams = {}
+        self._sidebar_streams = []
         self._subscribed_room_id = None
         self._subscribed_room_stream = None
         self._typing_expires = {}
+        self._sidebar_refresh_due = 0.0
+        self._cable_connected_once = False
+        self._needs_resync = False
+        self._resync_retry_due = 0.0
+        self._viewing_history_room = None
         if clear_saved:
             self._saved_cookie = None
+            self._saved_url = ""
+            self._saved_email = ""
             self._save_config(save_cookie=False)
 
     def _bootstrap(self, home):
@@ -253,7 +251,7 @@ class CampfireBackend:
         self_name = meta.get("user_name") or self.email or "Me"
         self.cable_path = meta.get("cable_url") or "/cable"
 
-        store = self._empty_store()
+        store = empty_store()
         store["self_id"] = self.self_id
         server_name = self._server_name()
         initial = (server_name[:2] or "CF").upper()
@@ -266,7 +264,6 @@ class CampfireBackend:
             "mentions": 0,
         }]
 
-        # Load member directory from Campfire's native JSON endpoint
         members = {}
         try:
             for u in self.client.fetch_users():
@@ -274,186 +271,51 @@ class CampfireBackend:
                 name = str(u.get("name") or "User")
                 if not uid:
                     continue
-                members[uid] = self._make_member(uid, name, is_self=(uid == self.self_id))
+                members[uid] = make_member(
+                    uid, name, is_self=(uid == self.self_id), self_email=self.email
+                )
         except CampfireError:
             pass
 
         if self.self_id not in members:
-            members[self.self_id] = self._make_member(self.self_id, self_name, is_self=True)
+            members[self.self_id] = make_member(
+                self.self_id, self_name, is_self=True, self_email=self.email
+            )
         else:
             members[self.self_id]["status"] = "online"
             members[self.self_id]["email"] = self.email or members[self.self_id].get("email")
 
         store["members"] = members
 
-        # Load sidebar rooms & DMs
         sidebar = self.client.fetch_sidebar()
         self._sidebar_streams = sidebar.get("streams") or []
-        self._apply_sidebar(store, sidebar)
+        apply_sidebar(store, sidebar)
 
-        # Populate the initial room returned by `home`
         rid = home.get("room_id")
         if rid:
-            self._ingest_room_page(store, home)
+            ingest_room_page(store, self.self_id, self._room_streams, home)
             store["channel_id"] = rid
         elif store["channels"]:
             first_id = next(iter(store["channels"]))
             store["channel_id"] = first_id
             try:
                 page = self.client.fetch_room(first_id)
-                self._ingest_room_page(store, page)
+                ingest_room_page(store, self.self_id, self._room_streams, page)
             except CampfireError:
                 pass
 
         self.store = store
         self._last_sidebar_refresh = time.time()
+        self._sidebar_refresh_due = 0.0
+        self._viewing_history_room = None
 
-    def _make_member(self, uid, name, is_self=False):
-        return {
-            "id": str(uid),
-            "name": name,
-            "handle": _handle_for(name),
-            "title": "Campfire Member",
-            "status": "online" if is_self else "offline",
-            "avatar_color": _color_for(uid),
-            "color": _color_for(uid),
-            "group": "Online" if is_self else "Members",
-            "email": self.email if is_self else None,
-        }
-
-    def _ensure_member(self, store, uid, name=None):
-        uid = str(uid or "unknown")
-        if uid not in store["members"]:
-            store["members"][uid] = self._make_member(uid, name or f"User {uid}")
-        elif name and store["members"][uid]["name"].startswith("User "):
-            store["members"][uid]["name"] = name
-            store["members"][uid]["handle"] = _handle_for(name)
-        return store["members"][uid]
-
-    def _apply_sidebar(self, store, sidebar):
-        channels = store["channels"]
-        seen = set()
-        for entry in sidebar.get("shared", []):
-            rid = str(entry["id"])
-            seen.add(rid)
-            existing = channels.get(rid) or {}
-            channels[rid] = {
-                "id": rid,
-                "workspace_id": "campfire",
-                "name": entry["name"],
-                "kind": existing.get("kind", "public"),
-                "topic": existing.get("topic", "ONCE Campfire room"),
-                "description": existing.get("description", ""),
-                "starred": bool(existing.get("starred", False)),
-                "unread": bool(entry.get("unread")),
-                "muted": existing.get("muted", False),
-                "mentions": 0,
-                "notifications": existing.get("notifications", "mentions"),
-                "joined": True,
-                "is_dm": False,
-                "member_count": max(1, len(store["members"])),
-                "tags": ["campfire"],
-                "activity": "Live",
-                "files": existing.get("files", []),
-            }
-        for entry in sidebar.get("direct", []):
-            rid = str(entry["id"])
-            seen.add(rid)
-            existing = channels.get(rid) or {}
-            channels[rid] = {
-                "id": rid,
-                "workspace_id": "campfire",
-                "name": entry["name"],
-                "kind": "dm",
-                "is_dm": True,
-                "topic": f"Direct message with {entry['name']}",
-                "unread": bool(entry.get("unread")),
-                "muted": existing.get("muted", False),
-                "mentions": 0,
-                "joined": True,
-                "color": _color_for(entry["name"]),
-                "files": existing.get("files", []),
-            }
-        for rid in list(channels.keys()):
-            if rid not in seen and rid != store.get("channel_id"):
-                channels.pop(rid, None)
-
-    def _convert_message(self, store, raw):
-        aid = str(raw.get("author_id") or "unknown")
-        self._ensure_member(store, aid, raw.get("author_name"))
-        date_label, time_label, ts_sec = _fmt_time(raw.get("ts_ms"))
-        boosts = raw.get("boosts") or []
-        atts = []
-        for att in raw.get("attachments") or []:
-            atts.append({
-                "name": att.get("name", "attachment"),
-                "detail": att.get("url") or "Campfire attachment",
-                "kind": att.get("kind", "doc"),
-            })
-        return {
-            "id": str(raw["id"]),
-            "entry": "message",
-            "author_id": aid,
-            "client_message_id": raw.get("client_message_id") or "",
-            "ts": ts_sec,
-            "date": date_label,
-            "time": time_label,
-            "short_time": time_label,
-            "body": raw.get("body") or "",
-            "edited": bool(raw.get("edited")),
-            "attachments": atts,
-            "_boosts": boosts,
-            "reactions": _aggregate_reactions(boosts, self.self_id, store["members"]),
-        }
-
-    def _ingest_room_page(self, store, page):
-        rid = str(page.get("room_id") or "")
-        if not rid:
-            return
-        ch = store["channels"].get(rid)
-        if ch is None:
-            is_dm = page.get("kind") == "dm"
-            ch = {
-                "id": rid,
-                "workspace_id": "campfire",
-                "name": page.get("name") or f"Room {rid}",
-                "kind": page.get("kind") or "public",
-                "is_dm": is_dm,
-                "topic": "ONCE Campfire room",
-                "unread": False,
-                "muted": False,
-                "mentions": 0,
-                "joined": True,
-                "files": [],
-            }
-            store["channels"][rid] = ch
-        else:
-            if page.get("name"):
-                ch["name"] = page["name"]
-            if page.get("kind"):
-                ch["kind"] = page["kind"]
-                ch["is_dm"] = page["kind"] == "dm"
-
-        inv = page.get("involvement") or "mentions"
-        ch["notifications"] = {"everything": "all", "mentions": "mentions", "nothing": "none", "invisible": "none"}.get(inv, "mentions")
-        ch["muted"] = inv in ("nothing", "invisible")
-        ch["unread"] = False
-
-        if page.get("signed_stream_name"):
-            self._room_streams[rid] = page["signed_stream_name"]
-
-        converted = [self._convert_message(store, m) for m in page.get("messages", [])]
-        store["messages"][rid] = converted
-        ch["files"] = [
-            {"name": a["name"], "detail": a.get("detail", ""), "kind": a.get("kind", "doc")}
-            for msg in converted
-            for a in (msg.get("attachments") or [])
-        ]
-
-    def _start_cable(self, meta):
+    def _start_cable(self, _meta):
         if self.client is None:
             return
         ws_url = self.client.cable_ws_url(self.cable_path)
+        self._cable_connected_once = False
+        self._needs_resync = False
+        self._resync_retry_due = 0.0
         self.cable = ActionCableClient(
             ws_url=ws_url,
             cookie_header=self.client.cookie_header(),
@@ -463,7 +325,7 @@ class CampfireBackend:
         )
         self.cable.subscribe({"channel": "UnreadRoomsChannel"})
         self.cable.subscribe({"channel": "ReadRoomsChannel"})
-        for s in getattr(self, "_sidebar_streams", []):
+        for s in self._sidebar_streams:
             self.cable.subscribe({"channel": s["channel"], "signed_stream_name": s["signed_stream_name"]})
         self.cable.start()
         active = self.store.get("channel_id")
@@ -474,6 +336,7 @@ class CampfireBackend:
         if self.cable is None or not rid:
             return
         prev = self._subscribed_room_id
+        prev_stream = self._subscribed_room_stream
         if prev and prev != rid:
             try:
                 prev_int = int(prev)
@@ -481,11 +344,16 @@ class CampfireBackend:
                 self.cable.unsubscribe({"channel": "PresenceChannel", "room_id": prev_int})
             except ValueError:
                 pass
-            if self._subscribed_room_stream:
+            if prev_stream:
                 self.cable.unsubscribe({
                     "channel": "RoomMessagesChannel",
-                    "signed_stream_name": self._subscribed_room_stream,
+                    "signed_stream_name": prev_stream,
                 })
+        elif prev == rid and prev_stream and prev_stream != self._room_streams.get(rid):
+            self.cable.unsubscribe({
+                "channel": "RoomMessagesChannel",
+                "signed_stream_name": prev_stream,
+            })
 
         self._subscribed_room_id = rid
         stream = self._room_streams.get(rid)
@@ -500,8 +368,67 @@ class CampfireBackend:
             pass
         self._last_presence_refresh = time.time()
 
+    def _refresh_sidebar(self, now=None):
+        if self.client is None:
+            return False
+        ts = time.time() if now is None else now
+        try:
+            sidebar = self.client.fetch_sidebar()
+            apply_sidebar(self.store, sidebar)
+            new_streams = sidebar.get("streams") or []
+            if new_streams:
+                self._sidebar_streams = new_streams
+                if self.cable is not None:
+                    for s in new_streams:
+                        self.cable.subscribe({
+                            "channel": s["channel"],
+                            "signed_stream_name": s["signed_stream_name"],
+                        })
+            self._last_sidebar_refresh = ts
+            return True
+        except CampfireError:
+            return False
+
+    def _resync_after_reconnect(self):
+        if self.client is None:
+            return False
+        now = time.time()
+        try:
+            sidebar = self.client.fetch_sidebar()
+            apply_sidebar(self.store, sidebar)
+            new_streams = sidebar.get("streams") or []
+            if new_streams:
+                self._sidebar_streams = new_streams
+                if self.cable is not None:
+                    for s in new_streams:
+                        self.cable.subscribe({
+                            "channel": s["channel"],
+                            "signed_stream_name": s["signed_stream_name"],
+                        })
+            self._last_sidebar_refresh = now
+            self._sidebar_refresh_due = 0.0
+
+            rid = self.store.get("channel_id")
+            if rid:
+                focus_mid = (
+                    self.store.get("focused_message_id")
+                    if self._viewing_history_room == rid
+                    else None
+                )
+                page = self._fetch_room_for_focus(rid, focus_mid)
+                ingest_room_page(self.store, self.self_id, self._room_streams, page)
+                self._subscribe_active_room(rid)
+
+            self._needs_resync = False
+            self._resync_retry_due = 0.0
+            return True
+        except CampfireError:
+            self._needs_resync = True
+            self._resync_retry_due = now + _RESYNC_RETRY_DELAY
+            return False
+
     def step(self):
-        """Process queued ActionCable events and expire typing/presence timers."""
+        """Process queued ActionCable events and run pending refresh/presence/typing timers."""
         changed = False
         now = time.time()
 
@@ -510,7 +437,15 @@ class CampfireBackend:
                 if self._handle_cable_event(kind, ident, payload):
                     changed = True
 
-            # Refresh PresenceChannel every 45s while connected (Campfire expects 50s)
+            if self._needs_resync and self.cable.connected and now >= self._resync_retry_due:
+                if self._resync_after_reconnect():
+                    changed = True
+
+            if self._sidebar_refresh_due and now >= self._sidebar_refresh_due:
+                self._sidebar_refresh_due = 0.0
+                if self._refresh_sidebar(now):
+                    changed = True
+
             if self.cable.connected and self._subscribed_room_id and (now - self._last_presence_refresh >= 45.0):
                 self._last_presence_refresh = now
                 try:
@@ -520,8 +455,11 @@ class CampfireBackend:
                     )
                 except ValueError:
                     pass
+        elif self._sidebar_refresh_due and now >= self._sidebar_refresh_due:
+            self._sidebar_refresh_due = 0.0
+            if self._refresh_sidebar(now):
+                changed = True
 
-        # Expire stale typing indicators
         expired = [k for k, exp in self._typing_expires.items() if now >= exp]
         if expired:
             for k in expired:
@@ -538,7 +476,20 @@ class CampfireBackend:
         self.store["typing"] = typing
 
     def _handle_cable_event(self, kind, ident, payload):
-        if kind in ("connected", "disconnected"):
+        if kind == "disconnected":
+            self._needs_resync = True
+            return True
+        if kind == "resync_needed":
+            self._needs_resync = True
+            self._resync_retry_due = 0.0
+            if self.cable is not None and self.cable.connected:
+                self._resync_after_reconnect()
+            return True
+        if kind == "connected":
+            should_resync = self._cable_connected_once or self._needs_resync
+            self._cable_connected_once = True
+            if should_resync:
+                self._resync_after_reconnect()
             return True
         if kind != "message" or not isinstance(ident, dict):
             return False
@@ -582,13 +533,14 @@ class CampfireBackend:
             return self._apply_room_turbo(payload)
 
         if ch_name == "Turbo::StreamsChannel" and isinstance(payload, str):
-            if self.client is not None and (time.time() - self._last_sidebar_refresh > 1.0):
-                try:
-                    self._apply_sidebar(self.store, self.client.fetch_sidebar())
-                    self._last_sidebar_refresh = time.time()
-                    return True
-                except CampfireError:
-                    pass
+            if self.client is not None:
+                now = time.time()
+                if now - self._last_sidebar_refresh >= self._sidebar_refresh_interval:
+                    self._sidebar_refresh_due = 0.0
+                    return self._refresh_sidebar(now)
+                due = self._last_sidebar_refresh + self._sidebar_refresh_interval
+                if not self._sidebar_refresh_due or due < self._sidebar_refresh_due:
+                    self._sidebar_refresh_due = due
         return False
 
     def _apply_room_turbo(self, html):
@@ -638,7 +590,7 @@ class CampfireBackend:
                         if b["id"] not in existing_ids:
                             boosts.append(b)
                             existing_ids.add(b["id"])
-                    msg["reactions"] = _aggregate_reactions(boosts, self.self_id, self.store["members"])
+                    msg["reactions"] = aggregate_reactions(boosts, self.self_id, self.store["members"])
                     changed = True
                 continue
 
@@ -650,7 +602,7 @@ class CampfireBackend:
                         boosts = msg.get("_boosts")
                         if boosts and any(b["id"] == bid for b in boosts):
                             msg["_boosts"] = [b for b in boosts if b["id"] != bid]
-                            msg["reactions"] = _aggregate_reactions(
+                            msg["reactions"] = aggregate_reactions(
                                 msg["_boosts"], self.self_id, self.store["members"]
                             )
                             changed = True
@@ -664,7 +616,7 @@ class CampfireBackend:
         return None
 
     def _upsert_message(self, rid, raw):
-        converted = self._convert_message(self.store, raw)
+        converted = convert_message(self.store, self.self_id, raw)
         msgs = self.store["messages"].setdefault(str(rid), [])
         for idx, existing in enumerate(msgs):
             if existing.get("id") == converted["id"] or (
@@ -675,6 +627,39 @@ class CampfireBackend:
                 return
         msgs.append(converted)
 
+    def _fetch_room_for_focus(self, rid, focus_mid=None):
+        page = self.client.fetch_room(rid, message_id=focus_mid)
+        if not focus_mid:
+            return page
+        target = str(focus_mid)
+        msgs = list(page.get("messages") or [])
+        if any(str(m.get("id")) == target for m in msgs):
+            return page
+
+        target_int = _try_int(target)
+        seen_ids = {str(m.get("id")) for m in msgs}
+        for _ in range(_MAX_JUMP_BACK_PAGES):
+            if not msgs:
+                break
+            oldest_id = str(msgs[0].get("id") or "")
+            if not oldest_id:
+                break
+            oldest_int = _try_int(oldest_id)
+            if target_int is not None and oldest_int is not None and oldest_int <= target_int:
+                break
+            older = self.client.fetch_messages(rid, before=oldest_id)
+            fresh = [m for m in older if str(m.get("id")) not in seen_ids]
+            if not fresh:
+                break
+            for m in fresh:
+                seen_ids.add(str(m.get("id")))
+            msgs = fresh + msgs
+            if target in seen_ids:
+                break
+
+        page["messages"] = msgs
+        return page
+
     def handle_command(self, msg, rt):
         """Handle Chorus UI commands when the Campfire backend is active."""
         cmd = msg.get("cmd")
@@ -684,15 +669,28 @@ class CampfireBackend:
             rid = str(msg.get("channel_id") or "")
             if not rid or self.client is None:
                 return
+            focus_mid = str(msg.get("focus_message_id") or "") or None
             store["channel_id"] = rid
             store["view"] = "feed"
-            store["focused_message_id"] = msg.get("focus_message_id")
+            store["focused_message_id"] = None
+            store["focused_reply_id"] = None
             if rid in store["channels"]:
                 store["channels"][rid]["unread"] = False
             try:
-                page = self.client.fetch_room(rid)
-                self._ingest_room_page(store, page)
+                page = self._fetch_room_for_focus(rid, focus_mid)
+                ingest_room_page(store, self.self_id, self._room_streams, page)
                 self._subscribe_active_room(rid)
+                if focus_mid:
+                    loaded = any(m.get("id") == focus_mid for m in store["messages"].get(rid, []))
+                    if loaded:
+                        store["focused_message_id"] = focus_mid
+                        store["focus_seq"] = int(store.get("focus_seq", 0)) + 1
+                        self._viewing_history_room = rid
+                    else:
+                        self._viewing_history_room = None
+                        rt.set_toast("Could not find that message in room history", "muted")
+                else:
+                    self._viewing_history_room = None
             except CampfireError as exc:
                 rt.set_toast(f"Campfire error: {exc}", "muted")
             return
@@ -704,12 +702,17 @@ class CampfireBackend:
                 return
             client_mid = str(uuid.uuid4())
             try:
+                if self._viewing_history_room == rid:
+                    page = self.client.fetch_room(rid)
+                    ingest_room_page(store, self.self_id, self._room_streams, page)
+                    self._viewing_history_room = None
+                    store["focused_message_id"] = None
                 echoed = self.client.send_message(rid, text, client_message_id=client_mid)
                 if echoed:
                     self._upsert_message(rid, echoed)
                 else:
                     page = self.client.fetch_room(rid)
-                    self._ingest_room_page(store, page)
+                    ingest_room_page(store, self.self_id, self._room_streams, page)
             except CampfireError as exc:
                 rt.set_toast(f"Could not send message: {exc}", "muted")
             return
@@ -770,7 +773,7 @@ class CampfireBackend:
                                 boosts.append(b)
                     else:
                         boosts.append({"id": f"local-{int(time.time() * 1000)}", "booster_id": self.self_id, "content": emoji})
-                target["reactions"] = _aggregate_reactions(target["_boosts"], self.self_id, store["members"])
+                target["reactions"] = aggregate_reactions(target["_boosts"], self.self_id, store["members"])
             except CampfireError as exc:
                 rt.set_toast(f"Could not update boost: {exc}", "muted")
             return
@@ -797,12 +800,13 @@ class CampfireBackend:
                 return
             try:
                 new_id = self.client.create_room(name, private=private, user_ids=[self.self_id] if private else None)
-                self._apply_sidebar(store, self.client.fetch_sidebar())
+                self._refresh_sidebar()
                 if new_id:
                     page = self.client.fetch_room(new_id)
-                    self._ingest_room_page(store, page)
+                    ingest_room_page(store, self.self_id, self._room_streams, page)
                     store["channel_id"] = new_id
                     store["view"] = "feed"
+                    self._viewing_history_room = None
                     self._subscribe_active_room(new_id)
                 rt.set_toast(f"Created #{name} on Campfire")
             except CampfireError as exc:
@@ -819,12 +823,13 @@ class CampfireBackend:
                 return
             try:
                 rid = self.client.create_direct(ids)
-                self._apply_sidebar(store, self.client.fetch_sidebar())
+                self._refresh_sidebar()
                 if rid:
                     page = self.client.fetch_room(rid)
-                    self._ingest_room_page(store, page)
+                    ingest_room_page(store, self.self_id, self._room_streams, page)
                     store["channel_id"] = rid
                     store["view"] = "feed"
+                    self._viewing_history_room = None
                     self._subscribe_active_room(rid)
                     text = (msg.get("text") or "").strip()
                     if text:
@@ -837,24 +842,46 @@ class CampfireBackend:
 
         if cmd == "search_update":
             cfg = store.setdefault("search", {"query": "", "tokens": [], "sort": "newest"})
-            if "query" in msg:
+            query_changed = "query" in msg
+            if query_changed:
                 cfg["query"] = str(msg["query"])
-            if "sort" in msg and msg["sort"] in ("newest", "relevance"):
-                cfg["sort"] = msg["sort"]
+            if "sort" in msg:
+                requested_sort = "relevant" if msg["sort"] == "relevance" else msg["sort"]
+                if requested_sort in ("newest", "oldest", "relevant"):
+                    cfg["sort"] = requested_sort
             if msg.get("clear"):
                 cfg["query"] = ""
                 cfg["tokens"] = []
                 store["campfire_search_results"] = None
                 return
             q = cfg["query"].strip()
-            if q and self.client is not None:
+            if not q:
+                store["campfire_search_results"] = None
+                return
+            if self.client is not None and (query_changed or store.get("campfire_search_results") is None):
                 try:
                     raw_hits = self.client.search(q)
-                    store["campfire_search_results"] = [self._format_search_hit(r) for r in raw_hits]
+                    store["campfire_search_results"] = [
+                        format_search_hit(store, self.self_id, r, seq=idx)
+                        for idx, r in enumerate(raw_hits)
+                    ]
                 except CampfireError as exc:
                     rt.set_toast(f"Search failed: {exc}", "muted")
-            else:
-                store["campfire_search_results"] = None
+            return
+
+        if cmd == "search_add_token":
+            tok = msg.get("token")
+            if isinstance(tok, dict) and tok.get("id"):
+                cfg = store.setdefault("search", {"query": "", "tokens": [], "sort": "newest"})
+                tokens = cfg.setdefault("tokens", [])
+                if not any(t.get("id") == tok["id"] for t in tokens):
+                    tokens.append(tok)
+            return
+
+        if cmd == "search_remove_token":
+            tid = msg.get("id")
+            cfg = store.setdefault("search", {"query": "", "tokens": [], "sort": "newest"})
+            cfg["tokens"] = [t for t in cfg.get("tokens", []) if t.get("id") != tid]
             return
 
         if cmd == "search_jump":
@@ -868,10 +895,14 @@ class CampfireBackend:
             if self.client is None:
                 return
             try:
-                self._apply_sidebar(store, self.client.fetch_sidebar())
+                sidebar = self.client.fetch_sidebar()
+                apply_sidebar(store, sidebar)
+                self._last_sidebar_refresh = time.time()
+                self._sidebar_refresh_due = 0.0
                 rid = store.get("channel_id")
                 if rid:
-                    self._ingest_room_page(store, self.client.fetch_room(rid))
+                    ingest_room_page(store, self.self_id, self._room_streams, self.client.fetch_room(rid))
+                    self._viewing_history_room = None
                 rt.set_toast("Synced with ONCE Campfire")
             except CampfireError as exc:
                 rt.set_toast(f"Refresh failed: {exc}", "muted")
@@ -904,34 +935,10 @@ class CampfireBackend:
         elif cmd == "clear_focus":
             store["focused_message_id"] = None
             store["focused_reply_id"] = None
-
-    def _format_search_hit(self, raw):
-        rid = str(raw.get("room_id") or self.store.get("channel_id") or "")
-        mid = str(raw.get("id") or "")
-        ch = self.store["channels"].get(rid)
-        ch_name = raw.get("room_name") or (ch["name"] if ch else f"Room {rid}")
-        label = ch_name if (ch and ch.get("is_dm")) else f"#{ch_name}"
-        author = self._ensure_member(self.store, raw.get("author_id"), raw.get("author_name"))
-        date_label, time_label, _ts = _fmt_time(raw.get("ts_ms"))
-        q = (self.store.get("search") or {}).get("query") or ""
-        atts = [
-            {"name": a.get("name", "attachment"), "detail": a.get("url"), "kind": a.get("kind", "doc")}
-            for a in (raw.get("attachments") or [])
-        ]
-        reactions = _aggregate_reactions(raw.get("boosts") or [], self.self_id, self.store["members"])
-        return {
-            "id": f"{rid}:{mid}",
-            "channel_id": rid,
-            "workspace_id": "campfire",
-            "channel": label,
-            "channel_kind": (ch.get("kind", "public") if ch else "public"),
-            "date": date_label,
-            "author": author["name"],
-            "color": author.get("avatar_color"),
-            "time": time_label,
-            "snippet": raw.get("body") or "(attachment)",
-            "highlight": q.strip() or None,
-            "attachments": atts,
-            "reactions": [{"emoji": r["emoji"], "count": r["count"]} for r in reactions],
-            "replies": 0,
-        }
+            rid = store.get("channel_id")
+            if self._viewing_history_room == rid and rid and self.client is not None:
+                try:
+                    ingest_room_page(store, self.self_id, self._room_streams, self.client.fetch_room(rid))
+                except CampfireError:
+                    pass
+                self._viewing_history_room = None

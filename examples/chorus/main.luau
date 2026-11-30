@@ -65,6 +65,14 @@ local function send_provider(payload: any): { { to: string, msg: any } }
 	return { { to = "provider:chorus", msg = payload } }
 end
 
+local function can_connect_campfire(state: State): boolean
+	return string.match(state.cf_url, "%S") ~= nil
+		and (
+			(state.cf_use_cookie and string.match(state.cf_cookie, "%S") ~= nil)
+			or (not state.cf_use_cookie and string.match(state.cf_email, "%S") ~= nil and state.cf_password ~= "")
+		)
+end
+
 local function demo_action(icon: string, label: string, sub: string, cmd: string): Element
 	return ui.row {
 		class = "ch-demo-action",
@@ -197,6 +205,9 @@ return mod<<State>> {
 		elseif msg == "toggle-room-private" then
 			state.room_private = not state.room_private
 		elseif msg == "submit-campfire" then
+			if not can_connect_campfire(state) then
+				return state
+			end
 			local payload: { [string]: any } = {
 				cmd = "connect_campfire",
 				url = state.cf_url,
@@ -685,11 +696,7 @@ return mod<<State>> {
 		-- Connect to ONCE Campfire modal dialog
 		local campfire_overlay: Element? = nil
 		if chorus and chorus.modal == "campfire" then
-			local can_connect = string.match(state.cf_url, "%S") ~= nil
-				and (
-					(state.cf_use_cookie and string.match(state.cf_cookie, "%S") ~= nil)
-					or (not state.cf_use_cookie and string.match(state.cf_email, "%S") ~= nil and state.cf_password ~= "")
-				)
+			local can_connect = can_connect_campfire(state)
 			campfire_overlay = dialog {
 				open = true,
 				dismiss = "close-modal",

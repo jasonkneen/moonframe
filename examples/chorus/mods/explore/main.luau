@@ -90,7 +90,17 @@ return mod<<State>> {
 				return state, send_provider({ cmd = "search_update", sort = tostring(msg.search_sort) })
 			elseif msg.search_add_filter then
 				state.filter_menu_open = false
-				local tok = TOKEN_BY_ID[tostring(msg.search_add_filter)]
+				local fid = tostring(msg.search_add_filter)
+				local tok: any = TOKEN_BY_ID[fid]
+				if not tok then
+					if string.sub(fid, 1, 3) == "in:" then
+						local ch_name = string.sub(fid, 4)
+						tok = { id = fid, key = "in", value = `#{ch_name}`, label = `in:#{ch_name}`, icon = "hash" }
+					elseif string.sub(fid, 1, 5) == "from:" then
+						local handle = string.sub(fid, 6)
+						tok = { id = fid, key = "from", value = `@{handle}`, label = `from:@{handle}`, icon = "user" }
+					end
+				end
 				if tok then
 					return state, send_provider({ cmd = "search_add_token", token = tok })
 				end
@@ -178,6 +188,7 @@ return mod<<State>> {
 
 		-- Global Search view
 		local s = chorus.search or { query = "", tokens = {}, sort = "newest", results = {}, total = 0 }
+		local is_campfire = chorus.backend == "campfire"
 		local active_tokens: { [string]: boolean } = {}
 		for _, tok in s.tokens or {} do
 			if tok.id then
@@ -185,7 +196,8 @@ return mod<<State>> {
 			end
 		end
 
-		local quick_filters = {
+		local filter_options: { any } = FILTER_OPTIONS
+		local quick_filters: { any } = {
 			{
 				id = "in-launch",
 				label = "#product-launch",
@@ -214,6 +226,58 @@ return mod<<State>> {
 					else { search_add_filter = "has-file" },
 			},
 		}
+		if is_campfire then
+			filter_options = {}
+			quick_filters = {}
+			local ch_count = 0
+			for _, ch in chorus.channels or {} do
+				if ch.name and ch.name ~= "" and ch_count < 3 then
+					local fid = `in:{ch.name}`
+					table.insert(filter_options, { id = fid, label = `in:#{ch.name}`, icon = "hash" })
+					if ch_count == 0 then
+						table.insert(quick_filters, {
+							id = fid,
+							label = `#{ch.name}`,
+							icon = "hash",
+							active = active_tokens[fid] == true,
+							msg = if active_tokens[fid]
+								then { search_remove_token = fid }
+								else { search_add_filter = fid },
+						})
+					end
+					ch_count += 1
+				end
+			end
+			local m_count = 0
+			for _, m in chorus.members or {} do
+				if m.handle and m.handle ~= "" and m_count < 3 then
+					local fid = `from:{m.handle}`
+					table.insert(filter_options, { id = fid, label = `from:@{m.handle}`, icon = "user" })
+					if m_count == 0 then
+						table.insert(quick_filters, {
+							id = fid,
+							label = `From {m.name or m.handle}`,
+							icon = "user",
+							active = active_tokens[fid] == true,
+							msg = if active_tokens[fid]
+								then { search_remove_token = fid }
+								else { search_add_filter = fid },
+						})
+					end
+					m_count += 1
+				end
+			end
+			table.insert(filter_options, { id = "has-file", label = "has:file", icon = "paperclip" })
+			table.insert(quick_filters, {
+				id = "has-file",
+				label = "Has attachment",
+				icon = "paperclip",
+				active = active_tokens["has-file"] == true,
+				msg = if active_tokens["has-file"]
+					then { search_remove_token = "has-file" }
+					else { search_add_filter = "has-file" },
+			})
+		end
 
 		return ui.column {
 			class = "ch-main",
@@ -229,7 +293,7 @@ return mod<<State>> {
 				filter_menu_open = state.filter_menu_open,
 				filter_menu_toggle = "toggle-filter-menu",
 				filter_menu_dismiss = "dismiss-filter-menu",
-				filter_options = FILTER_OPTIONS,
+				filter_options = filter_options,
 				results = s.results,
 				total = s.total,
 				sort = s.sort,
