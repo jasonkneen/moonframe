@@ -3582,6 +3582,8 @@ type UseComposerProps = {
 	read submit: any,
 	read attach: any,
 	read send: any,
+	read stop: any,
+	read trailing: any,
 	read actions: { any }?,
 	read to: string?,
 	read focus: boolean?,

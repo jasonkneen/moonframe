@@ -23,6 +23,7 @@ mod chat_voice;
 mod check_data;
 mod checks;
 mod components;
+mod composer;
 mod composer_field;
 mod conformance;
 mod diagram_editor;

@@ -12,6 +12,8 @@ type Props = {
 	submit: any,
 	attach: any,
 	send: any,
+	stop: any,
+	trailing: any,
 	actions: { any }?,
 	to: string?,
 	focus: boolean?,
@@ -38,6 +40,8 @@ return component {
 		["attach"] = "message the attach button sends; no button without it",
 		["actions"] = "elements between the field and the send button (an AI draft button)",
 		["send"] = "message the round button sends; a click cannot read the field, so the mod keeps the text from `change`",
+		["stop"] = "when set, turns the round button into Stop (square icon) and sends this message instead of `send`",
+		["trailing"] = "custom element replacing the trailing Send/Stop button (e.g. a split send menu)",
 		["to"] = "mod to send them to, if not the drawing one",
 		["focus"] = "take focus when it appears",
 		["multiline"] = "a field that grows to six lines; Enter adds a line and ⌘↩ (Ctrl+Enter) sends",
@@ -51,6 +55,7 @@ return component {
 		[".composer-chip-icon"] = { color = "accent" },
 		[".composer-field"] = { background = "#00000000", border = "none", shadow = "none", padding = { 4, 0 } },
 		[".composer-send"] = { background = "foreground", color = "background", radius = 14 },
+		[".composer-stop"] = { background = "foreground", color = "background", radius = 14 },
 		[".composer-attach"] = { color = "muted-foreground" },
 		[".composer-send-disabled"] = { opacity = 0.35 },
 		[".composer-reason"] = { color = "muted-foreground", gap = 6 },
@@ -82,18 +87,34 @@ return component {
 		for _, action in actions do
 			table.insert(line, action)
 		end
-		table.insert(line, ui.row {
-			class = if props.disabled then { "composer-send", "composer-send-disabled" } else "composer-send",
-			width = 28,
-			height = 28,
-			align = "center",
-			justify = "center",
-			shrink = false,
-			tooltip = if props.disabled then props.reason elseif props.multiline then "Send (⌘↩)" else "Send (Enter)",
-			msg = if props.disabled then nil else props.send,
-			to = props.to,
-			ui.icon { name = "arrow-up", size = "small" },
-		})
+		if props.trailing ~= nil then
+			table.insert(line, props.trailing)
+		else
+			local stopping = props.stop ~= nil
+			local classes = { "composer-send" }
+			if stopping then
+				table.insert(classes, "composer-stop")
+			end
+			if props.disabled then
+				table.insert(classes, "composer-send-disabled")
+			end
+			table.insert(line, ui.row {
+				class = classes,
+				width = 28,
+				height = 28,
+				align = "center",
+				justify = "center",
+				shrink = false,
+				tooltip = if props.disabled
+					then props.reason
+					elseif stopping then "Stop"
+					elseif props.multiline then "Send (⌘↩)"
+					else "Send (Enter)",
+				msg = if props.disabled then nil elseif stopping then props.stop else props.send,
+				to = props.to,
+				ui.icon { name = (if stopping then "square" else "arrow-up") :: any, size = "small" },
+			})
+		end
 		return ui.column {
 			class = "composer",
 			props.reason and ui.row {

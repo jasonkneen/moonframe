@@ -4411,11 +4411,13 @@ A whole mod using it, with state: `app/components/demos/choice-cards.luau`.
 | `reason` | a line above the field saying why sending is off or what happens to a message ("Ana is offline: messages wait until you are both online") |
 | `reason_icon` | the reason's icon (default wifi-off) |
 | `send` | message the round button sends; a click cannot read the field, so the mod keeps the text from `change` |
+| `stop` | when set, turns the round button into Stop (square icon) and sends this message instead of `send` |
 | `submit` | sent on Enter and by the send button, with `value` |
 | `to` | mod to send them to, if not the drawing one |
+| `trailing` | custom element replacing the trailing Send/Stop button (e.g. a split send menu) |
 | `value` | the text; "" after sending clears it |
 
-**Styles:** `.composer` `.composer-attach` `.composer-chip` `.composer-chip-icon` `.composer-field` `.composer-reason` `.composer-send` `.composer-send-disabled`
+**Styles:** `.composer` `.composer-attach` `.composer-chip` `.composer-chip-icon` `.composer-field` `.composer-reason` `.composer-send` `.composer-send-disabled` `.composer-stop`
 
 ```lua
 local composer = use "composer"
