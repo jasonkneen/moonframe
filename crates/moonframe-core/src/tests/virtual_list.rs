@@ -745,3 +745,42 @@ return mod {
         assert_eq!(inner_huge.field_calls(), 2, "lazy_outer={lazy_outer}");
     }
 }
+
+#[test]
+fn non_lazy_rows_are_read_only_and_bounded_by_luau_memory_limit() {
+    let lua = mlua::Lua::new();
+    lua.set_memory_limit(2 * 1024 * 1024).unwrap();
+    let wide_row = Data::map([
+        ("payload", Data::from("value")),
+        ("items", Data::List((0..1_024).map(Data::Integer).collect())),
+    ]);
+    let source = VecSource::new(vec![wide_row]);
+    let list_val = Data::VirtualList(SharedList::new(source))
+        .to_lua(&lua)
+        .unwrap();
+    let err = lua
+        .load(
+            r#"
+            local list = ...
+            local ok = pcall(function() list[1].payload = "nope" end)
+            assert(not ok, "non-lazy row table must be read-only")
+            local ok_nested = pcall(function() list[1].items[1] = 0 end)
+            assert(not ok_nested, "nested non-lazy list table must be read-only")
+            local retained = {}
+            for i = 1, 500 do
+                retained[i] = list[1]
+            end
+            return #retained
+            "#,
+        )
+        .call::<mlua::Value>(list_val)
+        .unwrap_err();
+    let is_memory_error = match &err {
+        mlua::Error::MemoryError(_) => true,
+        mlua::Error::CallbackError { cause, .. } => {
+            matches!(cause.as_ref(), mlua::Error::MemoryError(_))
+        },
+        _ => false,
+    };
+    assert!(is_memory_error, "expected MemoryError, got {err:?}");
+}
