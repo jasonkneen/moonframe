@@ -18,6 +18,9 @@ return style {
 		["list-hover"] = { light = "#0000000a", dark = "#ffffff0d" },
 		["demo-bg"] = { light = "#4f46e51a", dark = "#818cf826" },
 		["demo-border"] = { light = "#4f46e555", dark = "#818cf866" },
+		["campfire-bg"] = { light = "#ea580c1a", dark = "#fb923c26" },
+		["campfire-border"] = { light = "#ea580c55", dark = "#fb923c66" },
+		["campfire-accent"] = { light = "#c2410c", dark = "#fb923c" },
 	},
 
 	rules = {
@@ -99,6 +102,26 @@ return style {
 		[".ch-demo-pill-off:hover"] = { border_color = "muted-foreground/50", color = "foreground" },
 		[".ch-demo-dot"] = { width = 7, height = 7, radius = 999, background = "success" },
 		[".ch-demo-dot-off"] = { width = 7, height = 7, radius = 999, background = "muted-foreground/50" },
+		[".ch-cf-pill"] = {
+			background = "campfire-bg",
+			border = "all",
+			border_color = "campfire-border",
+			radius = 999,
+			padding = { 4, 10 },
+			gap = 6,
+			color = "campfire-accent",
+		},
+		[".ch-cf-pill:hover"] = { background = "campfire-accent/25" },
+		[".ch-cf-dot"] = { width = 7, height = 7, radius = 999, background = "campfire-accent" },
+		[".ch-cf-error"] = {
+			background = "danger/12",
+			border = "all",
+			border_color = "danger/45",
+			radius = 8,
+			padding = { 8, 10 },
+			color = "danger",
+		},
+		[".ch-field-label"] = { size = "small", weight = "medium", color = "muted-foreground" },
 		[".ch-demo-section"] = { size = "small", weight = "semibold", color = "muted-foreground", padding = { top = 6, bottom = 2 } },
 		[".ch-demo-action"] = {
 			background = "background",

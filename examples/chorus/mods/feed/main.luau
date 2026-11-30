@@ -240,6 +240,8 @@ return mod<<State>> {
 				state.lightbox_pic = msg.picture
 			elseif msg.scroll_at_end ~= nil then
 				state.at_end = msg.scroll_at_end == true
+			elseif msg.open_url and type(msg.open_url) == "string" and msg.open_url ~= "" then
+				return state, { { to = "app:open", msg = msg.open_url } }
 			elseif msg.cmd then
 				return state, send_provider(msg)
 			end
@@ -256,6 +258,9 @@ return mod<<State>> {
 		local cid = ch.id
 		local drawer = chorus.drawer
 		local huddle_on = chorus.huddle and chorus.huddle.connected == true
+		local self_id = if chorus.self and chorus.self.id then chorus.self.id else "alex"
+		local caps = chorus.capabilities or {}
+		local is_campfire = chorus.backend == "campfire"
 
 		-- Header member avatars preview
 		local header_members: { any } = {}
@@ -276,11 +281,11 @@ return mod<<State>> {
 			edit_topic = { cmd = "set_drawer", drawer = "details", force = true },
 			starred = ch.starred,
 			star = if not ch.is_dm then { cmd = "toggle_star", channel_id = cid } else nil,
-			pins = #(chorus.pinned or {}),
+			pins = if caps.pins ~= false then #(chorus.pinned or {}) else nil,
 			pins_open = drawer == "details",
-			pins_msg = { cmd = "set_drawer", drawer = "details" },
+			pins_msg = if caps.pins ~= false then { cmd = "set_drawer", drawer = "details" } else nil,
 			threads_open = drawer == "thread",
-			threads_msg = { cmd = "set_drawer", drawer = "thread" },
+			threads_msg = if caps.threads ~= false then { cmd = "set_drawer", drawer = "thread" } else nil,
 			members = header_members,
 			member_count = ch.member_count or #(chorus.members or {}),
 			members_open = drawer == "members",
@@ -288,7 +293,7 @@ return mod<<State>> {
 			details_open = drawer == "details",
 			details_msg = { cmd = "set_drawer", drawer = "details" },
 			call_active = huddle_on,
-			call = { cmd = "sim_huddle" },
+			call = if caps.voice ~= false then { cmd = "sim_huddle" } else nil,
 			search = { cmd = "set_view", view = "search" },
 			to = "provider:chorus",
 		}
@@ -436,8 +441,12 @@ return mod<<State>> {
 							cards,
 							file_card {
 								name = att.name,
+								src = if type(att.src) == "string" and att.src ~= "" and not string.match(att.src, "^https?://")
+									then att.src
+									else nil,
 								detail = att.detail,
 								layout = "row",
+								msg = if att.url and att.url ~= "" then { open_url = att.url } else nil,
 							}
 						)
 					end
@@ -494,13 +503,13 @@ return mod<<State>> {
 					},
 					picker_open = state.picker_msg_id == mid,
 					picker_dismiss = "dismiss-msg-picker",
-					reply = { cmd = "open_thread", channel_id = cid, message_id = mid },
-					bookmark = { cmd = "toggle_bookmark", channel_id = cid, message_id = mid },
+					reply = if caps.threads ~= false then { cmd = "open_thread", channel_id = cid, message_id = mid } else nil,
+					bookmark = if caps.bookmarks ~= false then { cmd = "toggle_bookmark", channel_id = cid, message_id = mid } else nil,
 					bookmarked = item.bookmarked == true,
-					pin = { cmd = "toggle_pin", channel_id = cid, message_id = mid },
+					pin = if caps.pins ~= false then { cmd = "toggle_pin", channel_id = cid, message_id = mid } else nil,
 					pinned = item.pinned ~= nil and item.pinned ~= false,
-					edit = if item.author_id == "alex" then { start_edit = mid, text = item.body } else nil,
-					delete = if item.author_id == "alex" then { cmd = "delete_message", channel_id = cid, message_id = mid } else nil,
+					edit = if item.author_id == self_id then { start_edit = mid, text = item.body } else nil,
+					delete = if item.author_id == self_id then { cmd = "delete_message", channel_id = cid, message_id = mid } else nil,
 				}
 
 				local row_props: { [any]: any } = {
@@ -587,13 +596,13 @@ return mod<<State>> {
 			broadcasts = true,
 			channels = ac_channels,
 			emoji = SHORTCODES,
-			commands = COMMANDS,
+			commands = if is_campfire then nil else COMMANDS,
 			highlighted = state.highlighted,
 			event = "ac_pick",
 			dismiss = "dismiss-ac",
 			dismissed = state.ac_dismissed,
 			attachments = att_props,
-			attach = "attach-sample",
+			attach = if is_campfire then nil else "attach-sample",
 			mention = "insert-at",
 			emoji_open = state.emoji_open,
 			toggle_emoji = "toggle-emoji",
@@ -606,7 +615,9 @@ return mod<<State>> {
 				else nil,
 			max_length = if #state.draft > 1200 then 2000 else nil,
 			show_count = #state.draft > 1200,
-			hint = "Enter to send · Shift+Enter newline · Try /poll or Demo Mode ↗",
+			hint = if is_campfire
+				then "Enter to send · Shift+Enter newline · Connected to ONCE Campfire"
+				else "Enter to send · Shift+Enter newline · Try /poll or Demo Mode ↗",
 		}
 
 		-- Lightbox when a media-grid image is clicked (maps tile index -> filtered visible index)

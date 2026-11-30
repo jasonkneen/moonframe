@@ -35,6 +35,17 @@ def find_message(store, channel_id, message_id):
     return None
 
 
+DEFAULT_CAPABILITIES = {
+    "threads": True,
+    "voice": True,
+    "polls": True,
+    "pins": True,
+    "bookmarks": True,
+    "create_channel": False,
+    "live_ws": False,
+}
+
+
 def active_channel_id(store):
     cid = store.get("channel_id")
     if cid in store["channels"]:
@@ -44,14 +55,18 @@ def active_channel_id(store):
         if ch.get("workspace_id") == wid and ch.get("joined") and not ch.get("is_dm"):
             store["channel_id"] = ch["id"]
             return ch["id"]
-    return next(iter(store["channels"]))
+    if store["channels"]:
+        first = next(iter(store["channels"]))
+        store["channel_id"] = first
+        return first
+    return None
 
 
 def enrich_message(store, raw):
     if raw.get("entry") != "message":
         return raw
     author = member_of(store, raw.get("author_id"))
-    enriched = dict(raw)
+    enriched = {k: v for k, v in raw.items() if not k.startswith("_")}
     enriched["author"] = author["name"]
     enriched["avatar_color"] = author.get("avatar_color")
     enriched["color"] = author.get("color")
@@ -91,17 +106,11 @@ def _message_attachments(raw):
     return attachments
 
 
-def build_search(store):
-    cfg = store.get("search", {})
-    query = (cfg.get("query") or "").strip()
-    tokens = cfg.get("tokens") or []
-    sort = cfg.get("sort") or "newest"
-    q_low = query.lower()
-
+def _parse_search_tokens(tokens):
     in_chan = None
     from_user = None
     has_file = False
-    for tok in tokens:
+    for tok in tokens or []:
         k = (tok.get("key") or "").lower()
         v = (tok.get("value") or "").lstrip("#@").lower()
         if k == "in":
@@ -110,6 +119,65 @@ def build_search(store):
             from_user = v
         elif k == "has" and v in ("file", "attachment", "media", "embed"):
             has_file = True
+    return in_chan, from_user, has_file
+
+
+def _filter_sort_campfire_hits(raw_hits, query, tokens, sort):
+    in_chan, from_user, has_file = _parse_search_tokens(tokens)
+    q_low = query.lower()
+    filtered = []
+    for idx, hit in enumerate(raw_hits):
+        room_name = str(hit.get("_room_name") or str(hit.get("channel") or "").lstrip("#")).lower()
+        if in_chan and in_chan not in room_name:
+            continue
+        author_name = str(hit.get("author") or "").lower()
+        author_handle = str(hit.get("_author_handle") or "").lower()
+        if from_user and from_user not in author_name and from_user not in author_handle:
+            continue
+        attachments = hit.get("attachments") or []
+        if has_file and not attachments:
+            continue
+        snippet = str(hit.get("snippet") or "")
+        att_text = " ".join(str(a.get("name") or "") for a in attachments)
+        score = (
+            3 if q_low and q_low in snippet.lower() else (2 if q_low and q_low in att_text.lower() else 1)
+        ) + len(attachments)
+        ts = int(hit.get("_ts") or 0)
+        seq = int(hit.get("_seq", idx))
+        filtered.append((hit, ts, seq, score))
+
+    if sort == "oldest":
+        filtered.sort(key=lambda item: (item[1], item[2]))
+    elif sort == "relevant":
+        filtered.sort(key=lambda item: (-item[3], -item[1], item[2]))
+    else:
+        filtered.sort(key=lambda item: (-item[1], -item[2]))
+
+    cleaned = []
+    for hit, _ts, _seq, _score in filtered[:30]:
+        cleaned.append({k: v for k, v in hit.items() if not k.startswith("_")})
+    return {"query": query, "tokens": tokens, "sort": sort, "results": cleaned, "total": len(filtered)}
+
+
+def build_search(store):
+    cfg = store.get("search", {})
+    query = (cfg.get("query") or "").strip()
+    tokens = cfg.get("tokens") or []
+    sort = cfg.get("sort") or "newest"
+    q_low = query.lower()
+
+    if store.get("backend") == "campfire":
+        if query:
+            if (
+                store.get("campfire_search_results") is not None
+                and store.get("campfire_search_query") == query
+            ):
+                return _filter_sort_campfire_hits(store["campfire_search_results"], query, tokens, sort)
+            return {"query": query, "tokens": tokens, "sort": sort, "results": [], "total": 0}
+        if store.get("campfire_search_results") is not None:
+            return _filter_sort_campfire_hits(store["campfire_search_results"], query, tokens, sort)
+
+    in_chan, from_user, has_file = _parse_search_tokens(tokens)
 
     results = []
     seq = 0
@@ -194,7 +262,8 @@ def build_member_groups(store):
 
 def build_voice_channels(store, wid):
     huddle = store.get("huddle") or {}
-    self_member = member_of(store, "alex")
+    self_id = store.get("self_id", "alex")
+    self_member = member_of(store, self_id)
     out_list = []
     for vc in store.get("voice_channels", []):
         if vc.get("workspace_id") != wid:
@@ -202,7 +271,7 @@ def build_voice_channels(store, wid):
         participants = []
         for p in vc.get("participants", []):
             m = member_of(store, p["id"])
-            is_self = p["id"] == "alex"
+            is_self = p["id"] == self_id
             participants.append({
                 "id": p["id"],
                 "name": m["name"],
@@ -231,13 +300,14 @@ def build_huddle(store):
     h = store.get("huddle")
     if not isinstance(h, dict) or not h.get("connected"):
         return {"connected": False}
-    self_member = member_of(store, "alex")
+    self_id = store.get("self_id", "alex")
+    self_member = member_of(store, self_id)
     vc = next((v for v in store.get("voice_channels", []) if v["id"] == h.get("channel_id")), None)
     participants = []
     if vc:
         for p in vc.get("participants", []):
             m = member_of(store, p["id"])
-            is_self = p["id"] == "alex"
+            is_self = p["id"] == self_id
             participants.append({
                 "id": p["id"],
                 "name": m["name"],
@@ -281,11 +351,18 @@ def build_huddle(store):
     }
 
 
-def out(store, typing_phase):
+def out(store, typing_phase, campfire_status=None):
     wid = store.get("workspace_id", "hq")
     cid = active_channel_id(store)
-    ch = store["channels"][cid]
-    msgs = [enrich_message(store, m) for m in store["messages"].get(cid, [])]
+    ch = store["channels"].get(cid) if cid else {
+        "id": "empty",
+        "workspace_id": wid,
+        "name": "general",
+        "kind": "public",
+        "topic": "",
+        "files": [],
+    }
+    msgs = [enrich_message(store, m) for m in store["messages"].get(cid, [])] if cid else []
 
     pinned = [
         {"id": m["id"], "author": m["author"], "color": m.get("avatar_color"), "time": m.get("time", ""), "body": m.get("body", "")}
@@ -374,8 +451,17 @@ def out(store, typing_phase):
         row["color"] = actor.get("avatar_color")
         act_out.append(row)
 
+    self_id = store.get("self_id", "alex")
+    backend = store.get("backend", "demo")
+    caps = dict(DEFAULT_CAPABILITIES)
+    if isinstance(store.get("capabilities"), dict):
+        caps.update(store["capabilities"])
+
     return {
         "available": True,
+        "backend": backend,
+        "capabilities": caps,
+        "campfire": campfire_status or {"connected": False, "url": "", "email": "", "error": None, "live_ws": False},
         "demo_mode": bool(store.get("demo_mode", True)),
         "view": store.get("view", "feed"),
         "drawer": store.get("drawer"),
@@ -392,7 +478,7 @@ def out(store, typing_phase):
         "focused_message_id": store.get("focused_message_id"),
         "focused_reply_id": store.get("focused_reply_id"),
         "focus_seq": int(store.get("focus_seq", 0)),
-        "typing": store.get("typing", {}).get(cid, []),
+        "typing": store.get("typing", {}).get(cid, []) if cid else [],
         "typing_phase": typing_phase,
         "thread": thread_data,
         "pinned": pinned,
@@ -402,7 +488,7 @@ def out(store, typing_phase):
         "profile_id": store.get("profile_id"),
         "profile": member_of(store, store["profile_id"]) if store.get("profile_id") else None,
         "picker_mode": store.get("picker_mode"),
-        "self": member_of(store, "alex"),
+        "self": member_of(store, self_id),
         "huddle": build_huddle(store),
         "activity": act_out,
         "activity_unread": act_unread,

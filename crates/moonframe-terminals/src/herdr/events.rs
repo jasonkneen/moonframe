@@ -245,19 +245,17 @@ mod tests {
             moonframe_core::Data,
             moonframe_providers::Handle,
             serde_json::json,
-            std::{os::unix::fs::PermissionsExt as _, sync::atomic::AtomicUsize, time::Instant},
+            std::{sync::atomic::AtomicUsize, time::Instant},
         };
 
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().to_path_buf();
         let hc = dir.join("hc");
         // An `hc` whose events say t1's shell went to /srv, then stay open.
-        std::fs::write(
+        super::super::write_test_script(
             &hc,
             "#!/bin/sh\necho '{\"method\":\"event\",\"params\":{\"type\":\"foreground\",\"terminal\":\"t1\",\"data\":{\"cwd\":\"/srv\"}}}'\nexec sleep 60\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&hc, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let published = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&published);
         let host = Handle::new(
