@@ -172,8 +172,10 @@ fn to_readonly_lua(data: &Data, lua: &Lua) -> mlua::Result<Value> {
     match data {
         Data::List(items) => {
             let table = lua.create_table_with_capacity(items.len(), 0)?;
-            for item in items {
-                table.raw_push(to_readonly_lua(item, lua)?)?;
+            for (index, item) in items.iter().enumerate() {
+                if !matches!(item, Data::Nil) {
+                    table.raw_set(index + 1, to_readonly_lua(item, lua)?)?;
+                }
             }
             table.set_readonly(true);
             Ok(Value::Table(table))

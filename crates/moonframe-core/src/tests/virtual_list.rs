@@ -783,4 +783,22 @@ fn non_lazy_rows_are_read_only_and_bounded_by_luau_memory_limit() {
         _ => false,
     };
     assert!(is_memory_error, "expected MemoryError, got {err:?}");
+
+    // Non-lazy `Data::List` rows preserve 1-based positions across `Data::Nil` entries.
+    let sparse_row = Data::List(vec![Data::from("first"), Data::Nil, Data::from("third")]);
+    let sparse_source = VecSource::new(vec![sparse_row]);
+    let lua = mlua::Lua::new();
+    let sparse_val = Data::VirtualList(SharedList::new(sparse_source))
+        .to_lua(&lua)
+        .unwrap();
+    lua.load(
+        r#"
+        local list = ...
+        assert(list[1][1] == "first", "first element")
+        assert(list[1][2] == nil, "nil gap must stay nil")
+        assert(list[1][3] == "third", "third element must not shift")
+        "#,
+    )
+    .call::<()>(sparse_val)
+    .unwrap();
 }
