@@ -267,15 +267,17 @@ tokens! {
     /// When a `ui.list`'s vertical scrollbar shows.
     #[derive(Default)]
     ListScrollbar {
-        /// Show while scrolling and fade out after idle (the default).
-        #[default]
-        Scrolling = "scrolling",
+        // keep-sorted start
         /// Always show the scrollbar when the list overflows.
         Always = "always",
         /// Show the scrollbar while hovered or scrolling.
         Hover = "hover",
         /// Scroll with no scrollbar drawn.
         Never = "never",
+        /// Show while scrolling and fade out after idle (the default).
+        #[default]
+        Scrolling = "scrolling",
+        // keep-sorted end
     }
 }
 

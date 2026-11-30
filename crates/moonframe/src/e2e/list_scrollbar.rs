@@ -1,8 +1,13 @@
 //! Proportional vertical scrollbar on `ui.list`: rows remain clickable and
-//! wheel-scrollable, track clicks and drags scrub 100k-row lists cleanly, and
-//! `scrollbar = "never"` omits the track.
+//! wheel-scrollable, track clicks and drags scrub 100k-row lists cleanly,
+//! each visibility mode (`always`, `scrolling`, `hover`, `never`) reveals and
+//! hides the track when expected, and `scrollbar = "never"` omits the track.
 
-use {super::*, gpui_kit::MouseButton, std::time::Duration};
+use {
+    super::*,
+    gpui_kit::{MouseButton, base::Theme as BaseTheme, component::scroll::ScrollbarMotion},
+    std::time::Duration,
+};
 
 fn list_view(count: usize, row_height: usize, height: usize, scrollbar: &str) -> String {
     format!(
@@ -151,4 +156,233 @@ fn scrollbar_never_omits_the_track_so_right_edge_clicks_reach_rows(cx: &mut Test
         "expected click on right edge to hit row 3 with scrollbar = never ({log})"
     );
     assert_eq!(latest_range(&mut window), (1, 5, 0));
+}
+
+fn click_count(log: &str) -> usize {
+    log.split('|')
+        .filter(|part| part.starts_with("click "))
+        .count()
+}
+
+/// Shortens the base scrollbar idle hold so e2e tests can observe fade/hide
+/// without waiting the default 2s + 500ms while still leaving generous margin
+/// to assert visibility immediately after scrolling or hovering.
+fn use_short_scrollbar_idle(window: &mut Window<'_>, idle: Duration) {
+    window.cx.update(|_, cx| {
+        let base = BaseTheme::global_mut(cx);
+        base.scrollbar = base.scrollbar.clone().with_motion(
+            ScrollbarMotion::default()
+                .with_idle(idle)
+                .with_enter(Duration::ZERO)
+                .with_exit(Duration::ZERO),
+        );
+    });
+    window.settle();
+}
+
+/// Advances both monotonic wall-clock time (read by `gpui-base`'s `Scrollbar`
+/// via `Instant::now()`) and GPUI's simulated test clock so the idle timer
+/// fires and the hidden frame paints.
+fn wait_past_idle(window: &mut Window<'_>, duration: Duration) {
+    std::thread::sleep(duration);
+    window.cx.executor().advance_clock(duration);
+    window.settle();
+}
+
+#[gpui_kit::test]
+fn scrollbar_always_is_visible_immediately_without_scrolling_or_hovering(cx: &mut TestAppContext) {
+    let mut window = open(cx, &list_view(1000, 20, 100, r#""always""#));
+    assert_eq!(latest_range(&mut window), (1, 5, 0));
+
+    let box_bounds = window.bounds("box");
+    let track_x = box_bounds.right() - px(6.);
+    let track_70 = point(track_x, box_bounds.top() + px(70.));
+
+    // Without scrolling or hovering first, clicking the track must scrub the
+    // list and swallow the click rather than hitting row 4 underneath.
+    window.cx.simulate_click(track_70, Modifiers::none());
+    window.settle();
+
+    let log = window.log();
+    assert_eq!(
+        click_count(&log),
+        0,
+        "always-visible scrollbar should intercept track click ({log})"
+    );
+    let (first, last, y) = latest_range(&mut window);
+    assert!(
+        first > 400,
+        "always-visible scrollbar should jump on track click, got {first}-{last} y={y}"
+    );
+}
+
+#[gpui_kit::test]
+fn scrollbar_never_stays_hidden_while_hovering_and_scrolling(cx: &mut TestAppContext) {
+    let mut window = open(cx, &list_view(1000, 20, 100, r#""never""#));
+    assert_eq!(latest_range(&mut window), (1, 5, 0));
+
+    let box_bounds = window.bounds("box");
+    let track_x = box_bounds.right() - px(6.);
+    let track_70 = point(track_x, box_bounds.top() + px(70.));
+
+    // Hover over the right edge, wheel-scroll, and hover again: the track must
+    // still be absent so clicks on the right edge reach the row underneath.
+    window
+        .cx
+        .simulate_mouse_move(track_70, None, Modifiers::none());
+    window.settle();
+    window.wheel("box", 200.0);
+    assert_eq!(latest_range(&mut window), (11, 15, 200));
+
+    window
+        .cx
+        .simulate_mouse_move(track_70, None, Modifiers::none());
+    window.settle();
+    window.cx.simulate_click(track_70, Modifiers::none());
+    window.settle();
+
+    let log = window.log();
+    assert!(
+        log.contains("|click 14"),
+        "scrollbar = never must let right-edge clicks reach row 14 ({log})"
+    );
+    assert_eq!(latest_range(&mut window), (11, 15, 200));
+}
+
+#[gpui_kit::test]
+fn scrollbar_scrolling_appears_on_scroll_and_hides_after_idle(cx: &mut TestAppContext) {
+    let mut window = open(cx, &list_view(1000, 20, 100, r#""scrolling""#));
+    use_short_scrollbar_idle(&mut window, Duration::from_millis(600));
+    assert_eq!(latest_range(&mut window), (1, 5, 0));
+
+    let box_bounds = window.bounds("box");
+    let track_x = box_bounds.right() - px(6.);
+    let track_70 = point(track_x, box_bounds.top() + px(70.));
+    let track_30 = point(track_x, box_bounds.top() + px(30.));
+    let outside = point(box_bounds.right() + px(40.), box_bounds.center().y);
+
+    // Initially hidden before any scroll, even when the pointer moves onto the
+    // right edge: clicking passes through to row 4 and does not scrub.
+    window
+        .cx
+        .simulate_mouse_move(track_70, None, Modifiers::none());
+    window.settle();
+    window.cx.simulate_click(track_70, Modifiers::none());
+    window.settle();
+    let log = window.log();
+    assert!(
+        log.contains("|click 4"),
+        "scrolling scrollbar must stay hidden before scroll ({log})"
+    );
+    assert_eq!(latest_range(&mut window), (1, 5, 0));
+
+    // Wheel scrolling reveals the scrollbar immediately: clicking the track
+    // scrubs far down instead of clicking the row underneath.
+    let clicks_before_scroll = click_count(&window.log());
+    window.wheel("box", 200.0);
+    window.cx.simulate_click(track_70, Modifiers::none());
+    window.settle();
+    let log = window.log();
+    assert_eq!(
+        click_count(&log),
+        clicks_before_scroll,
+        "scrolling scrollbar should intercept track click immediately after scroll ({log})"
+    );
+    let (jumped_first, jumped_last, jumped_y) = latest_range(&mut window);
+    assert!(
+        jumped_first > 400,
+        "scrolling scrollbar should scrub after wheel scroll, got {jumped_first}-{jumped_last} y={jumped_y}"
+    );
+
+    // Move pointer away and let the idle timeout elapse: the scrollbar hides
+    // again, so a click on the right edge reaches the row without scrubbing.
+    window
+        .cx
+        .simulate_mouse_move(outside, None, Modifiers::none());
+    window.settle();
+    wait_past_idle(&mut window, Duration::from_millis(700));
+
+    let clicks_before_idle_click = click_count(&window.log());
+    window.cx.simulate_click(track_30, Modifiers::none());
+    window.settle();
+    let log = window.log();
+    assert_eq!(
+        click_count(&log),
+        clicks_before_idle_click + 1,
+        "scrolling scrollbar should hide after idle so clicks reach rows again ({log})"
+    );
+    assert_eq!(
+        latest_range(&mut window),
+        (jumped_first, jumped_last, jumped_y)
+    );
+}
+
+#[gpui_kit::test]
+fn scrollbar_hover_shows_on_pointer_enter_and_hides_after_leave(cx: &mut TestAppContext) {
+    let mut window = open(cx, &list_view(1000, 20, 100, r#""hover""#));
+    use_short_scrollbar_idle(&mut window, Duration::from_millis(600));
+    assert_eq!(latest_range(&mut window), (1, 5, 0));
+
+    let box_bounds = window.bounds("box");
+    let track_x = box_bounds.right() - px(6.);
+    let track_70 = point(track_x, box_bounds.top() + px(70.));
+    let track_30 = point(track_x, box_bounds.top() + px(30.));
+    let outside = point(box_bounds.right() + px(40.), box_bounds.center().y);
+
+    // Hidden initially while the pointer is outside the list.
+    window
+        .cx
+        .simulate_mouse_move(outside, None, Modifiers::none());
+    window.settle();
+    window.cx.simulate_click(track_70, Modifiers::none());
+    window.settle();
+    let log = window.log();
+    assert!(
+        log.contains("|click 4"),
+        "hover scrollbar must stay hidden while pointer is outside ({log})"
+    );
+    assert_eq!(latest_range(&mut window), (1, 5, 0));
+
+    // Moving the pointer inside the list onto the track reveals the scrollbar:
+    // clicking the track now intercepts the click and scrubs the list.
+    let clicks_before_hover = click_count(&window.log());
+    window
+        .cx
+        .simulate_mouse_move(track_70, None, Modifiers::none());
+    window.settle();
+    window.cx.simulate_click(track_70, Modifiers::none());
+    window.settle();
+    let log = window.log();
+    assert_eq!(
+        click_count(&log),
+        clicks_before_hover,
+        "hover scrollbar should intercept track click once pointer enters ({log})"
+    );
+    let (jumped_first, jumped_last, jumped_y) = latest_range(&mut window);
+    assert!(
+        jumped_first > 400,
+        "hover scrollbar should scrub once hovered, got {jumped_first}-{jumped_last} y={jumped_y}"
+    );
+
+    // Moving the pointer outside the list hides the scrollbar again after its
+    // idle hold, so clicks on the right edge pass through to the rows.
+    window
+        .cx
+        .simulate_mouse_move(outside, None, Modifiers::none());
+    window.settle();
+    wait_past_idle(&mut window, Duration::from_millis(700));
+
+    let clicks_before_leave_click = click_count(&window.log());
+    window.cx.simulate_click(track_30, Modifiers::none());
+    window.settle();
+    let log = window.log();
+    assert_eq!(
+        click_count(&log),
+        clicks_before_leave_click + 1,
+        "hover scrollbar should hide after pointer leaves so clicks reach rows ({log})"
+    );
+    assert_eq!(
+        latest_range(&mut window),
+        (jumped_first, jumped_last, jumped_y)
+    );
 }

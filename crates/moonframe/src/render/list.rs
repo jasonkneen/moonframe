@@ -9,9 +9,11 @@ use {
     moonframe_core::{Direction, List, ListWindow, Part, Space},
 };
 
+// keep-sorted start
 mod range;
 mod scroll;
 mod scrollbar;
+// keep-sorted end
 
 /// Rows built beyond those showing, on each side, so scrolling a little
 /// never waits for the mod.
