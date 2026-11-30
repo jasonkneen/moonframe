@@ -21,7 +21,7 @@ export type Edge = "none" | "all" | "top" | "bottom" | "left" | "right"
 export type Border = boolean | Edge
 export type Direction = "row" | "column"
 export type Variant = "normal" | "primary" | "ghost" | "outline" | "danger"
-export type Command = "quit" | "reload" | "toggle-theme" | "show-themes" | "inspect" | "minimize" | "maximize" | "close-window" | "check-for-updates" | "new-window" | "activate" | BrowserCommand
+export type Command = "quit" | "relaunch" | "reload" | "toggle-theme" | "show-themes" | "inspect" | "minimize" | "maximize" | "close-window" | "check-for-updates" | "new-window" | "activate" | BrowserCommand
 -- Run on the `ui.browser` the control's `browser` key names.
 export type BrowserCommand = "browser-back" | "browser-forward" | "browser-reload" | "browser-stop" | "browser-open"
 

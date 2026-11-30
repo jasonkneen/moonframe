@@ -300,12 +300,26 @@ impl Workspace {
         let mut sends = Vec::new();
         for (key, slot) in slots {
             if let Some(module) = &mut slot.module {
+                let mut relaunching = false;
                 sends.extend(
                     module
                         .take_pending()
                         .into_iter()
+                        .filter(|send| {
+                            // Every start runs `init` again: one that relaunches
+                            // would never stop.
+                            let relaunch = send.to == format!("{}command", crate::APP)
+                                && matches!(&send.msg, Data::String(name) if name == crate::Command::Relaunch.name());
+                            relaunching |= relaunch;
+                            !relaunch
+                        })
                         .map(|send| (key.to_owned(), send.to, send.msg)),
                 );
+                if relaunching {
+                    slot.update_error = Some(Error::new(
+                        "`app:command` relaunch from `init` is ignored: every start runs it again",
+                    ));
+                }
             }
         }
         sends

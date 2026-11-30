@@ -885,10 +885,11 @@ end,
 ```
 
 - `app:command`, `msg` a command's name: runs it as a control's `command`
-  does, with the same commands (`quit` `reload` `toggle-theme`
+  does, with the same commands (`quit` `relaunch` `reload` `toggle-theme`
   `show-themes` `minimize` `maximize` `close-window` `check-for-updates`
   `new-window` `inspect` `activate`) and nothing else. It runs once the update that
-  asked is done; `reload` and `new-window` asked from `init` are ignored.
+  asked is done; `reload`, `new-window` and `relaunch` asked from `init` are
+  ignored (`relaunch` from `init` is the mod's error: every start runs it).
   `activate` brings the app and the window forward (restoring it from the
   Dock): what a menu bar item's Open line or a summoning hotkey sends.
 - `app:appearance`, `msg` `"system"`, `"light"` or `"dark"`: whether the
@@ -1157,8 +1158,9 @@ end,
 
 - `app:guard`, `msg` `{ hold = <msg>, timeout = 30 }`: closing the main
   window and quitting wait for this mod, which hears its `hold` message
-  with `closing` (`"window"` or `"quit"`) added, then says
-  `{ release = true }` to go ahead or `{ hold = false }` to stop holding.
+  with `closing` (`"window"` or `"quit"`, also for `relaunch`) added, then says
+  `{ release = true }` to go ahead (a relaunch then starts again) or
+  `{ hold = false }` to stop holding.
   Past `timeout` the next attempt goes through. Quit from the Dock and
   logging out go around it.
 - `app:awake`, `msg` `{ hold = true, display = false, reason = "Scanning" }`
@@ -1657,7 +1659,7 @@ Text-like elements take their main value positionally:
 - border: `true`, `all`, `top`, `bottom`, `left`, `right`, `none`
 - direction: `row` `column`
 - variant (button): `normal` `primary` `ghost` `outline` `danger`
-- command: `quit` `reload` `toggle-theme` (light to dark or back, keeping the themes) `show-themes` `minimize` `maximize` (zoom or maximize, or restore) `close-window` `check-for-updates` (the app menu's Check for Updates) `new-window` (another main window: its own copy of the layout, the same providers; only the first keeps mod state across launches) `inspect` (Inspect Element for the mod: see "Here") `activate` (the app and the window forward, restored from the Dock)
+- command: `quit` `relaunch` (quit and start the app again with the arguments it was started with, once this one has left and saved: a settings change that takes a restart; held back as `quit` is by `app:guard`, whose mod hears `closing = "quit"`) `reload` `toggle-theme` (light to dark or back, keeping the themes) `show-themes` `minimize` `maximize` (zoom or maximize, or restore) `close-window` `check-for-updates` (the app menu's Check for Updates) `new-window` (another main window: its own copy of the layout, the same providers; only the first keeps mod state across launches) `inspect` (Inspect Element for the mod: see "Here") `activate` (the app and the window forward, restored from the Dock)
 - place (overlay): `center` `top` `bottom` `left` `right` `top-start`
   `top-end` `bottom-start` `bottom-end`
 - browser commands (with `browser = "<id>"`): `browser-back`

@@ -41,6 +41,7 @@ pub mod perf;
 mod persist;
 mod pick_report;
 mod read;
+pub mod relaunch;
 mod request;
 mod roots;
 mod schema;
