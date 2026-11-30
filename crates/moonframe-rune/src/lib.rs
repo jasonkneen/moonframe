@@ -103,6 +103,7 @@ const COMPILED: &[(&str, bool)] = &[
     ("git", true),
     ("map", true),
     ("markdown", true),
+    ("messaging", true),
     ("rune", true),
     ("shell", true),
     ("speech", true),

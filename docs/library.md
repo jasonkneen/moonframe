@@ -123,6 +123,7 @@ ship only their selected components.
 | `map` | `ui.map` street maps: tiles from OpenStreetMap and other listed providers, pins, and routes along streets, fetched over HTTP. Off by default. |
 | `map-benchmark` | A `ui.map` run with `MOONFRAME_MAP_BENCHMARK` drives itself through input events, reports what that cost, and quits. For measuring; off by default. |
 | `map-vector` | `vector-*` map providers: OpenFreeMap vector tiles drawn on the GPU by [gpui-maps](https://github.com/swatmobility/gpui-maps), tiltable, under the same pins, routes and buttons as the raster map. Off by default: it brings in wgpu and the map engine. |
+| `messaging` | The messaging components: `conversation-list`, `message-thread`, `contact-header`, `safety-number`, `invite-card` and `qr-code`. Without it they are missing for `use` and the gallery. Off by default. |
 | `markdown` | Rich `ui.markdown` rendering (headings, lists, tables, links and code). |
 | `prose` | The writing editor for `ui.input` with `prose`, `dim` or `typewriter`. Ordinary single-line and multiline inputs remain available without it. |
 | `sealed` | Staged app resources instead of the full embedded toolbox. |
@@ -269,6 +270,7 @@ fn main() -> std::process::ExitCode {
 | `.native_async(name, make)` | a native provider written with `async fn`, on tokio (below) |
 | `.tokio(handle)` | the tokio runtime async providers and `on_runtime` use (below) |
 | `.view(name, make)` | a view (below) |
+| `.speech_engine(name, title, engine)` | a speech engine the app answers itself, for dictation (below) |
 | `.assets(source)` | the app's own `AssetSource`, for its views: its paths win over Moonframe's, and the rest fall through |
 | `.log(filter)` | the log filter when `RUST_LOG` is unset |
 | `.run()` | the command line: the window, `--check`, `--release`, `--profile`, `mod`, `app`, `init`, `bundle`; see `--help` |
@@ -331,6 +333,38 @@ runs the very crate its `kind = "wasm"` folder builds, for a folder with
 app](wasm-providers.md#compile-it-into-the-app)). `Handle::host_call` and
 `Handle::system_load` give any native provider the capabilities its
 provider.toml declares.
+
+### Speech engines
+
+Dictation (the `speech` provider, `use "dictation"`) turns a take into text
+with an engine: Apple's, a local program or a remote service its settings
+name, or one the app answers in its own Rust, with its own key and client:
+
+```rust
+use moonframe::{SpeechCancel, SpeechEngine};
+use std::path::Path;
+
+struct AcmeSpeech { keys: acme::Keys }
+
+impl SpeechEngine for AcmeSpeech {
+    fn status(&self) -> Result<(), String> {
+        self.keys.speech().map(|_| ()).ok_or_else(|| "No key: sign in from Settings".into())
+    }
+
+    fn transcribe(&self, wav: &Path, cancel: &SpeechCancel) -> Result<String, String> {
+        acme::transcribe(self.keys.speech().ok_or("No key")?, wav, || cancel.is_set())
+    }
+}
+
+Moonframe::new("acme").speech_engine("acme", "Acme", AcmeSpeech { keys })
+```
+
+It shows in `app.speech.engines` as kind `host`, with what `status` says
+when it is not ready. Unless the settings' `prefer` names it among the
+others, a ready one is chosen first and one not ready falls back to them.
+Both calls run off the window's thread; `transcribe` gets a 16-bit mono WAV
+and should give up once `cancel.is_set()`. `remote()` (true unless the
+engine says otherwise) tells a mod whether the voice leaves the machine.
 
 ### Async and tokio
 

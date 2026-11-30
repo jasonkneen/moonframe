@@ -150,9 +150,12 @@ objc2                    = "0.6"
 objc2-app-kit            = { default-features = false, features = ["NSApplication", "NSImage", "NSResponder", "std"], version = "0.3" }
 objc2-foundation         = { default-features = false, features = ["NSArray", "NSAttributedString", "NSBundle", "NSData", "NSDictionary", "NSProcessInfo", "NSString", "std"], version = "0.3" }
 objc2-user-notifications = { default-features = false, features = ["UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNUserNotificationCenter", "block2", "std"], version = "0.3" }
+objc2-vision             = { default-features = false, features = ["VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "std"], version = "0.3" }
 objc2-web-kit            = { default-features = false, features = ["WKWebView", "objc2-app-kit", "std"], version = "0.3" }
 portable-pty             = "0.9"
-raw-window-handle        = "0.6"
+# Checks the qr-code component's Luau encoder in tests (moonframe-core).
+qrcode            = { default-features = false, version = "0.14" }
+raw-window-handle = "0.6"
 # Pre-release: Rune asks apps to pin a revision of `dev`, which is never rewritten.
 rune     = { git = "https://github.com/anomalyco/rune", rev = "a8ca769b944598e179f33cc6843629b90e6ca831" }
 rune-kit = { features = ["markdown"], git = "https://github.com/anomalyco/rune", rev = "a8ca769b944598e179f33cc6843629b90e6ca831" }

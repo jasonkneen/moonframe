@@ -215,6 +215,11 @@ struct Mounted {
     of: InstanceOf,
     /// The module that drew it, which `to = "parent"` reaches.
     owner: String,
+    /// The mod whose own window it draws in, as its view last did (it
+    /// inherits the window of whoever draws it); `None` in the main window.
+    home: Option<String>,
+    /// Its window changed as it was drawn: it hears `app/window` once.
+    rehomed: bool,
 }
 
 /// Why a module's state was not kept: it holds what cannot be saved.
@@ -479,7 +484,7 @@ impl Workspace {
             Some(problem) => self.host_problems.insert(key.to_owned(), problem),
             None => self.host_problems.remove(key),
         };
-        self.render();
+        self.redraw();
     }
 
     /// The providers something here wants running: those whose
@@ -544,6 +549,13 @@ impl Workspace {
         }
     }
 
+    /// Whether mods sent providers, or asked the app, something not taken
+    /// yet: a redraw that ran mods (an instance told its new window) may
+    /// leave some for the app to pass on.
+    pub fn has_outgoing(&self) -> bool {
+        !self.outbox.is_empty() || !self.requests.is_empty()
+    }
+
     /// What modules asked of the app since the last call, as `(sending
     /// module, request)`, in the order they asked.
     pub fn take_requests(&mut self) -> Vec<(String, Request)> {
@@ -557,13 +569,13 @@ impl Workspace {
         let appearance = (mode, fields);
         if self.appearance != appearance {
             self.appearance = appearance;
-            self.render();
+            self.redraw();
         }
     }
 
     pub fn set_dark(&mut self, dark: bool) {
         self.dark = dark;
-        self.render();
+        self.redraw();
     }
 
     /// The menus the shell adds to the menu bar.
@@ -600,13 +612,20 @@ impl Workspace {
             .unwrap_or_default()
     }
 
-    /// Shares the window's state as `app.window`, drawing the views again
-    /// when it changed.
-    /// Shares the main window's state with the views, and lets what they
-    /// mount for it (a narrow layout's drawer) start in step.
+    /// Shares the main window's state with the views as `app.window`, and
+    /// lets what they mount for it (a narrow layout's drawer) start in step.
+    /// Each change is told to the modules that subscribe to `app/window`
+    /// (but those drawn in a mod's own window, which hear that window's),
+    /// so one can act as the window comes to the front, not only draw it.
     pub fn set_window(&mut self, window: WindowState) {
         if self.window != window {
             self.window = window;
+            let deliveries: VecDeque<_> = self
+                .deliveries(&format!("{APP_TOPIC}window"), &window.data())
+                .into_iter()
+                .filter(|(_, key, _)| self.window_owner(key).is_none())
+                .collect();
+            self.process(deliveries);
             self.settle();
         }
     }

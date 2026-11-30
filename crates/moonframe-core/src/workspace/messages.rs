@@ -86,7 +86,7 @@ impl Workspace {
         if shown != self.demos_shown {
             self.demos_shown = shown;
             if shown {
-                self.render();
+                self.redraw();
             }
         }
     }

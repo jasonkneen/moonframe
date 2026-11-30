@@ -50,6 +50,9 @@ pub struct Moonframe {
     /// The app's own tokio runtime, from [`Moonframe::tokio`].
     #[cfg(feature = "tokio")]
     pub(crate) runtime: Option<moonframe_providers::tokio::runtime::Handle>,
+    /// The app's own speech engines, from [`Moonframe::speech_engine`].
+    #[cfg(feature = "speech")]
+    pub(crate) speech_engines: Vec<moonframe_speech::HostEngine>,
 }
 
 /// A layer an app adds to the log; see [`Moonframe::log_layer`].
@@ -121,6 +124,8 @@ impl Moonframe {
             assets: None,
             #[cfg(feature = "tokio")]
             runtime: None,
+            #[cfg(feature = "speech")]
+            speech_engines: Vec::new(),
         }
     }
 
@@ -273,6 +278,32 @@ impl Moonframe {
         self
     }
 
+    /// A speech engine the app answers in its own Rust, `name` (shown as
+    /// `title`): the `speech` provider lists it in `app.speech.engines` as
+    /// kind `host` beside the engines its settings name. Unless `prefer` in
+    /// the settings orders it, a ready one is chosen first, and one not
+    /// ready (its [`crate::SpeechEngine::status`] says why) falls back to the
+    /// others. Calls add to each other; one with a name already given
+    /// replaces that engine.
+    #[cfg(feature = "speech")]
+    pub fn speech_engine(
+        mut self,
+        name: &str,
+        title: &str,
+        engine: impl crate::SpeechEngine,
+    ) -> Self {
+        // A second engine of one name stands in for the first.
+        self.speech_engines.retain(|engine| engine.name() != name);
+        self.speech_engines
+            .push(moonframe_speech::HostEngine::new(name, title, engine));
+        let hosts = self.speech_engines.clone();
+        self.natives.insert(
+            "speech".to_owned(),
+            Arc::new(move || moonframe_speech::native_with(hosts.clone())),
+        );
+        self
+    }
+
     /// A native provider written with `async fn`, as [`Moonframe::native`]
     /// takes one: each call is awaited in turn on the provider's thread,
     /// with sockets and timers on the app's tokio runtime.
@@ -380,4 +411,39 @@ pub(crate) fn built_in_views() -> Registry {
     #[cfg(feature = "diagram")]
     crate::diagram::register(&mut views);
     views
+}
+
+#[cfg(all(test, feature = "speech"))]
+mod tests {
+    use {super::Moonframe, crate::SpeechEngine, std::path::Path};
+
+    struct Silent;
+
+    impl SpeechEngine for Silent {
+        fn status(&self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn transcribe(&self, _: &Path, _: &crate::SpeechCancel) -> Result<String, String> {
+            Ok(String::new())
+        }
+    }
+
+    #[test]
+    fn speech_engines_add_up_and_replace_the_speech_provider() {
+        let built_in = Moonframe::new("acme").natives;
+        let app = Moonframe::new("acme")
+            .speech_engine("one", "One", Silent)
+            .speech_engine("two", "Two", Silent)
+            .speech_engine("one", "One again", Silent);
+        let names: Vec<&str> = app
+            .speech_engines
+            .iter()
+            .map(|engine| engine.name())
+            .collect();
+        // The second "one" stands in for the first.
+        assert_eq!(names, ["two", "one"]);
+        let (ours, theirs) = (&app.natives["speech"], &built_in["speech"]);
+        assert!(!std::sync::Arc::ptr_eq(ours, theirs));
+    }
 }

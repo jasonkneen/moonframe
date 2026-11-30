@@ -15,13 +15,17 @@ type Props = {
 	actions: { any }?,
 	to: string?,
 	focus: boolean?,
+	multiline: boolean?,
+	disabled: boolean?,
+	reason: string?,
+	reason_icon: string?,
 }
 
 return component {
 	title = "Composer",
 	category = "Forms",
 	icon = "send",
-	description = "A message box for an agent: a chip naming it, an attach button, the field and a round send button.",
+	description = "A message box for an agent or a person: a chip naming it, an attach button, the field (one line or growing) and a round send button; off, with the reason, when nothing can be sent.",
 	when = "The bottom of a chat with an agent or a person. For a search box use `search-field`; for a longer form field use `ui.input` with `multiline`.",
 	props = {
 		["id"] = "keeps the text across renders (default \"composer\")",
@@ -36,6 +40,10 @@ return component {
 		["send"] = "message the round button sends; a click cannot read the field, so the mod keeps the text from `change`",
 		["to"] = "mod to send them to, if not the drawing one",
 		["focus"] = "take focus when it appears",
+		["multiline"] = "a field that grows to six lines; Enter adds a line and ⌘↩ (Ctrl+Enter) sends",
+		["disabled"] = "nothing can be typed or sent: say why in `reason`",
+		["reason"] = "a line above the field saying why sending is off or what happens to a message (\"Ana is offline: messages wait until you are both online\")",
+		["reason_icon"] = "the reason's icon (default wifi-off)",
 	},
 	styles = {
 		[".composer"] = { background = "background", border = true, border_color = "border", radius = 14, padding = { 10, 12 }, gap = 8, shadow = "0 2px 8px #0000000d" },
@@ -44,6 +52,8 @@ return component {
 		[".composer-field"] = { background = "#00000000", border = "none", shadow = "none", padding = { 4, 0 } },
 		[".composer-send"] = { background = "foreground", color = "background", radius = 14 },
 		[".composer-attach"] = { color = "muted-foreground" },
+		[".composer-send-disabled"] = { opacity = 0.35 },
+		[".composer-reason"] = { color = "muted-foreground", gap = 6 },
 	},
 	example = { agent = "Sales agent", placeholder = "Ask the sales agent anything…", attach = "attach", submit = "send", send = "send" },
 
@@ -52,7 +62,7 @@ return component {
 		-- The line: attach, the field, the mod's actions, then send.
 		local line: { any } = {}
 		if props.attach ~= nil then
-			table.insert(line, ui.button { icon = "link", variant = "ghost", small = true, msg = props.attach, to = props.to })
+			table.insert(line, ui.button { icon = "link", variant = "ghost", small = true, msg = props.attach, to = props.to, disabled = props.disabled })
 		end
 		table.insert(line, ui.input {
 			id = props.id or "composer",
@@ -62,6 +72,9 @@ return component {
 			submit = submit,
 			to = props.to,
 			focus = props.focus,
+			multiline = props.multiline,
+			max_rows = if props.multiline then 6 else nil,
+			disabled = props.disabled,
 			grow = true,
 			class = "composer-field",
 		})
@@ -70,19 +83,25 @@ return component {
 			table.insert(line, action)
 		end
 		table.insert(line, ui.row {
-			class = "composer-send",
+			class = if props.disabled then { "composer-send", "composer-send-disabled" } else "composer-send",
 			width = 28,
 			height = 28,
 			align = "center",
 			justify = "center",
 			shrink = false,
-			tooltip = "Send (Enter)",
-			msg = props.send,
+			tooltip = if props.disabled then props.reason elseif props.multiline then "Send (⌘↩)" else "Send (Enter)",
+			msg = if props.disabled then nil else props.send,
 			to = props.to,
 			ui.icon { name = "arrow-up", size = "small" },
 		})
 		return ui.column {
 			class = "composer",
+			props.reason and ui.row {
+				class = "composer-reason",
+				align = "center",
+				ui.icon { name = (props.reason_icon or "wifi-off") :: any, size = "small" },
+				ui.text { props.reason, size = "small", wrap = true },
+			},
 			props.agent and ui.row {
 				class = "composer-chip",
 				align = "center",

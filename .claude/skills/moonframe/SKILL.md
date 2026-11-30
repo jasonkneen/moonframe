@@ -823,7 +823,13 @@ return mod {
   mod that must react (not only redraw); views still read `app.<name>`.
 - Names are 1 to 128 of `a-z A-Z 0-9 - _ . / :`; `provider/` is the
   providers', and `app/` the app's own (`app/inspect`, `app/notification`,
-  `app/url`). Previews (the Components window) hear nothing.
+  `app/url`, `app/window`). Previews (the Components window) hear nothing.
+- `app/window` tells each change of the window's state, with what views
+  read as `app.window` (`active`, `maximized`, `fullscreen`, `display`,
+  `size`, ...): a mod acts as the window comes to the front (marks what it
+  shows as seen) rather than only drawing it. A mod in a window of its own,
+  and what it mounts, hears that window, and the main window's state once
+  that window closes. It is news, not kept: read `app.window` for now.
 - Use a topic when several modules share a value; use `to = "<mod>"` when
   one module tells another.
 
@@ -1008,6 +1014,15 @@ update = function(state, msg)
 end,
 ```
 
+- `app:capture`, `msg` `{ text?, reply }`: the system's crosshair (macOS),
+  for the user to pick an area of the screen (a capture tool, a note
+  that quotes what was on screen). The picture is kept as a PNG in the
+  image cache (`~/.cache/moonframe/images/captures`, where `ui.image`
+  shows it), and with `text = true` the words in it are read on this
+  machine (Apple's Vision), a line each. The mod hears `reply` back with
+  `path`, `width` and `height` (and `text`), with `cancelled = true` when
+  the user pressed Escape, or with `error`. One capture at a time; macOS
+  asks for the Screen Recording permission the first time.
 - `app:share`, `msg` `{ url?, text?, files?, reply? }`: the system's share
   menu (macOS's share picker: Mail, Messages, AirDrop, Notes, Copy...) at
   the pointer, so send it from the click that asks. `url` is a web address
@@ -2753,14 +2768,16 @@ reply, action = "transcript", ok, text | error, engine }`), `{ release = true
 `{ cancel = true }` (answered as a transcript with `cancelled = true`). Any other message
 checks the engines again. It publishes `{ available, reason?, engine?,
 engines, state ("idle" "recording" "transcribing"), owner?, level, seconds
-}`, each engine `{ name, title, kind ("apple" "command" "remote"), remote,
-ready, reason? }`; what was said goes only to the mod that asked. Engines are
+}`, each engine `{ name, title, kind ("apple" "command" "remote" "host"),
+remote, ready, reason? }`; what was said goes only to the mod that asked. Engines are
 `[settings.engines.<name>]`: `kind = "apple"` (macOS, on device, the bundled
 app only), `"command"` (`command = { ..., "{file}" }`, run without a shell,
 its output is the text), `"remote"` (`url`, `model`, `key_env`: OpenAI's
 `audio/transcriptions` request, https or http on this machine). `prefer`
 lists those picked by themselves, best first; a remote one is used by default
-only if the user lists it there. A mod that stops drawing `dictation` while
+only if the user lists it there. An app on the library adds its own engine
+in Rust (`Moonframe::speech_engine`, kind `host`, see docs/library.md): a
+ready one goes first unless `prefer` orders it. A mod that stops drawing `dictation` while
 listening (a closing dialog) sends `{ cancel = true }` itself, or the
 microphone stays on until `max_seconds`. `mods/feedback` is the example.
 

@@ -2264,7 +2264,7 @@ export type Acp = {
 export type SpeechEngine = {
 	name: string,
 	title: string,
-	kind: "apple" | "command" | "remote",
+	kind: "apple" | "command" | "remote" | "host",
 	-- Whether the user's voice leaves this machine.
 	remote: boolean,
 	ready: boolean,
@@ -2430,6 +2430,16 @@ export type PickMsg = {
 	folder: string?,
 }
 
+-- What `{ to = "app:capture", msg = ... }` asks: the area of the screen the
+-- user picks with the system's crosshair (macOS), kept as a PNG in the image
+-- cache, and with `text` the words read in it on this machine. The mod hears
+-- `reply` back with `path`, `width`, `height` and `text`, with `cancelled =
+-- true` (Escape), or with `error`.
+export type CaptureMsg = {
+	text: boolean?,
+	reply: Data,
+}
+
 -- What `{ to = "app:share", msg = ... }` offers to the system's share menu
 -- (macOS), at the pointer. Files must be the app's (its folders, the image
 -- cache `~/.cache/<app>/images` or the share cache `~/.cache/<app>/share`)
@@ -2565,7 +2575,7 @@ export type DevtoolsMsg =
 -- in the Dock, changed at once until the app quits; macOS only),
 -- `"app:notify"` (`msg` a `NotifyMsg`), `"app:pick"` (`msg` a `PickMsg`),
 -- `"app:edit"` (`msg` an `EditMsg`), `"app:window"` (`msg` a `WindowMsg`),
--- `"app:devtools"` (`msg` a `DevtoolsMsg`), `"app:share"` (`msg` a `ShareMsg`), `"app:status-item"` (`msg` a
+-- `"app:devtools"` (`msg` a `DevtoolsMsg`), `"app:capture"` (`msg` a `CaptureMsg`), `"app:share"` (`msg` a `ShareMsg`), `"app:status-item"` (`msg` a
 -- `StatusItemMsg`), `"app:hotkey"` (`msg` a `HotkeyMsg`), `"app:pdf"` (`msg` a `PdfMsg`), `"app:text"` (`msg` a `TextMsg`) and `"app:open"` (`msg` a web address, opened in the system's browser, or one `mailto:` address without headers, opened in its mail app).
 export type Send = {
 	to: string,
@@ -3544,6 +3554,10 @@ type UseComposerProps = {
 	read actions: { any }?,
 	read to: string?,
 	read focus: boolean?,
+	read multiline: boolean?,
+	read disabled: boolean?,
+	read reason: string?,
+	read reason_icon: string?,
 }
 type UseConfirmProps = {
 	read open: boolean?,
@@ -3558,6 +3572,18 @@ type UseConfirmProps = {
 	read cancel_label: string?,
 	read danger: boolean?,
 	read icon: string?,
+	read to: string?,
+}
+type UseContactHeaderProps = {
+	read name: string,
+	read detail: string?,
+	read online: boolean?,
+	read verified: boolean?,
+	read avatar: string?,
+	read color: string?,
+	read changed: boolean?,
+	read safety: any,
+	read actions: { any }?,
 	read to: string?,
 }
 type UseContextMenuProps = {
@@ -3596,6 +3622,14 @@ type UseContributionGraphProps = {
 	read note_msg: any?,
 	read selected: string?,
 	read event: string?,
+	read to: string?,
+}
+type UseConversationListConversation = any
+type UseConversationListProps = {
+	read conversations: { UseConversationListConversation },
+	read selected: string?,
+	read event: string?,
+	read empty: string?,
 	read to: string?,
 }
 type UseCopyFieldProps = {
@@ -4221,6 +4255,19 @@ type UseInsightNoteProps = {
 	read msg: any,
 	read to: string?,
 }
+type UseInviteCardProps = {
+	read link: string,
+	read qr: string?,
+	read seconds: number?,
+	read total: number?,
+	read title: string?,
+	read detail: string?,
+	read copied: boolean?,
+	read copy: any,
+	read renew: any,
+	read size: number?,
+	read to: string?,
+}
 type UseJumpToPresentProps = {
 	read mode: string?,
 	read count: number?,
@@ -4589,6 +4636,16 @@ type UseMessageRowProps = {
 	read context: any,
 	read to: string?,
 	read [number]: any,
+}
+type UseMessageThreadReply = any
+type UseMessageThreadMessage = any
+type UseMessageThreadProps = {
+	read messages: { UseMessageThreadMessage },
+	read contact: string?,
+	read retry: any,
+	read reply: any,
+	read pending: string?,
+	read to: string?,
 }
 type UseMeterProps = {
 	read value: number,
@@ -5020,6 +5077,15 @@ type UseProseEditorProps = {
 	read measure: number?,
 	read focus: boolean?,
 }
+type UseQrCodeProps = {
+	read text: string,
+	read level: string?,
+	read size: number?,
+	read mask: number?,
+	read tooltip: string?,
+}
+type UseQrCodeGrid = any
+type UseQrCodeDrawn = any
 type UseRadioGroupOption = any
 type UseRadioGroupProps = {
 	read options: { UseRadioGroupOption },
@@ -5146,6 +5212,18 @@ type UseRouteMapProps = {
 	read routed: any,
 	read height: number?,
 	read grow: boolean?,
+	read to: string?,
+}
+type UseSafetyNumberProps = {
+	read name: string,
+	read number: string,
+	read qr: string?,
+	read verified: boolean?,
+	read changed: boolean?,
+	read verify: any,
+	read unverify: any,
+	read scan: any,
+	read size: number?,
 	read to: string?,
 }
 type UseSearchFieldProps = {
@@ -6068,8 +6146,10 @@ type UseProps = {
 	["commit-graph"]: UseCommitGraphProps,
 	["composer"]: UseComposerProps,
 	["confirm"]: UseConfirmProps,
+	["contact-header"]: UseContactHeaderProps,
 	["context-menu"]: UseContextMenuProps,
 	["contribution-graph"]: UseContributionGraphProps,
+	["conversation-list"]: UseConversationListProps,
 	["copy-field"]: UseCopyFieldProps,
 	["count-bubble"]: UseCountBubbleProps,
 	["country-code"]: UseCountryCodeProps,
@@ -6118,6 +6198,7 @@ type UseProps = {
 	["icon-button"]: UseIconButtonProps,
 	["image-viewer"]: UseImageViewerProps,
 	["insight-note"]: UseInsightNoteProps,
+	["invite-card"]: UseInviteCardProps,
 	["jump-to-present"]: UseJumpToPresentProps,
 	["kanban-column"]: UseKanbanColumnProps,
 	["kbd"]: UseKbdProps,
@@ -6142,6 +6223,7 @@ type UseProps = {
 	["message-actions"]: UseMessageActionsProps,
 	["message-header"]: UseMessageHeaderProps,
 	["message-row"]: UseMessageRowProps,
+	["message-thread"]: UseMessageThreadProps,
 	["meter"]: UseMeterProps,
 	["metric"]: UseMetricProps,
 	["mini-bars"]: UseMiniBarsProps,
@@ -6174,6 +6256,7 @@ type UseProps = {
 	["progress"]: UseProgressProps,
 	["project-card"]: UseProjectCardProps,
 	["prose-editor"]: UseProseEditorProps,
+	["qr-code"]: UseQrCodeProps,
 	["radio-group"]: UseRadioGroupProps,
 	["rail"]: UseRailProps,
 	["ratio-row"]: UseRatioRowProps,
@@ -6185,6 +6268,7 @@ type UseProps = {
 	["release-notes"]: UseReleaseNotesProps,
 	["rich-text"]: UseRichTextProps,
 	["route-map"]: UseRouteMapProps,
+	["safety-number"]: UseSafetyNumberProps,
 	["search-field"]: UseSearchFieldProps,
 	["search-results"]: UseSearchResultsProps,
 	["section"]: UseSectionProps,

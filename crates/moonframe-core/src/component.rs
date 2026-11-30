@@ -48,6 +48,31 @@ impl Library {
         }
     }
 
+    /// These components less those behind a Cargo feature this build left
+    /// out: a file whose first line is `-- feature: <name>` is there only
+    /// when `capabilities` has `<name>` on, so `use` and the gallery see
+    /// it as missing otherwise.
+    pub(crate) fn with_features(mut self, capabilities: &BTreeMap<String, bool>) -> Self {
+        let left_out = |source: &Source| {
+            source
+                .text
+                .as_ref()
+                .ok()
+                .and_then(|text| feature_of(text))
+                .is_some_and(|feature| capabilities.get(feature) != Some(&true))
+        };
+        if self.sources.values().any(left_out) {
+            let kept = self
+                .sources
+                .iter()
+                .filter(|(_, source)| !left_out(source))
+                .map(|(name, source)| (name.clone(), source.clone()))
+                .collect();
+            self.sources = Rc::new(kept);
+        }
+        self
+    }
+
     /// These components, with `words` for `ui.t` and the formats.
     pub(crate) fn with_words(mut self, words: Words) -> Self {
         self.words = words;
@@ -67,6 +92,18 @@ impl Library {
             words: self.words.clone(),
         }
     }
+}
+
+/// The Cargo feature a component's source needs, from its first line:
+/// `-- feature: messaging`.
+fn feature_of(text: &str) -> Option<&str> {
+    let first = text.lines().next()?.trim();
+    let name = first
+        .strip_prefix("--")?
+        .trim()
+        .strip_prefix("feature:")?
+        .trim();
+    (!name.is_empty()).then_some(name)
 }
 
 fn sources(files: BTreeMap<String, PathBuf>) -> impl Iterator<Item = (String, Source)> {

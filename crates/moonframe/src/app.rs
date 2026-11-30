@@ -48,6 +48,7 @@ use {crate::terminal::Terminals, listeners::wake_on_output};
 // keep-sorted start
 mod acting;
 mod appearance;
+mod capturing;
 mod devtools;
 mod dialogs;
 mod entries;
@@ -496,6 +497,18 @@ impl MoonframeApp {
             ),
         ]);
         self.workspace.set_appearance(self.look.appearance, fields);
+        // Drawn again in the new look, a view may have moved an instance
+        // to another window, which heard it and sent on: pass that on once
+        // this update is over.
+        if self.workspace.has_outgoing() {
+            let id = self.id;
+            cx.defer(move |cx| {
+                let app = hub::every(cx).into_iter().find(|app| app.read(cx).id == id);
+                if let Some(app) = app {
+                    app.update(cx, |app, cx| app.flush("theme", cx));
+                }
+            });
+        }
     }
 
     /// Makes the window light, dark, or follow the system, keeping the
@@ -889,6 +902,7 @@ impl MoonframeApp {
             Request::Restart(name) => self.restart_provider(from, &name, cx),
             Request::Devtools(request) => self.devtools_request(from, request, cx),
             Request::Share(request) => self.share_request(from, request, window, cx),
+            Request::Capture(request) => self.capture_request(from, request, cx),
             Request::StatusItem(request) => self.status_item_request(from, request, cx),
             Request::Hotkey(request) => self.hotkey_request(from, request, cx),
             Request::Pdf(request) => self.pdf_request(from, request, cx),

@@ -170,6 +170,11 @@ prose    = []
 # `app:restart`, and `restart = "on-failure"` for process providers. Off by
 # default; the starter turns it on.
 restart = ["moonframe-providers/restart"]
+# The messaging components (`conversation-list`, `message-thread`,
+# `contact-header`, `safety-number`, `invite-card` and `qr-code`): without
+# it they are left out of `use` and the gallery. Off by default; the
+# starter turns it on.
+messaging = []
 # A sealed executable uses staged resources instead of the full toolbox.
 sealed = ["moonframe-packages/sealed"]
 # The `history` native provider (`app.history`): the coding-agent CLI's
@@ -312,7 +317,9 @@ objc2-foundation = { features = ["NSArray", "NSGeometry", "NSNotification", "NSO
 raw-window-handle.workspace = true
 # `app:notify`: system notifications, and hearing their clicks.
 objc2-user-notifications.workspace = true
-objc2-web-kit                      = { features = ["WKContentRuleList", "WKContentRuleListStore", "WKContentWorld", "WKFrameInfo", "WKNavigation", "WKNavigationDelegate", "WKPreferences", "WKSnapshotConfiguration", "WKUserContentController", "WKUserScript", "WKWebViewConfiguration", "WKWebpagePreferences", "WKWebsiteDataStore", "block2"], optional = true, workspace = true }
+# `app:capture`'s text: Vision's on-device recognition.
+objc2-vision.workspace = true
+objc2-web-kit          = { features = ["WKContentRuleList", "WKContentRuleListStore", "WKContentWorld", "WKFrameInfo", "WKNavigation", "WKNavigationDelegate", "WKPreferences", "WKSnapshotConfiguration", "WKUserContentController", "WKUserScript", "WKWebViewConfiguration", "WKWebpagePreferences", "WKWebsiteDataStore", "block2"], optional = true, workspace = true }
 
 # wry has no working GPUI child-view backend on Linux yet; a `ui.browser`
 # there shows its address and opens it in the system browser.

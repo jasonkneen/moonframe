@@ -53,7 +53,7 @@ impl MoonframeApp {
         }
         // The demos run only while their window is open.
         self.workspace.show_demos(true);
-        cx.notify();
+        self.flush("gallery", cx);
         let open = self.gallery.filter(|gallery| {
             cx.windows()
                 .iter()

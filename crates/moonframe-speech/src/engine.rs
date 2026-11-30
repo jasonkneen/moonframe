@@ -1,13 +1,17 @@
 //! The engines that turn a take into text, as `[settings.engines]` names
-//! them. Each is a kind with its own module; adding one means a variant
-//! here and a `check` and `transcribe` of its own.
+//! them, and those the app answers itself (`host`). Each is a kind with its
+//! own module; adding one means a variant here and a `check` and
+//! `transcribe` of its own.
 
 // keep-sorted start
 #[cfg_attr(not(target_os = "macos"), path = "engine/apple_left_out.rs")]
 mod apple;
 mod command;
+mod host;
 mod remote;
 // keep-sorted end
+
+pub use host::{HostEngine, SpeechEngine};
 
 use {
     moonframe_core::Data,
@@ -24,7 +28,7 @@ use {
 
 /// Set when the user cancels, so a slow engine stops waiting.
 #[derive(Clone, Default)]
-pub(crate) struct Cancel(Arc<Cancellation>);
+pub struct Cancel(Arc<Cancellation>);
 
 #[derive(Default)]
 struct Cancellation {
@@ -42,7 +46,8 @@ impl Cancel {
         }
     }
 
-    pub(crate) fn is_set(&self) -> bool {
+    /// The take was thrown away: stop waiting, the answer is not read.
+    pub fn is_set(&self) -> bool {
         self.0.stopped.load(Ordering::SeqCst)
     }
 
@@ -61,8 +66,12 @@ impl Cancel {
 
 #[derive(Clone, Debug)]
 enum Kind {
-    Apple { language: Option<String> },
+    Apple {
+        language: Option<String>,
+    },
     Command(command::Command),
+    /// The app's own, in its Rust.
+    Host(HostEngine),
     Remote(remote::Remote),
 }
 
@@ -100,15 +109,28 @@ impl Engine {
         })
     }
 
+    fn host(host: &HostEngine) -> Self {
+        Self {
+            name: host.name.clone(),
+            title: host.title.clone(),
+            kind: Kind::Host(host.clone()),
+        }
+    }
+
     /// Whether this engine sends the user's voice off the machine.
     fn remote(&self) -> bool {
-        matches!(self.kind, Kind::Remote(_))
+        match &self.kind {
+            Kind::Remote(_) => true,
+            Kind::Host(host) => host.engine.remote(),
+            Kind::Apple { .. } | Kind::Command(_) => false,
+        }
     }
 
     fn kind_name(&self) -> &'static str {
         match self.kind {
             Kind::Apple { .. } => "apple",
             Kind::Command(_) => "command",
+            Kind::Host(_) => "host",
             Kind::Remote(_) => "remote",
         }
     }
@@ -118,6 +140,7 @@ impl Engine {
         let problem = match &self.kind {
             Kind::Apple { language } => apple::check(language.as_deref()),
             Kind::Command(command) => command.check(),
+            Kind::Host(host) => host.engine.status().err(),
             Kind::Remote(remote) => remote.check(),
         };
         Status {
@@ -135,6 +158,7 @@ impl Engine {
         let text = match &self.kind {
             Kind::Apple { language } => apple::transcribe(file, language.as_deref(), cancel),
             Kind::Command(command) => command.transcribe(file, cancel),
+            Kind::Host(host) => host.engine.transcribe(file, cancel),
             Kind::Remote(remote) => remote.transcribe(file, cancel),
         }?;
         Ok(text.trim().to_owned())
@@ -152,36 +176,74 @@ impl Engine {
     }
 }
 
-/// What provider.toml says about engines.
+/// What provider.toml says about engines, and the app's own.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Engines {
     pub(crate) all: Vec<Engine>,
-    /// The engines a start without `engine` may use, best first. Never
-    /// filled in by itself: sending the voice elsewhere is the user's call.
+    /// The engines a start without `engine` may use, best first: the app's
+    /// own that `prefer` does not name, then `prefer`. Never filled in by
+    /// itself from the settings: sending the voice elsewhere is the user's
+    /// call, or the app's.
     prefer: Vec<String>,
     /// Entries that could not be read, for the log.
     pub(crate) problems: Vec<String>,
 }
 
 impl Engines {
+    #[cfg(test)]
     pub(crate) fn read(settings: &Data) -> Self {
+        Self::read_with(settings, &[])
+    }
+
+    /// The settings' engines and the app's own `hosts` (the last of two
+    /// with one name standing); a settings entry with the name of one of
+    /// the app's is left out.
+    pub(crate) fn read_with(settings: &Data, hosts: &[HostEngine]) -> Self {
         let settings = to_json(settings);
         let mut engines = Self::default();
+        let hosts: Vec<&HostEngine> = hosts
+            .iter()
+            .enumerate()
+            .filter(|(index, host)| {
+                !hosts[index + 1..]
+                    .iter()
+                    .any(|later| later.name == host.name)
+            })
+            .map(|(_, host)| host)
+            .collect();
+        engines
+            .all
+            .extend(hosts.iter().map(|host| Engine::host(host)));
         if let Some(table) = settings.get("engines").and_then(Value::as_object) {
             for (name, value) in table {
+                if hosts.iter().any(|host| host.name == *name) {
+                    engines
+                        .problems
+                        .push(format!("engine {name}: the app has its own by that name"));
+                    continue;
+                }
                 match Engine::read(name, value) {
                     Ok(engine) => engines.all.push(engine),
                     Err(problem) => engines.problems.push(format!("engine {name}: {problem}")),
                 }
             }
         }
-        if let Some(list) = settings.get("prefer").and_then(Value::as_array) {
-            engines.prefer = list
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect();
-        }
+        let preferred: Vec<String> = settings
+            .get("prefer")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let unnamed: Vec<String> = hosts
+            .iter()
+            .map(|host| host.name.clone())
+            .filter(|name| !preferred.contains(name))
+            .collect();
+        engines.prefer = unnamed.into_iter().chain(preferred).collect();
         engines
     }
 

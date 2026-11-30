@@ -2,6 +2,7 @@
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 // keep-sorted start
+mod host_engine;
 mod http_client;
 mod remote_cancel;
 // keep-sorted end
@@ -73,6 +74,10 @@ struct Rig {
 
 impl Rig {
     fn with(audio: Audio, refuse: Option<&str>, settings: Value) -> Self {
+        Self::build(audio, refuse, settings, Vec::new())
+    }
+
+    fn build(audio: Audio, refuse: Option<&str>, settings: Value, hosts: Vec<HostEngine>) -> Self {
         let sent: Shared<Vec<(String, Value)>> = Arc::default();
         let published: Shared<Vec<Value>> = Arc::default();
         let (to_sent, to_published) = (Arc::clone(&sent), Arc::clone(&published));
@@ -93,7 +98,8 @@ impl Rig {
             audio,
             refuse: refuse.map(str::to_owned),
             problem: Arc::clone(&problem),
-        }));
+        }))
+        .with_hosts(hosts);
         speech.start(&host).expect("started");
         let mut rig = Self {
             speech,

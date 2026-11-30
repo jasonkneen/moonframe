@@ -154,7 +154,7 @@ impl MoonframeApp {
                             tracing::warn!("{problem}");
                         }
                         this.problem_state.open = false;
-                        cx.notify();
+                        this.flush("provider", cx);
                     }))
             });
             let text = problem.text();

@@ -2,7 +2,8 @@
 //! user talks, and the words come back to that mod. The microphone is
 //! read here; turning sound into text is an engine's job, chosen in
 //! provider.toml: Apple's on-device recognizer, a local program, or a
-//! remote service (see `engine`).
+//! remote service (see `engine`), or one the app answers in its own Rust
+//! ([`SpeechEngine`], `Moonframe::speech_engine`).
 //!
 //! Messages (only from mods in `[settings] recorders`; a take obeys only
 //! the mod that started it):
@@ -37,10 +38,11 @@ mod tests;
 
 pub use {
     audio::Audio,
+    engine::{Cancel, HostEngine, SpeechEngine},
     mic::{Microphone, System, Take},
 };
 use {
-    engine::{Cancel, Engine, Engines, Status},
+    engine::{Engine, Engines, Status},
     moonframe_core::Data,
     moonframe_providers::{Handle, Mods, Native, from_json, owner, to_json},
     serde_json::{Value, json},
@@ -66,7 +68,13 @@ const MIN_SECONDS: f32 = 0.2;
 
 /// Makes the provider, for the app's registry.
 pub fn native() -> Box<dyn Native> {
-    Box::new(Speech::new(Box::new(System)))
+    native_with(Vec::new())
+}
+
+/// The provider with the app's own engines, `hosts`, besides those its
+/// settings name: a ready one is chosen first unless `prefer` orders it.
+pub fn native_with(hosts: Vec<HostEngine>) -> Box<dyn Native> {
+    Box::new(Speech::new(Box::new(System)).with_hosts(hosts))
 }
 
 /// Who asked for what's under way.
@@ -98,6 +106,8 @@ fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
 
 pub struct Speech {
     microphone: Box<dyn Microphone>,
+    /// The app's own engines, in the order it registered them.
+    hosts: Vec<HostEngine>,
     recorders: Mods,
     engines: Engines,
     max_seconds: u32,
@@ -114,6 +124,7 @@ impl Speech {
     pub fn new(microphone: Box<dyn Microphone>) -> Self {
         Self {
             microphone,
+            hosts: Vec::new(),
             recorders: Mods::default(),
             engines: Engines::default(),
             max_seconds: MAX_SECONDS,
@@ -122,6 +133,12 @@ impl Speech {
             phase: Phase::Idle,
             last: None,
         }
+    }
+
+    /// With the app's own engines, `hosts`.
+    pub fn with_hosts(mut self, hosts: Vec<HostEngine>) -> Self {
+        self.hosts = hosts;
+        self
     }
 
     /// Looks at the engines off this thread: one may ask the login shell.
@@ -322,7 +339,7 @@ impl Native for Speech {
     fn start(&mut self, host: &Handle) -> Result<(), String> {
         let settings = to_json(host.settings());
         self.recorders = Mods::from_settings(host.settings(), "recorders");
-        self.engines = Engines::read(host.settings());
+        self.engines = Engines::read_with(host.settings(), &self.hosts);
         for problem in &self.engines.problems {
             tracing::warn!(target: "moonframe::speech", "{problem}");
         }
