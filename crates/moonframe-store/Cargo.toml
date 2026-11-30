@@ -19,3 +19,7 @@ tracing.workspace        = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[[bench]]
+harness = false
+name    = "wal_bench"
