@@ -299,9 +299,24 @@ fn execute_refresh(
     paths: &[String],
     cancel: &AtomicBool,
 ) -> Result<bool, Error> {
-    let (changed, removed) = scan::prepare_refresh_batch(root, paths);
+    let (parsed, missing) = scan::prepare_refresh_batch(root, paths);
     if cancel.load(Ordering::Acquire) {
         return Ok(false);
+    }
+    // Skip watcher echoes of our own writes (already indexed on `write_high`)
+    // and removals for paths that were never indexed, avoiding redundant FTS5
+    // rewrites and spurious view refreshes.
+    let mut changed = Vec::with_capacity(parsed.len());
+    for (note, stamp) in parsed {
+        if reader.hash_of(&note.path)?.as_deref() != Some(stamp.hash.as_str()) {
+            changed.push((note, stamp));
+        }
+    }
+    let mut removed = Vec::with_capacity(missing.len());
+    for path in missing {
+        if reader.row_of(&path)?.is_some() {
+            removed.push(path);
+        }
     }
     let total = changed.len() + removed.len();
     if total == 0 {

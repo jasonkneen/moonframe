@@ -154,26 +154,29 @@ fn views_follow_saves_captures_and_edits_made_elsewhere() {
         false
     );
 
-    // Changed in another editor: the view gets the new text.
+    // Changed in another editor: the view and indexed list both get the new text.
     fs::write(root.join("notes/Welcome.md"), "Rewritten in Obsidian.\n").unwrap();
     let mut fresh = None;
+    let mut fresh_list = None;
     for _ in 0..40 {
         thread::sleep(Duration::from_millis(100));
         provider.tick(&host);
         fresh = view(&seen, "library", "open")
             .filter(|data| data["text"] == "Rewritten in Obsidian.\n");
-        if fresh.is_some() {
+        fresh_list = view(&seen, "library", "list").filter(|list| {
+            list["rows"][0]["excerpt"]
+                .as_str()
+                .is_some_and(|excerpt| excerpt.starts_with("Rewritten"))
+        });
+        if fresh.is_some() && fresh_list.is_some() {
             break;
         }
     }
     assert!(fresh.is_some(), "the watcher never saw the edit");
     let list = view(&seen, "library", "list").unwrap();
     assert!(
-        list["rows"][0]["excerpt"]
-            .as_str()
-            .unwrap()
-            .starts_with("Rewritten"),
-        "{list}"
+        fresh_list.is_some(),
+        "the list index never reflected the edit: {list}"
     );
 }
 

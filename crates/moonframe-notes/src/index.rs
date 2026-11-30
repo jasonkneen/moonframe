@@ -459,6 +459,17 @@ impl Index {
             .optional()?)
     }
 
+    /// The stored content hash of `path`, when indexed.
+    #[cfg(feature = "provider")]
+    pub(crate) fn hash_of(&self, path: &str) -> Result<Option<String>, Error> {
+        Ok(self
+            .db
+            .query_row("SELECT hash FROM notes WHERE path = ?1", [path], |row| {
+                row.get(0)
+            })
+            .optional()?)
+    }
+
     pub(crate) fn db(&self) -> &Connection {
         &self.db
     }
