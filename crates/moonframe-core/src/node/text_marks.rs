@@ -54,17 +54,54 @@ pub(crate) fn byte_ranges(text: &str, pairs: &[Vec<i64>]) -> Result<Vec<Range<us
 
 impl Text {
     /// Its words as `case` shows them, and its marks' byte ranges in those
-    /// words. A letter's case can change its length (`ß` upper-cased is
-    /// `SS`), so each piece is changed apart and the ranges follow it.
+    /// words. The whole text changes case at once, so a letter that depends
+    /// on its word (a final `Σ` lower-cased is `ς`) is as it is unmarked;
+    /// the ranges follow each letter's own change of length (`ß`
+    /// upper-cased is `SS`).
     pub fn shown(&self, case: Option<Case>) -> (String, Vec<Range<usize>>) {
+        let shown = match case {
+            Some(Case::Upper) => self.text.to_uppercase(),
+            Some(Case::Lower) => self.text.to_lowercase(),
+            Some(Case::None) | None => return (self.text.clone(), self.marks.clone()),
+        };
+        if self.marks.is_empty() {
+            return (shown, Vec::new());
+        }
+        // Where each byte of the text that starts a letter lands in `shown`.
+        let length = |letter: char| -> usize {
+            match case {
+                Some(Case::Upper) => letter.to_uppercase().map(char::len_utf8).sum(),
+                _ => letter.to_lowercase().map(char::len_utf8).sum(),
+            }
+        };
+        let mut lands = std::collections::BTreeMap::new();
+        let mut at = 0;
+        for (from, letter) in self.text.char_indices() {
+            lands.insert(from, at);
+            at += length(letter);
+        }
+        lands.insert(self.text.len(), at);
+        // A word-bound change of length a letter alone does not have: none
+        // is known, but then each piece changes apart, the marks kept.
+        if at != shown.len() {
+            return self.shown_piecewise(case);
+        }
+        let marks = self
+            .marks
+            .iter()
+            .filter_map(|mark| Some(*lands.get(&mark.start)?..*lands.get(&mark.end)?))
+            .collect();
+        (shown, marks)
+    }
+
+    /// [`Text::shown`] with each marked and unmarked piece changing case
+    /// apart: the marks always land on their words.
+    fn shown_piecewise(&self, case: Option<Case>) -> (String, Vec<Range<usize>>) {
         let change = |piece: &str| match case {
             Some(Case::Upper) => piece.to_uppercase(),
             Some(Case::Lower) => piece.to_lowercase(),
             Some(Case::None) | None => piece.to_owned(),
         };
-        if self.marks.is_empty() {
-            return (change(&self.text), Vec::new());
-        }
         let mut shown = String::with_capacity(self.text.len());
         let mut marks = Vec::with_capacity(self.marks.len());
         let mut at = 0;
@@ -117,5 +154,18 @@ mod tests {
         assert_eq!(&shown[marks[0].clone()], "ACME");
         let (shown, marks) = text.shown(None);
         assert_eq!(&shown[marks[0].clone()], "acme");
+        // Piece by piece, the same.
+        let (shown, marks) = text.shown_piecewise(Some(Case::Upper));
+        assert_eq!(&shown[marks[0].clone()], "ACME");
+    }
+
+    #[test]
+    fn a_mark_changes_no_letter_its_word_decides() {
+        // A final sigma lower-cased is ς, marked or not.
+        let mut text = Text::plain("ΟΣ ΑΣΤΡΑ".into());
+        text.marks = byte_ranges(&text.text, &[vec![2, 2]]).unwrap();
+        let (shown, marks) = text.shown(Some(Case::Lower));
+        assert_eq!(shown, "ος αστρα");
+        assert_eq!(&shown[marks[0].clone()], "ς");
     }
 }
