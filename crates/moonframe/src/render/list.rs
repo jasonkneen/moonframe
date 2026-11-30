@@ -14,6 +14,9 @@ use {
 
 mod range;
 mod scroll;
+mod sync;
+
+pub(crate) use sync::{closed as sync_closed, sync as sync_lists};
 
 /// Rows built beyond those showing, on each side, so scrolling a little
 /// never waits for the mod.
@@ -42,6 +45,7 @@ impl<'w> Draw<'w> for List {
                 .or(look.base.padding.bottom)
                 .unwrap_or(0.0),
         };
+        sync::remember(painter.window, &place.path, place.owner, &self.id, pad);
         // Decide whether the reader was at the bottom *before* `scroll::place`
         // adjusts the offset for prepended keyed history rows: otherwise a
         // large page prepended above can push the moved offset past the

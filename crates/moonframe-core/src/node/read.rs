@@ -24,7 +24,7 @@ use {
     super::*,
     crate::{
         Error, Stylesheet,
-        read::{Cx, Fields, Read},
+        read::{Cx, Fields, Read, SavedCx},
     },
     common::PIXELS,
     embed::{BrowserId, plain_id},
@@ -64,6 +64,89 @@ const EXTRAS: &[&str] = &["tooltip", "context", "copy"];
 /// `to` a `context` message goes to.
 const ATTACHED: &[&str] = &["tooltip", "context", "copy", "to"];
 
+/// A `ui.list`'s row builder captured during a full view read so scrolling
+/// can evaluate only newly entering rows without re-running `view(state, app)`.
+pub(crate) struct CapturedList {
+    pub(crate) count: usize,
+    pub(crate) row: mlua::Function,
+    pub(crate) row_cx: SavedCx,
+    /// Node count read for each initial row `(index, nodes)`.
+    pub(crate) row_nodes: Vec<(usize, usize)>,
+    /// Non-fatal problems recorded for each initial row that had any.
+    pub(crate) row_problems: BTreeMap<usize, Vec<Error>>,
+}
+
+/// The full result of reading a module's view tree.
+pub(crate) struct ReadView {
+    pub(crate) node: Node,
+    /// Non-fatal problems outside any retained `ui.list`.
+    pub(crate) base_problems: Vec<Error>,
+    /// Retained `ui.list` builders keyed by list `id`.
+    pub(crate) lists: BTreeMap<String, CapturedList>,
+    /// Total nodes read across the whole tree (including list rows).
+    pub(crate) total_nodes: usize,
+}
+
+/// Reads a view and captures each `ui.list`'s `row` closure alongside
+/// per-row problems so scrolling can refresh a single list in place.
+pub(crate) fn read_view(
+    value: &Value,
+    sheet: &Stylesheet,
+    windows: &BTreeMap<String, ListWindow>,
+    strict: bool,
+) -> Result<ReadView, Error> {
+    let mut tree = Tree {
+        nodes: 0,
+        problems: Vec::new(),
+        halted: false,
+        windows,
+        lists: BTreeSet::new(),
+        strict: strict.then(|| (sheet, Vec::new())),
+        in_list_row: false,
+        captured_lists: BTreeMap::new(),
+    };
+    let node = tree.node(value, &Cx::root(sheet.names()))?;
+    tree.unstyled();
+    Ok(ReadView {
+        node,
+        base_problems: tree.problems,
+        lists: tree.captured_lists,
+        total_nodes: tree.nodes,
+    })
+}
+
+/// Calls `row(index + 1)` and reads the returned element for one list row,
+/// enforcing the same node-count and depth limits as a full view read.
+pub(crate) fn read_list_row(
+    row: &mlua::Function,
+    index: usize,
+    row_cx: &SavedCx,
+    sheet: &Stylesheet,
+    strict: bool,
+    nodes_used: &mut usize,
+) -> Result<(Node, usize, Vec<Error>), Error> {
+    let value = row
+        .call::<Value>(index + 1)
+        .map_err(|error| Error::from(error).context(format!("row({})", index + 1)))?;
+    let empty = BTreeMap::new();
+    let mut tree = Tree {
+        nodes: *nodes_used,
+        problems: Vec::new(),
+        halted: false,
+        windows: &empty,
+        lists: BTreeSet::new(),
+        strict: strict.then(|| (sheet, Vec::new())),
+        in_list_row: true,
+        captured_lists: BTreeMap::new(),
+    };
+    let cx = row_cx.with_names(sheet.names()).index(index + 1);
+    let node = tree.child(&value, &cx)?;
+    tree.unstyled();
+    let added = tree.nodes.saturating_sub(*nodes_used);
+    *nodes_used = tree.nodes;
+    Ok((node, added, tree.problems))
+}
+
 /// Reads a view; `sheet` resolves the color names in `style` keys. A broken
 /// child becomes a [`Node::Problem`] in its place, so one mistake marks one
 /// spot and the rest of the view still draws; its error is returned
@@ -74,7 +157,7 @@ const ATTACHED: &[&str] = &["tooltip", "context", "copy", "to"];
 /// list not in it builds its first rows.
 ///
 /// With `strict`, the problems also hold [`ViewLevel::Strict`] notes: each
-/// class and state no rule of `sheet` styles. Deprecated keys are always
+/// class and state no rule styles. Deprecated keys are always
 /// noted, as [`ViewLevel::Deprecated`]; neither marks the view.
 pub(crate) fn read(
     value: &Value,
@@ -82,17 +165,14 @@ pub(crate) fn read(
     windows: &BTreeMap<String, ListWindow>,
     strict: bool,
 ) -> Result<(Node, Vec<Error>), Error> {
-    let mut tree = Tree {
-        nodes: 0,
-        problems: Vec::new(),
-        halted: false,
-        windows,
-        lists: BTreeSet::new(),
-        strict: strict.then(|| (sheet, Vec::new())),
-    };
-    let node = tree.node(value, &Cx::root(sheet.names()))?;
-    tree.unstyled();
-    Ok((node, tree.problems))
+    let view = read_view(value, sheet, windows, strict)?;
+    let mut problems = view.base_problems;
+    for list in view.lists.into_values() {
+        for row_problems in list.row_problems.into_values() {
+            problems.extend(row_problems);
+        }
+    }
+    Ok((view.node, problems))
 }
 
 /// Each element type `ui` builds, by name, with the key groups its reader
@@ -164,6 +244,10 @@ struct Tree<'w> {
     lists: BTreeSet<String>,
     /// In a strict read, the stylesheet, and each class and state used.
     strict: Option<(&'w Stylesheet, Vec<strict::Used>)>,
+    /// Currently reading inside a `ui.list`'s row builder.
+    in_list_row: bool,
+    /// Captured `ui.list` row builders for scoped scroll refresh.
+    captured_lists: BTreeMap<String, CapturedList>,
 }
 
 impl Tree<'_> {

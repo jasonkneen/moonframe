@@ -57,6 +57,13 @@ fn newly_asked(key: &str, asked: &Data) -> bool {
     })
 }
 
+/// Read-only check of whether `asked` would trigger a new `scroll_end` at
+/// `(window, path)` this frame.
+pub(super) fn would_scroll_end(window: Option<WindowId>, path: &str, asked: &Data) -> bool {
+    let key = format!("{window:?}/{path}");
+    ASKED.with_borrow(|seen| seen.get(&key) != Some(asked))
+}
+
 /// Forgets the stack at `place`'s last `scroll_end`, as it draws without
 /// one: asked for again, the same value is a new request.
 pub(super) fn not_asked(painter: &Painter<'_, '_>, place: &Place<'_>) {

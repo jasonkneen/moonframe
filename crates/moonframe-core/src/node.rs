@@ -34,7 +34,7 @@ pub use {
     video::*,
 };
 
-pub(crate) use read::{element_keys, read};
+pub(crate) use read::{CapturedList, element_keys, read, read_list_row, read_view};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Node {

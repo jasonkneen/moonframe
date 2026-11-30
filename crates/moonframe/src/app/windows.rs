@@ -197,6 +197,14 @@ impl MoonframeApp {
         cx: &mut Context<Self>,
     ) -> (AnyElement, bool) {
         let id = Some(window.window_handle().window_id());
+        if crate::render::sync_lists(&mut self.workspace, &mut self.motion, id)
+            && self.workspace.has_outgoing()
+        {
+            let this = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                this.update(cx, |this, cx| this.flush("list", cx)).ok();
+            });
+        }
         // Inspect Element picks here too, once the pointer comes here.
         let inspected = self.inspector.in_window(id);
         let sink = inspected.then(|| self.inspector.sink()).flatten();
@@ -275,6 +283,7 @@ impl MoonframeApp {
         search: AnyElement,
         cx: &mut Context<Self>,
     ) -> (AnyElement, bool) {
+        crate::render::sync_lists(&mut self.workspace, &mut self.motion, None);
         let mut painter = Painter::new(
             &self.workspace,
             &mut self.motion,

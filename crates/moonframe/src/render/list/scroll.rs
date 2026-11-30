@@ -105,6 +105,47 @@ pub(super) struct Placed {
     pub jumped: bool,
 }
 
+/// Read-only prediction of where [`place`] will position `list` this frame,
+/// without mutating [`KEPT`] or `handle`.
+pub(super) fn predict(
+    list: &List,
+    handle: &ScrollHandle,
+    pad: Pad,
+    window: Option<WindowId>,
+    path: &str,
+) -> (f32, bool) {
+    let key = format!("{window:?}/{path}");
+    let heights = &list.row_height;
+    let built = Built::of(list);
+    let height = f32::from(handle.bounds().size.height);
+    let was = (-f32::from(handle.offset().y)).max(0.0);
+    KEPT.with_borrow(|kept| {
+        let entry = kept.get(&key).filter(|entry| entry.id == list.id);
+        let mut scrolled = entry
+            .and_then(|entry| entry.anchor.as_ref())
+            .filter(|_| was > SLACK)
+            .and_then(|anchor| anchored(anchor, was, &built, heights, list.count))
+            .unwrap_or(was);
+        let pending = match entry {
+            Some(entry) if entry.asked == list.scroll_to => entry.pending,
+            _ => list.scroll_to.as_ref().map(|asked| asked.to),
+        };
+        let known = (height > 0.0).then_some(height);
+        let mut jumped = false;
+        if let Some(to) = pending
+            && (known.is_some() || matches!(to, ListScroll::Y(_)))
+        {
+            scrolled = target(to, scrolled, known, pad, heights, list.count);
+            jumped = true;
+        }
+        if let Some(height) = known {
+            let content = pad.top + heights.total(list.count) + pad.bottom;
+            scrolled = scrolled.min((content - height).max(0.0));
+        }
+        (scrolled, jumped)
+    })
+}
+
 /// How far down `list` shows this frame, its `handle` moved there: last
 /// frame's place, kept on its first row as rows arrive above, then where a
 /// new `scroll_to` asks; and whether to draw again, once, for a row asked
