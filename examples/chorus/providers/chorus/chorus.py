@@ -3,11 +3,11 @@
 
 Reads JSON-line commands (`{"from": ..., "message": ...}`) from stdin and
 publishes the full normalized workspace snapshot to stdout whenever state
-changes. Ships with an instant scripted Demo Mode (`seed.py`) and local JSON
-persistence; swap this provider later to connect a real chat backend without
-touching any Luau UI code.
+changes. Ships with both an instant scripted Demo Mode (`seed.py`) and a live
+adapter for stock `basecamp/once-campfire` servers (`campfire_backend.py`).
 """
 
+import fcntl
 import json
 import os
 import re
@@ -16,6 +16,7 @@ import signal
 import sys
 import time
 
+from campfire_backend import CampfireBackend
 from commands import handle, next_id, now_label
 from seed import make_seed
 from snapshot import find_message, member_of, out
@@ -27,6 +28,7 @@ _xdg = os.environ.get("XDG_DATA_HOME", "")
 _profile = re.sub(rb"[^A-Za-z0-9_-]", b"-", os.environb.get(b"MOONFRAME_PROFILE", b"chorus"))
 DATA = (_xdg if _xdg.startswith("/") else HOME + "/.local/share") + "/moonframe/" + _profile.decode()
 FILE = DATA + "/state.json"
+CAMPFIRE_FILE = DATA + "/campfire.json"
 
 SCRIPTED_REPLIES = [
     ("maya", "Love that direction! Just updated the Figma frame to match."),
@@ -49,9 +51,23 @@ def read_json(path):
         return None
 
 
+def _make_wake_pipe():
+    r_fd, w_fd = os.pipe()
+    for fd in (r_fd, w_fd):
+        flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+        fcntl.fcntl(fd, fcntl.F_SETFL, flags | os.O_NONBLOCK)
+    return r_fd, w_fd
+
+
 class Runtime:
-    def __init__(self):
-        self.store = {}
+    def __init__(self, state_file=FILE, campfire_file=CAMPFIRE_FILE):
+        self.state_file = state_file
+        self.campfire_file = campfire_file
+        self.wake_r, self.wake_w = _make_wake_pipe()
+        self.demo_store = {}
+        self.active_backend = "demo"
+        self.active_modal = None
+        self.campfire = CampfireBackend(campfire_file, on_wake=self.wake)
         self.pending_replies = []
         self.toast_until = 0.0
         self.last_tick = time.time()
@@ -59,34 +75,76 @@ class Runtime:
         self.reply_cursor = 0
         self.sim_cursor = 0
 
+    @property
+    def store(self):
+        return self.campfire.store if self.active_backend == "campfire" else self.demo_store
+
+    def wake(self):
+        try:
+            os.write(self.wake_w, b"x")
+        except OSError:
+            pass
+
+    def drain_wake(self):
+        try:
+            while os.read(self.wake_r, 1024):
+                pass
+        except OSError:
+            pass
+
+    def close(self):
+        self.campfire.disconnect(clear_saved=False)
+        for fd in (self.wake_r, self.wake_w):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
     def next_sim_index(self):
         idx = self.sim_cursor
         self.sim_cursor += 1
         return idx
 
     def load(self):
-        loaded = read_json(FILE)
+        loaded = read_json(self.state_file)
         if isinstance(loaded, dict) and isinstance(loaded.get("channels"), dict) and isinstance(loaded.get("members"), dict):
-            self.store = loaded
+            self.demo_store = loaded
             # Clear ephemeral fields whose timers do not survive restarts.
-            self.store["typing"] = {}
-            self.store["toast"] = None
-            self.store["focused_message_id"] = None
-            self.store["focused_reply_id"] = None
-            self.store.setdefault("focus_seq", 0)
+            self.demo_store["typing"] = {}
+            self.demo_store["toast"] = None
+            self.demo_store["focused_message_id"] = None
+            self.demo_store["focused_reply_id"] = None
+            self.demo_store.setdefault("focus_seq", 0)
         else:
-            self.store = make_seed()
+            self.demo_store = make_seed()
             self.save()
 
+        env_url = os.environ.get("CHORUS_CAMPFIRE_URL", "").strip()
+        if env_url:
+            ok, err = self.campfire.connect(
+                url=env_url,
+                email=os.environ.get("CHORUS_CAMPFIRE_EMAIL", "").strip(),
+                password=os.environ.get("CHORUS_CAMPFIRE_PASSWORD", ""),
+                cookie=os.environ.get("CHORUS_CAMPFIRE_COOKIE", "").strip() or None,
+                save_session=True,
+            )
+            if ok:
+                self.active_backend = "campfire"
+                self.set_toast(f"Connected to ONCE Campfire ({self.campfire._server_name()})")
+            elif err:
+                self.set_toast(f"Campfire auto-connect failed: {err}", "muted")
+
     def save(self):
+        if self.active_backend != "demo":
+            return
         try:
-            os.makedirs(DATA, exist_ok=True)
-            persisted = dict(self.store)
+            os.makedirs(os.path.dirname(self.state_file), exist_ok=True)
+            persisted = dict(self.demo_store)
             persisted["typing"] = {}
             persisted["toast"] = None
-            with open(FILE + ".tmp", "w", encoding="utf-8") as fh:
+            with open(self.state_file + ".tmp", "w", encoding="utf-8") as fh:
                 fh.write(json.dumps(persisted, sort_keys=True, ensure_ascii=False, indent=2) + "\n")
-            os.rename(FILE + ".tmp", FILE)
+            os.rename(self.state_file + ".tmp", self.state_file)
         except OSError:
             pass
 
@@ -98,18 +156,18 @@ class Runtime:
         typing = {}
         for item in self.pending_replies:
             cid = item["channel_id"]
-            name = member_of(self.store, item["author_id"])["name"]
+            name = member_of(self.demo_store, item["author_id"])["name"]
             names = typing.setdefault(cid, [])
             if name not in names:
                 names.append(name)
-        self.store["typing"] = typing
+        self.demo_store["typing"] = typing
 
     def clear_pending_replies(self):
         self.pending_replies = []
-        self.store["typing"] = {}
+        self.demo_store["typing"] = {}
 
     def schedule_reply(self, channel_id, thread_id=None, author_id=None, body=None):
-        if not self.store.get("demo_mode"):
+        if self.active_backend != "demo" or not self.demo_store.get("demo_mode"):
             return
         if author_id is None or body is None:
             author_id, body = SCRIPTED_REPLIES[self.reply_cursor % len(SCRIPTED_REPLIES)]
@@ -124,18 +182,25 @@ class Runtime:
         self._sync_typing()
 
     def any_audio_playing(self):
-        for msgs in self.store.get("messages", {}).values():
+        if self.active_backend != "demo":
+            return False
+        for msgs in self.demo_store.get("messages", {}).values():
             for m in msgs:
                 a = m.get("audio")
                 if isinstance(a, dict) and a.get("playing"):
                     return True
         return False
 
+    def has_typing(self):
+        return any(bool(v) for v in (self.store.get("typing") or {}).values())
+
     def has_active_timer(self):
-        if self.pending_replies or self.store.get("toast") or self.any_audio_playing():
+        if self.pending_replies or self.store.get("toast") or self.any_audio_playing() or self.has_typing():
             return True
-        h = self.store.get("huddle")
-        return isinstance(h, dict) and bool(h.get("connected")) and bool(self.store.get("demo_mode"))
+        if self.active_backend == "campfire" and self.campfire.connected:
+            return True
+        h = self.demo_store.get("huddle")
+        return isinstance(h, dict) and bool(h.get("connected")) and bool(self.demo_store.get("demo_mode"))
 
     def step(self):
         now = time.time()
@@ -145,6 +210,14 @@ class Runtime:
             self.store["toast"] = None
             self.toast_until = 0.0
             changed = True
+
+        if self.active_backend == "campfire":
+            if self.campfire.step():
+                changed = True
+            if self.has_typing():
+                self.typing_phase = (self.typing_phase % 3) + 1
+                changed = True
+            return changed
 
         if self.pending_replies:
             self.typing_phase = (self.typing_phase % 3) + 1
@@ -159,11 +232,11 @@ class Runtime:
                     body = item["body"]
                     now_ts = int(now)
                     if tid:
-                        parent = find_message(self.store, cid, tid)
+                        parent = find_message(self.demo_store, cid, tid)
                         if parent:
                             thread = parent.setdefault("thread", {"unread": False, "last_reply": "just now", "replies": []})
                             thread["replies"].append({
-                                "id": next_id(self.store, "t"),
+                                "id": next_id(self.demo_store, "t"),
                                 "author_id": aid,
                                 "ts": now_ts,
                                 "date": "Today",
@@ -173,8 +246,8 @@ class Runtime:
                             })
                             thread["last_reply"] = "just now"
                     else:
-                        self.store["messages"].setdefault(cid, []).append({
-                            "id": next_id(self.store, "m"),
+                        self.demo_store["messages"].setdefault(cid, []).append({
+                            "id": next_id(self.demo_store, "m"),
                             "entry": "message",
                             "author_id": aid,
                             "ts": now_ts,
@@ -188,10 +261,10 @@ class Runtime:
                 self.save()
 
         dt = now - self.last_tick
-        tick_interval = 1.0 if (self.store.get("view") == "stage" or self.any_audio_playing()) else 5.0
+        tick_interval = 1.0 if (self.demo_store.get("view") == "stage" or self.any_audio_playing()) else 5.0
         if dt >= tick_interval:
             self.last_tick = now
-            for msgs in self.store.get("messages", {}).values():
+            for msgs in self.demo_store.get("messages", {}).values():
                 for m in msgs:
                     a = m.get("audio")
                     if isinstance(a, dict) and a.get("playing"):
@@ -207,10 +280,10 @@ class Runtime:
                             a["progress"] = round(el / dur, 3)
                         changed = True
 
-            h = self.store.get("huddle")
-            if isinstance(h, dict) and h.get("connected") and self.store.get("demo_mode"):
+            h = self.demo_store.get("huddle")
+            if isinstance(h, dict) and h.get("connected") and self.demo_store.get("demo_mode"):
                 h["elapsed_seconds"] = int(h.get("elapsed_seconds", 0)) + max(1, int(round(dt)))
-                vc = next((v for v in self.store.get("voice_channels", []) if v["id"] == h.get("channel_id")), None)
+                vc = next((v for v in self.demo_store.get("voice_channels", []) if v["id"] == h.get("channel_id")), None)
                 if vc:
                     eligible = [p for p in vc.get("participants", []) if not p.get("muted") and p["id"] != "alex"]
                     if eligible:
@@ -221,6 +294,79 @@ class Runtime:
 
         return changed
 
+    def handle_message(self, msg):
+        if not isinstance(msg, dict):
+            return
+        cmd = msg.get("cmd")
+
+        if cmd == "open_modal":
+            target_modal = msg.get("modal")
+            if target_modal in ("campfire", "new-room"):
+                self.active_modal = target_modal
+                if target_modal == "campfire":
+                    self.campfire.error = None
+            return
+
+        if cmd == "close_modal":
+            self.active_modal = None
+            return
+
+        if cmd == "connect_campfire":
+            ok, err = self.campfire.connect(
+                url=msg.get("url", ""),
+                email=msg.get("email", ""),
+                password=msg.get("password", ""),
+                cookie=msg.get("cookie") or None,
+                save_session=msg.get("save_session", True),
+            )
+            if ok:
+                self.clear_pending_replies()
+                self.active_backend = "campfire"
+                self.active_modal = None
+                self.set_toast(f"Connected to ONCE Campfire ({self.campfire._server_name()})")
+            else:
+                self.set_toast(f"Campfire: {err}", "muted")
+            return
+
+        if cmd == "disconnect_campfire":
+            forget = bool(msg.get("forget"))
+            self.campfire.disconnect(clear_saved=forget)
+            self.active_backend = "demo"
+            self.demo_store["demo_mode"] = bool(msg.get("resume_demo", True))
+            self.set_toast("Disconnected from ONCE Campfire — back in Demo Mode", "muted")
+            return
+
+        if cmd == "switch_backend":
+            target = msg.get("backend")
+            if target == "demo":
+                self.active_backend = "demo"
+                self.demo_store["demo_mode"] = True
+                self.set_toast("Switched to Demo Mode")
+                return
+            if target == "campfire":
+                if self.campfire.connected:
+                    self.active_backend = "campfire"
+                    self.set_toast(f"Switched to ONCE Campfire ({self.campfire._server_name()})")
+                elif self.campfire.url and self.campfire.status_dict().get("has_saved_session"):
+                    ok, err = self.campfire.connect(url=self.campfire.url, email=self.campfire.email)
+                    if ok:
+                        self.active_backend = "campfire"
+                        self.set_toast(f"Reconnected to ONCE Campfire ({self.campfire._server_name()})")
+                    else:
+                        self.set_toast(f"Reconnect failed: {err}", "muted")
+                return
+
+        if cmd == "set_demo_mode" and msg.get("enabled"):
+            self.active_backend = "demo"
+
+        if cmd == "create_channel" and self.active_backend == "campfire":
+            self.active_modal = None
+
+        if self.active_backend == "campfire":
+            self.campfire.handle_command(msg, self)
+        else:
+            handle(self.demo_store, msg, self)
+
     def receive(self, line):
         try:
             value = json.loads(line.decode("utf-8"))
@@ -229,7 +375,12 @@ class Runtime:
             return
         msg = value.get("message") if isinstance(value, dict) else None
         if isinstance(msg, dict):
-            handle(self.store, msg, self)
+            self.handle_message(msg)
+
+    def snapshot(self):
+        snap = out(self.store, self.typing_phase, campfire_status=self.campfire.status_dict())
+        snap["modal"] = self.active_modal
+        return snap
 
 
 def main():
@@ -238,26 +389,31 @@ def main():
     last = ""
     buf = b""
     stdin = sys.stdin.fileno()
-    while True:
-        rt.step()
-        line = encode(out(rt.store, rt.typing_phase))
-        if line != last:
-            sys.stdout.buffer.write(line.encode("utf-8") + b"\n")
-            sys.stdout.buffer.flush()
-            last = line
-        wait = 0.25 if rt.pending_replies else (1.0 if rt.has_active_timer() else 30.0)
-        ready, _, _ = select.select([stdin], [], [], wait)
-        if ready:
-            try:
-                got = os.read(stdin, 65536)
-            except OSError:
-                got = b""
-            if not got:
-                sys.exit(0)
-            buf += got
-            while b"\n" in buf:
-                raw, buf = buf.split(b"\n", 1)
-                rt.receive(raw)
+    try:
+        while True:
+            rt.step()
+            line = encode(rt.snapshot())
+            if line != last:
+                sys.stdout.buffer.write(line.encode("utf-8") + b"\n")
+                sys.stdout.buffer.flush()
+                last = line
+            wait = 0.25 if (rt.pending_replies or rt.has_typing()) else (1.0 if rt.has_active_timer() else 30.0)
+            ready, _, _ = select.select([stdin, rt.wake_r], [], [], wait)
+            if rt.wake_r in ready:
+                rt.drain_wake()
+            if stdin in ready:
+                try:
+                    got = os.read(stdin, 65536)
+                except OSError:
+                    got = b""
+                if not got:
+                    sys.exit(0)
+                buf += got
+                while b"\n" in buf:
+                    raw, buf = buf.split(b"\n", 1)
+                    rt.receive(raw)
+    finally:
+        rt.close()
 
 
 if __name__ == "__main__":

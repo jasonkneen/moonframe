@@ -170,6 +170,7 @@ return mod<<State>> {
 		end
 
 		-- Regular channels
+		local caps = chorus.capabilities or {}
 		local ch_closed = state.collapsed["channels"] == true
 		table.insert(
 			list_items,
@@ -180,8 +181,8 @@ return mod<<State>> {
 				icon_button {
 					icon = "plus",
 					size = "small",
-					tooltip = "Browse or join channels",
-					msg = { cmd = "set_view", view = "browser" },
+					tooltip = if caps.create_channel then "Create a Campfire room" else "Browse or join channels",
+					msg = if caps.create_channel then { cmd = "open_modal", modal = "new-room" } else { cmd = "set_view", view = "browser" },
 					to = "provider:chorus",
 				}
 			)

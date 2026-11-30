@@ -24,10 +24,13 @@ return mod<<State>> {
 
 	view = function(_, app)
 		local chorus = app.chorus
-		if not chorus or chorus.demo_mode == false then
+		local is_campfire = chorus ~= nil and chorus.backend == "campfire"
+		local active = chorus ~= nil and (chorus.demo_mode ~= false or is_campfire)
+		if not active or not chorus then
 			return ui.row { width = 0 }
 		end
 
+		local caps = chorus.capabilities or {}
 		local items: { any } = {}
 		for _, ws in chorus.workspaces or {} do
 			table.insert(items, {
@@ -56,6 +59,33 @@ return mod<<State>> {
 		local view = chorus.view or "feed"
 		local huddle_on = chorus.huddle and chorus.huddle.connected == true
 
+		local bottom_items: { any } = {
+			{
+				id = "activity",
+				icon = "bell",
+				tooltip = "Activity & Mentions",
+				count = chorus.activity_unread or 0,
+				selected = view == "activity",
+				msg = { cmd = "set_view", view = "activity" },
+			},
+			{
+				id = "browser",
+				icon = "globe",
+				tooltip = "Browse Channels",
+				selected = view == "browser",
+				msg = { cmd = "set_view", view = "browser" },
+			},
+		}
+		if caps.voice ~= false then
+			table.insert(bottom_items, {
+				id = "stage",
+				icon = "headphones",
+				tooltip = if huddle_on then "Open Active Huddle Stage" else "Start Design Lounge Huddle",
+				selected = view == "stage",
+				msg = { cmd = "set_view", view = "stage" },
+			})
+		end
+
 		return ui.column {
 			class = "ch-rail",
 			width = 60,
@@ -66,33 +96,10 @@ return mod<<State>> {
 				selected = if view == "feed" or view == "stage" then chorus.workspace_id else nil,
 				event = "select_workspace",
 				folder_event = "toggle_folder",
-				add = { cmd = "add_workspace" },
-				add_tooltip = "Create a demo workspace",
+				add = if is_campfire then { cmd = "open_modal", modal = "campfire" } else { cmd = "add_workspace" },
+				add_tooltip = if is_campfire then "Switch or reconnect ONCE Campfire server" else "Create a demo workspace",
 				fill = true,
-				bottom = {
-					{
-						id = "activity",
-						icon = "bell",
-						tooltip = "Activity & Mentions",
-						count = chorus.activity_unread or 0,
-						selected = view == "activity",
-						msg = { cmd = "set_view", view = "activity" },
-					},
-					{
-						id = "browser",
-						icon = "globe",
-						tooltip = "Browse Channels",
-						selected = view == "browser",
-						msg = { cmd = "set_view", view = "browser" },
-					},
-					{
-						id = "stage",
-						icon = "headphones",
-						tooltip = if huddle_on then "Open Active Huddle Stage" else "Start Design Lounge Huddle",
-						selected = view == "stage",
-						msg = { cmd = "set_view", view = "stage" },
-					},
-				},
+				bottom = bottom_items,
 			},
 		}
 	end,

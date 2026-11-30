@@ -13,6 +13,7 @@ local MENUS: { { title: string, items: { any } } } = {
 	{
 		title = "File",
 		items = {
+			{ label = "Connect to ONCE Campfire…", msg = { cmd = "open_modal", modal = "campfire" }, to = "provider:chorus" },
 			{ label = "New Direct Message…", msg = { cmd = "open_picker", mode = "new-dm" }, to = "provider:chorus", shortcut = "secondary-n" },
 			{ label = "Browse Channels", msg = { cmd = "set_view", view = "browser" }, to = "provider:chorus", shortcut = "secondary-b" },
 			{ label = "Search Messages", msg = { cmd = "set_view", view = "search" }, to = "provider:chorus", shortcut = "secondary-k" },
@@ -51,6 +52,13 @@ type State = {
 	picker_selected: { string },
 	picker_open: boolean,
 	picker_hi: number,
+	cf_url: string,
+	cf_email: string,
+	cf_password: string,
+	cf_cookie: string,
+	cf_use_cookie: boolean,
+	room_name: string,
+	room_private: boolean,
 }
 
 local function send_provider(payload: any): { { to: string, msg: any } }
@@ -81,7 +89,7 @@ local function showcase_chip(label: string, preset: string, active: boolean): El
 	}
 end
 
-local function connect_backend_view(): Element
+local function connect_backend_view(cf: any): Element
 	return ui.column {
 		class = "ch-main",
 		grow = true,
@@ -90,28 +98,34 @@ local function connect_backend_view(): Element
 		padding = "large",
 		ui.column {
 			class = "ch-connect-card",
-			width = 460,
+			width = 480,
 			ui.row {
 				align = "center",
 				gap = "normal",
 				ui.icon { name = "messages-square", size = "title", tone = "accent" },
 				ui.column {
 					gap = "none",
-					ui.text { "Demo Mode is Paused", size = "large", weight = "semibold" },
-					ui.text { "Chorus is ready for a real chat backend", size = "small", tone = "muted" },
+					ui.text { "Connect a Chat Backend", size = "large", weight = "semibold" },
+					ui.text { "Demo Mode is paused — sign in to ONCE Campfire or resume Demo Mode", size = "small", tone = "muted" },
 				},
 			},
 			ui.text {
-				"All UI mods talk to a single swappable `providers/chorus` contract. Swap the Python demo provider for Matrix, Slack, Discord, or a custom WebSocket server without changing any Luau views.",
+				"Chorus talks directly to any self-hosted basecamp/once-campfire server over its session cookie + ActionCable WebSocket protocol, or runs locally in Demo Mode.",
 				size = "small",
 				tone = "muted",
 			},
 			ui.row {
+				wrap = true,
 				gap = "small",
+				ui.button {
+					"Connect to ONCE Campfire…",
+					icon = "plug",
+					variant = "primary",
+					msg = { open_campfire = true, url = cf and cf.url or "", email = cf and cf.email or "" },
+				},
 				ui.button {
 					"Turn Demo Mode On",
 					icon = "sparkles",
-					variant = "primary",
 					msg = { cmd = "set_demo_mode", enabled = true },
 					to = "provider:chorus",
 				},
@@ -152,6 +166,13 @@ return mod<<State>> {
 				picker_selected = {},
 				picker_open = false,
 				picker_hi = 1,
+				cf_url = "",
+				cf_email = "",
+				cf_password = "",
+				cf_cookie = "",
+				cf_use_cookie = false,
+				room_name = "",
+				room_private = false,
 			}
 	end,
 
@@ -165,6 +186,39 @@ return mod<<State>> {
 		elseif msg == "reset-demo" then
 			state.demo_open = false
 			return state, send_provider({ cmd = "reset_demo" })
+		elseif msg == "close-modal" then
+			state.cf_password = ""
+			state.cf_cookie = ""
+			state.room_name = ""
+			state.room_private = false
+			return state, send_provider({ cmd = "close_modal" })
+		elseif msg == "toggle-cf-cookie" then
+			state.cf_use_cookie = not state.cf_use_cookie
+		elseif msg == "toggle-room-private" then
+			state.room_private = not state.room_private
+		elseif msg == "submit-campfire" then
+			local payload: { [string]: any } = {
+				cmd = "connect_campfire",
+				url = state.cf_url,
+				email = state.cf_email,
+			}
+			if state.cf_use_cookie then
+				payload.cookie = state.cf_cookie
+			else
+				payload.password = state.cf_password
+			end
+			state.cf_password = ""
+			state.cf_cookie = ""
+			return state, send_provider(payload)
+		elseif msg == "submit-new-room" then
+			local name = state.room_name
+			local priv = state.room_private
+			if string.match(name, "%S") == nil then
+				return state
+			end
+			state.room_name = ""
+			state.room_private = false
+			return state, send_provider({ cmd = "create_channel", name = name, private = priv })
 		elseif msg == "close-profile" then
 			state.profile_draft = ""
 			return state, send_provider({ cmd = "close_profile" })
@@ -182,11 +236,41 @@ return mod<<State>> {
 		elseif msg == "dismiss-picker-menu" then
 			state.picker_open = false
 		elseif type(msg) == "table" then
-			if msg.set_demo_mode ~= nil then
+			if msg.open_campfire then
+				state.demo_open = false
+				if state.cf_url == "" and type(msg.url) == "string" and msg.url ~= "" then
+					state.cf_url = msg.url
+				end
+				if state.cf_email == "" and type(msg.email) == "string" and msg.email ~= "" then
+					state.cf_email = msg.email
+				end
+				return state, send_provider({ cmd = "open_modal", modal = "campfire" })
+			elseif msg.open_new_room then
+				state.demo_open = false
+				state.room_name = ""
+				state.room_private = false
+				return state, send_provider({ cmd = "open_modal", modal = "new-room" })
+			elseif msg.msg == "cf_url" then
+				state.cf_url = tostring(msg.value or "")
+			elseif msg.msg == "cf_email" then
+				state.cf_email = tostring(msg.value or "")
+			elseif msg.msg == "cf_password" then
+				state.cf_password = tostring(msg.value or "")
+			elseif msg.msg == "cf_cookie" then
+				state.cf_cookie = tostring(msg.value or "")
+			elseif msg.msg == "room_name" then
+				state.room_name = tostring(msg.value or "")
+			elseif msg.set_demo_mode ~= nil then
 				return state, send_provider({ cmd = "set_demo_mode", enabled = msg.set_demo_mode == true })
 			elseif msg.demo_cmd then
 				state.demo_open = false
 				return state, send_provider({ cmd = msg.demo_cmd })
+			elseif msg.switch_backend then
+				state.demo_open = false
+				return state, send_provider({ cmd = "switch_backend", backend = msg.switch_backend })
+			elseif msg.disconnect_campfire ~= nil then
+				state.demo_open = false
+				return state, send_provider({ cmd = "disconnect_campfire", forget = msg.disconnect_campfire == true })
 			elseif msg.showcase then
 				state.demo_open = false
 				return state, send_provider({ cmd = "showcase", preset = msg.showcase })
@@ -231,52 +315,150 @@ return mod<<State>> {
 		local chorus = app.chorus
 		local window = app.window
 		local mac = window.platform == "macos" and window.titlebar == "hidden" and not window.fullscreen
-		local demo_on = not chorus or chorus.demo_mode ~= false
+		local is_campfire = chorus ~= nil and chorus.backend == "campfire"
+		local cf = if chorus then chorus.campfire else nil
+		local caps = if chorus and chorus.capabilities then chorus.capabilities else {}
+		local self_id = if chorus and chorus.self and chorus.self.id then chorus.self.id else "alex"
+		local demo_on = not is_campfire and (not chorus or chorus.demo_mode ~= false)
+		local workspace_active = demo_on or is_campfire
 		local ws_name = if chorus and chorus.workspace then chorus.workspace.name else "Moonframe HQ"
 		local active_view = if chorus and chorus.view then chorus.view else "feed"
 		local active_drawer = if chorus then chorus.drawer else nil
 
-		local demo_popover_content = ui.column {
-			width = 300,
-			gap = "small",
-			ui.row {
-				align = "center",
-				ui.column {
-					grow = true,
-					gap = "none",
-					ui.text { "Demo Mode", weight = "semibold" },
-					ui.text { "Instant scripted workspace · Swappable provider", size = "small", tone = "muted" },
-				},
-				switch {
-					checked = demo_on,
-					msg = { set_demo_mode = not demo_on },
-				},
-			},
-			ui.divider(),
-			ui.text { "SIMULATE LIVE EVENTS", class = "ch-demo-section" },
-			demo_action("message-square", "Simulate incoming message & typing", "Triggers typing indicator, then posts reply", "sim_message"),
-			demo_action("at-sign", "Trigger @mention notification", "Adds unread @alex-rivera ping to Activity", "sim_mention"),
-			demo_action("headphones", "Start team huddle", "Opens Design Lounge stage with 5 people", "sim_huddle"),
-			ui.divider(),
-			ui.text { "JUMP TO SHOWCASE VIEW", class = "ch-demo-section" },
-			ui.row {
-				wrap = true,
+		local demo_popover_content: Element
+		if is_campfire then
+			local ws_live = cf ~= nil and cf.live_ws == true
+			demo_popover_content = ui.column {
+				width = 308,
 				gap = "small",
-				showcase_chip("Rich Feed", "rich-feed", active_view == "feed" and chorus and chorus.channel_id == "product-launch"),
-				showcase_chip("Media & People", "media-people", active_view == "feed" and chorus and chorus.channel_id == "design-systems"),
-				showcase_chip("Call Stage", "call-stage", active_view == "stage"),
-				showcase_chip("Activity Inbox", "activity", active_view == "activity"),
-				showcase_chip("Channel Browser", "browser", active_view == "browser"),
-				showcase_chip("Search", "search", active_view == "search"),
-			},
-			ui.divider(),
-			ui.row {
-				align = "center",
-				justify = "between",
-				ui.button { "Toggle Light / Dark", icon = "sun", command = "toggle-theme" },
-				ui.button { "Reset demo", icon = "refresh-cw", msg = "reset-demo" },
-			},
-		}
+				ui.row {
+					align = "center",
+					gap = "small",
+					ui.icon { name = "server", size = "small", tone = "accent" },
+					ui.column {
+						grow = true,
+						gap = "none",
+						ui.text { if cf and cf.server_name then cf.server_name else "ONCE Campfire", weight = "semibold", truncate = true },
+						ui.text {
+							if ws_live then "ActionCable WebSocket live" else "HTTP synced · connecting WebSocket…",
+							size = "small",
+							tone = "muted",
+						},
+					},
+				},
+				ui.divider(),
+				ui.text { "ONCE CAMPFIRE", class = "ch-demo-section" },
+				demo_action("refresh-cw", "Sync sidebar & current room", "Fetches latest rooms and messages", "refresh_campfire"),
+				ui.row {
+					class = "ch-demo-action",
+					align = "center",
+					msg = { open_new_room = true },
+					ui.icon { name = "plus", size = "small", tone = "accent" },
+					ui.column {
+						grow = true,
+						gap = "none",
+						ui.text { "Create Campfire room", size = "small", weight = "medium" },
+						ui.text { "Add a new open or private room", size = "small", tone = "muted" },
+					},
+				},
+				ui.row {
+					class = "ch-demo-action",
+					align = "center",
+					msg = { open_campfire = true, url = cf and cf.url or "", email = cf and cf.email or "" },
+					ui.icon { name = "plug", size = "small", tone = "accent" },
+					ui.column {
+						grow = true,
+						gap = "none",
+						ui.text { "Switch Campfire server…", size = "small", weight = "medium" },
+						ui.text { if cf and cf.url then cf.url else "Change server or credentials", size = "small", tone = "muted", truncate = true },
+					},
+				},
+				ui.divider(),
+				ui.row {
+					align = "center",
+					justify = "between",
+					ui.button { "Switch to Demo", icon = "sparkles", msg = { switch_backend = "demo" } },
+					ui.button { "Sign Out", icon = "log-out", msg = { disconnect_campfire = true } },
+				},
+			}
+		else
+			demo_popover_content = ui.column {
+				width = 308,
+				gap = "small",
+				ui.row {
+					align = "center",
+					ui.column {
+						grow = true,
+						gap = "none",
+						ui.text { "Demo Mode", weight = "semibold" },
+						ui.text { "Instant scripted workspace · Swappable provider", size = "small", tone = "muted" },
+					},
+					switch {
+						checked = demo_on,
+						msg = { set_demo_mode = not demo_on },
+					},
+				},
+				ui.divider(),
+				ui.text { "CONNECT REAL SERVER", class = "ch-demo-section" },
+				ui.row {
+					class = "ch-demo-action",
+					align = "center",
+					msg = { open_campfire = true, url = cf and cf.url or "", email = cf and cf.email or "" },
+					ui.icon { name = "plug", size = "small", tone = "accent" },
+					ui.column {
+						grow = true,
+						gap = "none",
+						ui.text { "Connect to ONCE Campfire…", size = "small", weight = "medium" },
+						ui.text { "Sign in to any self-hosted Campfire server", size = "small", tone = "muted" },
+					},
+				},
+				if cf and (cf.connected or cf.has_saved_session) and cf.url ~= ""
+					then ui.row {
+						class = "ch-demo-action",
+						align = "center",
+						msg = { switch_backend = "campfire" },
+						ui.icon { name = "wifi", size = "small", tone = "accent" },
+						ui.column {
+							grow = true,
+							gap = "none",
+							ui.text { `Reconnect to {cf.server_name or cf.url}`, size = "small", weight = "medium", truncate = true },
+							ui.text { "Resume saved Campfire session", size = "small", tone = "muted" },
+						},
+					}
+					else nil,
+				ui.divider(),
+				ui.text { "SIMULATE LIVE EVENTS", class = "ch-demo-section" },
+				demo_action("message-square", "Simulate incoming message & typing", "Triggers typing indicator, then posts reply", "sim_message"),
+				demo_action("at-sign", "Trigger @mention notification", "Adds unread @alex-rivera ping to Activity", "sim_mention"),
+				demo_action("headphones", "Start team huddle", "Opens Design Lounge stage with 5 people", "sim_huddle"),
+				ui.divider(),
+				ui.text { "JUMP TO SHOWCASE VIEW", class = "ch-demo-section" },
+				ui.row {
+					wrap = true,
+					gap = "small",
+					showcase_chip("Rich Feed", "rich-feed", active_view == "feed" and chorus and chorus.channel_id == "product-launch"),
+					showcase_chip("Media & People", "media-people", active_view == "feed" and chorus and chorus.channel_id == "design-systems"),
+					showcase_chip("Call Stage", "call-stage", active_view == "stage"),
+					showcase_chip("Activity Inbox", "activity", active_view == "activity"),
+					showcase_chip("Channel Browser", "browser", active_view == "browser"),
+					showcase_chip("Search", "search", active_view == "search"),
+				},
+				ui.divider(),
+				ui.row {
+					align = "center",
+					justify = "between",
+					ui.button { "Toggle Light / Dark", icon = "sun", command = "toggle-theme" },
+					ui.button { "Reset demo", icon = "refresh-cw", msg = "reset-demo" },
+				},
+			}
+		end
+
+		local pill_class = if is_campfire then "ch-cf-pill" elseif demo_on then "ch-demo-pill" else "ch-demo-pill-off"
+		local dot_class = if is_campfire then "ch-cf-dot" elseif demo_on then "ch-demo-dot" else "ch-demo-dot-off"
+		local pill_label = if is_campfire
+			then (if cf and cf.live_ws then "CAMPFIRE · Live" else "CAMPFIRE · Connected")
+			elseif demo_on then "DEMO MODE · Live Sim"
+			else "DEMO PAUSED"
 
 		local demo_pill = ui.popover {
 			open = state.demo_open,
@@ -286,12 +468,12 @@ return mod<<State>> {
 			gap = 8,
 			content = demo_popover_content,
 			ui.row {
-				class = if demo_on then "ch-demo-pill" else "ch-demo-pill-off",
+				class = pill_class,
 				align = "center",
 				msg = "toggle-demo-menu",
-				tooltip = "Demo Mode controls & live event simulator",
-				ui.row { class = if demo_on then "ch-demo-dot" else "ch-demo-dot-off" },
-				ui.text { if demo_on then "DEMO MODE · Live Sim" else "DEMO PAUSED", size = "small", weight = "semibold" },
+				tooltip = if is_campfire then "ONCE Campfire server controls" else "Demo Mode & ONCE Campfire backend switcher",
+				ui.row { class = dot_class },
+				ui.text { pill_label, size = "small", weight = "semibold" },
 				ui.icon { name = "chevron-down", size = "small" },
 			},
 		}
@@ -344,9 +526,9 @@ return mod<<State>> {
 
 		-- Main center pane switches cleanly by active_view
 		local center_content: Element
-		if not demo_on then
-			center_content = connect_backend_view()
-		elseif active_view == "stage" then
+		if not workspace_active then
+			center_content = connect_backend_view(cf)
+		elseif active_view == "stage" and caps.voice ~= false then
 			center_content = ui.mount "stage"
 		elseif active_view == "activity" or active_view == "browser" or active_view == "search" then
 			center_content = ui.mount "explore"
@@ -354,7 +536,7 @@ return mod<<State>> {
 			center_content = ui.mount "feed"
 		end
 
-		local show_drawer = demo_on and active_drawer ~= nil and active_view == "feed"
+		local show_drawer = workspace_active and active_drawer ~= nil and active_view == "feed"
 
 		local workspace_body = ui.row {
 			grow = true,
@@ -370,7 +552,7 @@ return mod<<State>> {
 						min = 200,
 						max = 340,
 						fixed = true,
-						visible = state.sidebar and demo_on,
+						visible = state.sidebar and workspace_active,
 						ui.mount "sidebar",
 					},
 					ui.pane {
@@ -418,14 +600,14 @@ return mod<<State>> {
 					banner = true,
 					banner_color = p.banner_color,
 					roles = p.roles,
-					quick_message = p.id ~= "alex",
+					quick_message = p.id ~= self_id,
 					input_id = "chorus-profile-dm",
 					input_value = state.profile_draft,
 					input_placeholder = `Message @{p.handle or p.name}…`,
 					input_change = "profile_draft",
 					input_submit = { profile_send = p.id },
-					message_msg = if p.id ~= "alex" then { profile_send = p.id } else nil,
-					call_msg = if p.id ~= "alex" then { demo_cmd = "sim_huddle" } else nil,
+					message_msg = if p.id ~= self_id then { profile_send = p.id } else nil,
+					call_msg = if p.id ~= self_id and caps.voice ~= false then { demo_cmd = "sim_huddle" } else nil,
 					bordered = false,
 				},
 			}
@@ -447,7 +629,7 @@ return mod<<State>> {
 			local suggestions: { any } = {}
 			local q = string.lower(state.picker_query)
 			for _, m in all_members do
-				if m.id ~= "alex" then
+				if m.id ~= self_id then
 					local person = {
 						id = m.id,
 						name = m.name,
@@ -500,6 +682,159 @@ return mod<<State>> {
 			}
 		end
 
+		-- Connect to ONCE Campfire modal dialog
+		local campfire_overlay: Element? = nil
+		if chorus and chorus.modal == "campfire" then
+			local can_connect = string.match(state.cf_url, "%S") ~= nil
+				and (
+					(state.cf_use_cookie and string.match(state.cf_cookie, "%S") ~= nil)
+					or (not state.cf_use_cookie and string.match(state.cf_email, "%S") ~= nil and state.cf_password ~= "")
+				)
+			campfire_overlay = dialog {
+				open = true,
+				dismiss = "close-modal",
+				title = "Connect to ONCE Campfire",
+				subtitle = "Sign in to any unmodified basecamp/once-campfire server",
+				icon = "plug",
+				size = "medium",
+				buttons = {
+					{ label = "Cancel", msg = "close-modal" },
+					{
+						label = "Connect",
+						msg = "submit-campfire",
+						variant = "primary",
+						disabled = not can_connect,
+					},
+				},
+				ui.column {
+					gap = "normal",
+					if cf and cf.error and cf.error ~= ""
+						then ui.row {
+							class = "ch-cf-error",
+							align = "center",
+							gap = "small",
+							ui.text { cf.error, size = "small" },
+						}
+						else nil,
+					ui.column {
+						gap = "small",
+						ui.text { "Server URL", class = "ch-field-label" },
+						ui.input {
+							id = "chorus-cf-url",
+							value = state.cf_url,
+							placeholder = "https://chat.example.com",
+							change = "cf_url",
+							submit = "submit-campfire",
+							focus = true,
+						},
+					},
+					ui.row {
+						align = "center",
+						justify = "between",
+						ui.text { "Authenticate with session_token cookie instead", size = "small", tone = "muted" },
+						switch {
+							checked = state.cf_use_cookie,
+							msg = "toggle-cf-cookie",
+						},
+					},
+					if state.cf_use_cookie
+						then ui.column {
+							gap = "small",
+							ui.text { "session_token Cookie", class = "ch-field-label" },
+							ui.input {
+								id = "chorus-cf-cookie",
+								value = state.cf_cookie,
+								placeholder = "Paste signed session_token cookie value…",
+								change = "cf_cookie",
+								submit = "submit-campfire",
+								secret = true,
+							},
+						}
+						else ui.column {
+							gap = "normal",
+							ui.column {
+								gap = "small",
+								ui.text { "Email Address", class = "ch-field-label" },
+								ui.input {
+									id = "chorus-cf-email",
+									value = state.cf_email,
+									placeholder = "you@example.com",
+									change = "cf_email",
+									submit = "submit-campfire",
+								},
+							},
+							ui.column {
+								gap = "small",
+								ui.text { "Password", class = "ch-field-label" },
+								ui.input {
+									id = "chorus-cf-password",
+									value = state.cf_password,
+									placeholder = "Your Campfire password",
+									change = "cf_password",
+									submit = "submit-campfire",
+									secret = true,
+								},
+							},
+						},
+					ui.text {
+						"Passwords are never written to disk; only the server URL, email, and signed session cookie are saved locally (mode 0600).",
+						size = "small",
+						tone = "muted",
+					},
+				},
+			}
+		end
+
+		-- Create Campfire Room modal dialog
+		local room_overlay: Element? = nil
+		if chorus and chorus.modal == "new-room" then
+			room_overlay = dialog {
+				open = true,
+				dismiss = "close-modal",
+				title = "Create Campfire Room",
+				subtitle = "Adds a new open or private room on your connected ONCE Campfire server",
+				icon = "plus",
+				size = "small",
+				buttons = {
+					{ label = "Cancel", msg = "close-modal" },
+					{
+						label = "Create Room",
+						msg = "submit-new-room",
+						variant = "primary",
+						disabled = string.match(state.room_name, "%S") == nil,
+					},
+				},
+				ui.column {
+					gap = "normal",
+					ui.column {
+						gap = "small",
+						ui.text { "Room Name", class = "ch-field-label" },
+						ui.input {
+							id = "chorus-new-room-name",
+							value = state.room_name,
+							placeholder = "e.g. launch-week",
+							change = "room_name",
+							submit = "submit-new-room",
+							focus = true,
+						},
+					},
+					ui.row {
+						align = "center",
+						justify = "between",
+						ui.column {
+							gap = "none",
+							ui.text { "Private room", size = "small", weight = "medium" },
+							ui.text { "Closed room visible only to invited members", size = "small", tone = "muted" },
+						},
+						switch {
+							checked = state.room_private,
+							msg = "toggle-room-private",
+						},
+					},
+				},
+			}
+		end
+
 		-- Subtle floating toast for simulated live events
 		local toast_el: Element? = nil
 		if chorus and chorus.toast then
@@ -525,6 +860,8 @@ return mod<<State>> {
 			workspace_body,
 			profile_overlay,
 			picker_overlay,
+			campfire_overlay,
+			room_overlay,
 			toast_el,
 			ui.row {
 				class = "feedback-corner",
