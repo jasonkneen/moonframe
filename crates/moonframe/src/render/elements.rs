@@ -15,9 +15,9 @@ use {
         *,
     },
     moonframe_core::{
-        Action, Align, Badge, Button, Case, Color, Direction, Extras, Fit, Icon, Image, Item,
-        Justify, Look, Paint, Panel, Part, Region, Resolved, Sides, Space, Split, Stack, States,
-        Text, Token, Tone, TransitionKind, Variant,
+        Action, Align, Badge, Button, Color, Direction, Extras, Fit, Icon, Image, Item, Justify,
+        Look, Paint, Panel, Part, Region, Resolved, Sides, Space, Split, Stack, States, Text,
+        Token, Tone, TransitionKind, Variant,
     },
     std::path::Path,
 };
@@ -614,15 +614,13 @@ impl<'w> Draw<'w> for Text {
                 .line_clamp(usize::from(lines))
                 .text_ellipsis();
         }
-        let text = match look.base.case {
-            Some(Case::Upper) => self.text.to_uppercase(),
-            Some(Case::Lower) => self.text.to_lowercase(),
-            Some(Case::None) | None => self.text.clone(),
-        };
-        let element = match super::syntax::styled(self.syntax.as_deref(), &text, theme) {
-            Some(styled) => element.child(styled),
-            None => element.child(text),
-        };
+        let element = element.child(super::text_marks::content(
+            self,
+            look.base.case,
+            painter,
+            place,
+            theme,
+        ));
         with_extras(element, &self.extras, painter, place, cx).into_any_element()
     }
 }

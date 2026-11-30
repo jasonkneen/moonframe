@@ -481,6 +481,35 @@ fn text_takes_a_language() {
 }
 
 #[test]
+fn text_takes_marks_as_character_positions() {
+    // As `string.find` gives them: "acme" is characters 9 to 12.
+    let Ok(Node::Text(text)) =
+        input_view(r#"ui.text { "Notes — acme", marks = { { 9, 12 }, { 1, 1 } } }"#)
+    else {
+        panic!("no text");
+    };
+    let shown: Vec<&str> = text
+        .marks
+        .iter()
+        .map(|mark| &text.text[mark.clone()])
+        .collect();
+    assert_eq!(shown, ["N", "acme"]);
+    for (bad, said) in [
+        (
+            r#"ui.text { "acme", marks = { { 0, 2 } } }"#,
+            "1 <= start <= end",
+        ),
+        (r#"ui.text { "acme", marks = { { 2 } } }"#, "{ start, end }"),
+        (r#"ui.text { "acme", marks = "1-2" }"#, "marks"),
+    ] {
+        let Err(error) = input_view(bad) else {
+            panic!("{bad} was taken");
+        };
+        assert!(error.to_string().contains(said), "{error}");
+    }
+}
+
+#[test]
 fn markdown_reads_a_document_and_its_link() {
     use crate::Markdown;
     let Ok(Node::Markdown(doc)) = input_view(

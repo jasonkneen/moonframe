@@ -5,13 +5,20 @@ use super::*;
 
 impl Build for Text {
     const KEYS: &'static [&'static [&'static str]] = &[TYPE, LOOK, ATTACHED, &[
-        "text", "tone", "size", "weight", "truncate", "lines", "wrap", "strike", "syntax",
+        "text", "tone", "size", "weight", "truncate", "lines", "wrap", "strike", "syntax", "marks",
     ]];
 
     fn build(_: Element, fields: &Fields, _: &mut Tree<'_>) -> Result<Self, Error> {
+        let text: String = fields.need("text")?;
+        let marks = match fields.get::<Vec<Vec<i64>>>("marks")? {
+            Some(pairs) => text_marks::byte_ranges(&text, &pairs)
+                .map_err(|problem| fields.cx().key("marks").fail(problem))?,
+            None => Vec::new(),
+        };
         Ok(Self {
             look: Look::from_fields(fields)?,
-            text: fields.need("text")?,
+            text,
+            marks,
             tone: fields.get("tone")?,
             size: fields.get("size")?,
             weight: fields.get("weight")?,
