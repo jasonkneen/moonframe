@@ -83,8 +83,7 @@ document.getElementById("plates").innerHTML = APPS.map(([id, title, d], i) =>
 // Plates open full size. The thumbnail shows at once, blurred; the full PNG
 // streams in behind it with a progress bar, then fades over it.
 const lb = document.getElementById("lb"), lo = document.getElementById("lb-lo"), hi = document.getElementById("lb-hi"),
-      bar = document.getElementById("lb-bar"), pct = document.getElementById("lb-pct"), cap = document.getElementById("lb-cap"), cmd = document.getElementById("lb-cmd"), how = document.getElementById("lb-how"),
-      link = document.getElementById("lb-link");
+      bar = document.getElementById("lb-bar"), pct = document.getElementById("lb-pct"), cap = document.getElementById("lb-cap"), cmd = document.getElementById("lb-cmd"), how = document.getElementById("lb-how");
 let lbIndex = -1, lbToken = 0;
 const kb = n => n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.round(n / 1024) + " KB";
 // One download per image, shared by everyone who asks for it (the viewer and
@@ -132,10 +131,7 @@ async function openPlate(i, set = lbSet) {
   cap.innerHTML = `${item.caption} · ${lbIndex + 1} of ${set.length}`;
   how.hidden = !item.how; how.innerHTML = item.how || "";
   cmd.hidden = !item.cmd; cmd.firstElementChild.textContent = item.cmd || ""; cmd.lastElementChild.textContent = "Copy";
-  // An app's plate has a link of its own, #app-<id>, kept in the address bar
-  // while it shows so the page can be shared open on it.
-  link.hidden = !item.id; link.textContent = "Copy link";
-  setHash(item.id ? `#app-${item.id}` : "");
+  lb.dispatchEvent(new CustomEvent("plate", { detail:item })); // app-links.js
   bar.style.opacity = 1; bar.classList.remove("indet"); bar.firstElementChild.style.width = "0"; pct.textContent = "Loading full size…";
   const src = await loadFull(item.full, (got, total) => {
     if (token !== lbToken) return;
@@ -157,23 +153,7 @@ async function openPlate(i, set = lbSet) {
   // Warm the next one so stepping through feels instant.
   loadFull(set[(lbIndex + 1) % set.length].full, () => {});
 }
-function closePlate() { lb.classList.remove("on"); document.body.style.overflow = ""; lbToken++; setHash(""); }
-function setHash(hash) {
-  if (location.hash === hash || (!hash && !location.hash.startsWith("#app-"))) return;
-  history.replaceState(null, "", hash || location.pathname + location.search);
-}
-// A link to #app-<id> opens that app's plate, over the plates.
-function openFromHash() {
-  const i = location.hash.startsWith("#app-") ? PLATES.findIndex(p => p.id === location.hash.slice(5)) : -1;
-  if (i < 0) return;
-  document.getElementById(`app-${PLATES[i].id}`).scrollIntoView({ block:"center" });
-  if (!(lb.classList.contains("on") && lbSet === PLATES && lbIndex === i)) openPlate(i, PLATES);
-}
-addEventListener("hashchange", openFromHash);
-link.onclick = async () => {
-  try { await navigator.clipboard.writeText(location.href); link.textContent = "Copied"; }
-  catch { prompt("Link to this app", location.href); }
-};
+function closePlate() { lb.classList.remove("on"); document.body.style.overflow = ""; lbToken++; lb.dispatchEvent(new CustomEvent("plate")); }
 document.getElementById("plates").addEventListener("click", e => { const f = e.target.closest(".plate"); if (f) openPlate(+f.dataset.i, PLATES); });
 [...document.querySelectorAll("#cstrip img")].forEach((img, i) => img.onclick = () => openPlate(i, SHOTS));
 const EXPERIMENTAL = [...document.querySelectorAll(".exp-row")].map(row => ({ lo:`img/${row.dataset.id}.webp`, full:`img/full/${row.dataset.id}.png`,
@@ -214,7 +194,6 @@ addEventListener("keydown", e => {
   if (!lb.classList.contains("on")) return;
   if (e.key === "Escape") closePlate(); else if (e.key === "ArrowLeft") openPlate(lbIndex - 1); else if (e.key === "ArrowRight") openPlate(lbIndex + 1);
 });
-openFromHash();
 
 // Fig. 1: an agent adds status bar widgets one prompt at a time; each lands in
 // the running window while the terminal keeps going.
