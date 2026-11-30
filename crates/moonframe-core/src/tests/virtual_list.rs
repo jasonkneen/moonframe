@@ -88,6 +88,10 @@ impl ListSource for CountingMailSource {
             _ => None,
         }
     }
+
+    fn row_is_lazy(&self, _index: usize) -> bool {
+        true
+    }
 }
 
 /// A source that only implements `get()`, relying on the default `field()`.
@@ -184,6 +188,10 @@ impl ListSource for LiveSource {
             .get(index)
             .cloned()
             .map(Data::from)
+    }
+
+    fn row_is_lazy(&self, _index: usize) -> bool {
+        true
     }
 }
 
@@ -490,4 +498,250 @@ return mod {
     workspace.set_host("rows", Data::VirtualList(SharedList::new(source2.clone())));
     assert_eq!(shown(&workspace), "build=2 first=Subject 1 tick=1");
     assert_eq!(source2.field_calls(), 1);
+}
+
+#[derive(Debug)]
+struct VecSource {
+    items: Vec<Data>,
+    lazy: bool,
+    get_calls: AtomicUsize,
+}
+
+impl VecSource {
+    fn new(items: Vec<Data>) -> Arc<Self> {
+        Arc::new(Self {
+            items,
+            lazy: false,
+            get_calls: AtomicUsize::new(0),
+        })
+    }
+
+    fn lazy(items: Vec<Data>) -> Arc<Self> {
+        Arc::new(Self {
+            items,
+            lazy: true,
+            get_calls: AtomicUsize::new(0),
+        })
+    }
+
+    fn get_calls(&self) -> usize {
+        self.get_calls.load(Ordering::SeqCst)
+    }
+}
+
+impl ListSource for VecSource {
+    fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    fn revision(&self) -> u64 {
+        1
+    }
+
+    fn get(&self, index: usize) -> Option<Data> {
+        self.get_calls.fetch_add(1, Ordering::SeqCst);
+        self.items.get(index).cloned()
+    }
+
+    fn row_is_lazy(&self, _index: usize) -> bool {
+        self.lazy
+    }
+}
+
+#[test]
+fn scalar_rows_index_iterate_and_pass_to_ui_text() {
+    let source = VecSource::new(vec![
+        Data::from("hello"),
+        Data::Integer(42),
+        Data::Number(3.5),
+        Data::Bool(false),
+        Data::Bool(true),
+        Data::Nil,
+        Data::from("after-nil"),
+    ]);
+    let mod_source = r#"
+return mod {
+  view = function(_state, app)
+    local rows = app.rows
+    if not rows then
+      return ui.text("none")
+    end
+    assert(#rows == 7, "length")
+    assert(type(rows[1]) == "string" and rows[1] == "hello", "string row")
+    assert(type(rows[2]) == "number" and rows[2] == 42, "integer row")
+    assert(type(rows[3]) == "number" and rows[3] == 3.5, "float row")
+    assert(type(rows[4]) == "boolean" and rows[4] == false and not rows[4], "false row must be falsy")
+    assert(type(rows[5]) == "boolean" and rows[5] == true, "true row")
+    assert(rows[6] == nil and not rows[6], "nil row must be nil/falsy")
+    assert(rows[7] == "after-nil", "row after nil")
+
+    local seen = {}
+    for i, v in rows do
+      table.insert(seen, `{i}:{type(v)}={tostring(v)}`)
+    end
+
+    -- Pass a scalar string row directly to ui.text, plus the collected iteration output.
+    return ui.column {
+      ui.text(rows[1]),
+      ui.text(table.concat(seen, ",")),
+    }
+  end,
+}"#;
+    let dir = app(&[("scalars", mod_source)]);
+    let mut workspace = Workspace::open(dir.path(), false);
+    workspace.set_host("rows", Data::VirtualList(SharedList::new(source.clone())));
+    assert!(
+        workspace.problems().is_empty(),
+        "{:?}",
+        workspace.problems()
+    );
+    let Some(Node::Stack(column)) = workspace.slot("scalars").unwrap().view() else {
+        panic!("expected column");
+    };
+    assert_eq!(text_of(&column.children[0]), "hello");
+    assert_eq!(
+        text_of(&column.children[1]),
+        "1:string=hello,2:number=42,3:number=3.5,4:boolean=false,5:boolean=true,6:nil=nil,7:string=after-nil"
+    );
+
+    // Early break during scalar iteration stops lazily without scanning the rest.
+    let big_scalars = VecSource::new(
+        (0..1_000)
+            .map(|i| Data::from(format!("item-{i}")))
+            .collect(),
+    );
+    let break_source = r#"
+return mod {
+  view = function(_state, app)
+    local rows = app.rows
+    if not rows then
+      return ui.text("none")
+    end
+    local out = {}
+    for i, v in rows do
+      if i > 2 then break end
+      table.insert(out, v)
+    end
+    return ui.text(table.concat(out, ","))
+  end,
+}"#;
+    let dir = app(&[("scalar_break", break_source)]);
+    let mut workspace = Workspace::open(dir.path(), false);
+    workspace.set_host(
+        "rows",
+        Data::VirtualList(SharedList::new(big_scalars.clone())),
+    );
+    assert!(
+        workspace.problems().is_empty(),
+        "{:?}",
+        workspace.problems()
+    );
+    assert_eq!(
+        text_of(workspace.slot("scalar_break").unwrap().view().unwrap()),
+        "item-0,item-1"
+    );
+    // Visits indices 0, 1, and fetches index 2 before `if i > 2 then break end`.
+    assert_eq!(big_scalars.get_calls(), 3);
+}
+
+#[test]
+fn nested_virtual_list_iterates_lazily_for_maps_and_scalars() {
+    for lazy_outer in [false, true] {
+        let inner_maps = CountingMailSource::new(3, 1);
+        let inner_huge = CountingMailSource::new(10_000, 2);
+        let inner_scalars = VecSource::new(vec![
+            Data::from("alpha"),
+            Data::Number(2.5),
+            Data::Bool(false),
+            Data::Nil,
+            Data::from("omega"),
+        ]);
+
+        let rows = vec![
+            Data::VirtualList(SharedList::new(inner_maps.clone())),
+            Data::VirtualList(SharedList::new(inner_scalars.clone())),
+            Data::VirtualList(SharedList::new(inner_huge.clone())),
+        ];
+        let outer = if lazy_outer {
+            VecSource::lazy(rows)
+        } else {
+            VecSource::new(rows)
+        };
+
+        let mod_source = r#"
+return mod {
+  view = function(_state, app)
+    local rows = app.rows
+    if not rows then
+      return ui.text("none")
+    end
+
+    assert(#rows[1] == 3, "nested map list len")
+    assert(#rows[2] == 5, "nested scalar list len")
+    assert(#rows[3] == 10000, "nested huge list len")
+
+    -- Indexing nested scalar list returns actual Luau values, not VirtualRow userdata.
+    assert(type(rows[2][1]) == "string" and rows[2][1] == "alpha", "nested scalar string")
+    assert(rows[2][2] == 2.5, "nested scalar number")
+    assert(rows[2][3] == false and not rows[2][3], "nested scalar false")
+    assert(rows[2][4] == nil and not rows[2][4], "nested scalar nil")
+    assert(rows[2][5] == "omega", "nested scalar after nil")
+
+    -- Iterate nested map VirtualList.
+    local maps = {}
+    for i, row in rows[1] do
+      table.insert(maps, `{i}:{row.subject}`)
+    end
+
+    -- Iterate nested scalar VirtualList.
+    local scalars = {}
+    for i, v in rows[2] do
+      table.insert(scalars, `{i}:{type(v)}={tostring(v)}`)
+    end
+
+    -- Lazily iterate huge nested VirtualList with early break.
+    local head = {}
+    for i, row in rows[3] do
+      if i > 2 then break end
+      table.insert(head, row.subject)
+    end
+
+    return ui.column {
+      ui.text(rows[2][1]),
+      ui.text(table.concat(maps, ",")),
+      ui.text(table.concat(scalars, ",")),
+      ui.text(table.concat(head, ",")),
+    }
+  end,
+}"#;
+        let dir = app(&[("nested", mod_source)]);
+        let mut workspace = Workspace::open(dir.path(), false);
+        workspace.set_host("rows", Data::VirtualList(SharedList::new(outer)));
+        assert!(
+            workspace.problems().is_empty(),
+            "lazy_outer={lazy_outer}: {:?}",
+            workspace.problems()
+        );
+
+        let Some(Node::Stack(column)) = workspace.slot("nested").unwrap().view() else {
+            panic!("expected column");
+        };
+        assert_eq!(text_of(&column.children[0]), "alpha");
+        assert_eq!(
+            text_of(&column.children[1]),
+            "1:Subject 1,2:Subject 2,3:Subject 3"
+        );
+        assert_eq!(
+            text_of(&column.children[2]),
+            "1:string=alpha,2:number=2.5,3:boolean=false,4:nil=nil,5:string=omega"
+        );
+        assert_eq!(text_of(&column.children[3]), "Subject 1,Subject 2");
+
+        // Inner lazy map lists were never materialized via `get()`, and the
+        // 10,000-row inner list only resolved the 2 visible fields before break.
+        assert_eq!(inner_maps.get_calls(), 0, "lazy_outer={lazy_outer}");
+        assert_eq!(inner_maps.field_calls(), 3, "lazy_outer={lazy_outer}");
+        assert_eq!(inner_huge.get_calls(), 0, "lazy_outer={lazy_outer}");
+        assert_eq!(inner_huge.field_calls(), 2, "lazy_outer={lazy_outer}");
+    }
 }
