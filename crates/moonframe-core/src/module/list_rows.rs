@@ -4,7 +4,7 @@
 use {
     crate::{
         Error, List, ListWindow, Node, Stylesheet,
-        node::{CapturedList, read_list_row},
+        node::{CapturedList, MAX_NODES, read_list_row},
         read::SavedCx,
     },
     mlua::Function,
@@ -87,8 +87,6 @@ struct RetainedList {
     count: usize,
     row: Function,
     row_cx: SavedCx,
-    /// Nodes read in the rest of the view outside this list's rows.
-    base_nodes: usize,
     /// Node count for each row currently in `list.rows`, aligned with `list.start`.
     active_nodes: Vec<usize>,
     /// Non-fatal problems (already with `"view"` context) for active rows.
@@ -102,6 +100,9 @@ struct RetainedList {
 pub(crate) struct ListRows {
     /// Non-fatal problems outside any retained `ui.list` (with `"view"` context).
     base_problems: Vec<Error>,
+    /// Live total nodes across the entire view (non-list nodes plus every
+    /// retained list's active rows), updated on each scoped list refresh.
+    total_nodes: usize,
     lists: BTreeMap<String, RetainedList>,
 }
 
@@ -120,9 +121,9 @@ impl ListRows {
             .collect();
         let mut all_problems = base_problems.clone();
         self.base_problems = base_problems;
+        self.total_nodes = total_nodes;
         self.lists.clear();
         for (id, list) in captured {
-            let row_nodes_total: usize = list.row_nodes.iter().map(|(_, n)| *n).sum();
             let active_nodes = list.row_nodes.into_iter().map(|(_, n)| n).collect();
             let mut active_problems = BTreeMap::new();
             for (index, problems) in list.row_problems {
@@ -137,7 +138,6 @@ impl ListRows {
                 count: list.count,
                 row: list.row,
                 row_cx: list.row_cx,
-                base_nodes: total_nodes.saturating_sub(row_nodes_total),
                 active_nodes,
                 active_problems,
                 cache: RowCache::default(),
@@ -186,8 +186,11 @@ impl ListRows {
 
         // First identify cache misses and evaluate them before mutating `list`,
         // so any Lua or node-limit error leaves the previous rows intact.
+        let old_list_nodes: usize = retained.active_nodes.iter().sum();
+        let other_nodes = self.total_nodes.saturating_sub(old_list_nodes);
         let mut reused_nodes = 0usize;
         let mut missing = Vec::new();
+        let mut overflow_index = None;
         for index in new_range.clone() {
             if old_range.contains(&index) {
                 reused_nodes += retained.active_nodes[index - old_start];
@@ -195,14 +198,26 @@ impl ListRows {
                 reused_nodes += cached.nodes;
             } else {
                 missing.push(index);
+                continue;
             }
+            if other_nodes + reused_nodes > MAX_NODES && overflow_index.is_none() {
+                overflow_index = Some(index);
+            }
+        }
+        if let Some(index) = overflow_index {
+            return Some(Err(retained
+                .row_cx
+                .with_names(sheet.names())
+                .index(index + 1)
+                .fail(format!("more than {MAX_NODES} elements"))
+                .context("view")));
         }
 
         let evaluated_lua = !missing.is_empty();
         let mut built = HashMap::with_capacity(missing.len());
         if evaluated_lua {
             prepare_lua();
-            let mut nodes_used = retained.base_nodes + reused_nodes;
+            let mut nodes_used = other_nodes + reused_nodes;
             for index in missing {
                 match read_list_row(
                     &retained.row,
@@ -290,10 +305,12 @@ impl ListRows {
         }
 
         let problems_changed = had_problems || !new_problems.is_empty();
+        let new_list_nodes: usize = new_nodes.iter().sum();
         list.start = new_range.start;
         list.rows = new_rows;
         retained.active_nodes = new_nodes;
         retained.active_problems = new_problems;
+        self.total_nodes = other_nodes + new_list_nodes;
 
         Some(Ok(ListRefresh::Updated {
             instances_changed,

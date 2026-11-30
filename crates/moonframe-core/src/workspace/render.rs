@@ -306,15 +306,21 @@ impl Workspace {
                 problems_changed,
                 ..
             })) => {
+                self.invalidate_entry_snapshot(owner);
                 if instances_changed {
                     self.settle();
-                } else if problems_changed {
-                    self.report_views();
+                } else {
+                    if problems_changed {
+                        self.report_views();
+                    }
+                    self.publish_views();
                 }
                 true
             },
             Some(Err(_)) => {
                 self.report_views();
+                self.invalidate_entry_snapshot(owner);
+                self.publish_views();
                 true
             },
             None => {

@@ -128,6 +128,17 @@ impl Workspace {
         }
     }
 
+    /// Marks the external entry owning `owner` (if any) stale so the next
+    /// [`publish_views`](Self::publish_views) publishes a fresh snapshot.
+    pub(super) fn invalidate_entry_snapshot(&mut self, owner: &str) {
+        let Some(entry) = self.entry_of(owner) else {
+            return;
+        };
+        if let Some((_, published)) = &mut self.shared {
+            published.remove(&entry);
+        }
+    }
+
     /// The mod `name`'s last view as a snapshot: its tree as data, what it
     /// drew wrong, its state and the `app` keys it read.
     pub fn view_snapshot(&self, name: &str) -> Option<crate::entries::ViewSnapshot> {

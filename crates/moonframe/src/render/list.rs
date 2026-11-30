@@ -51,7 +51,7 @@ impl<'w> Draw<'w> for List {
         // large page prepended above can push the moved offset past the
         // previous `max_offset` and falsely trigger `follow`.
         let was_at_end = self.frame.follow && super::styling::at_vertical_end(&handle);
-        let placed = scroll::place(self, &handle, pad, painter, place);
+        let placed = scroll::place(self, &handle, pad, painter.window, &place.path);
         let mut scrolled = placed.scrolled;
         painter.animating |= placed.again;
         let before = handle.offset().y;

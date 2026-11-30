@@ -378,3 +378,278 @@ return mod {
     assert_eq!(column_list(&workspace, "host").0, "owner 1");
     assert_eq!(instance_text(&workspace, "cell#c150"), "cell 150");
 }
+
+#[test]
+fn two_lists_share_live_node_budget_across_scoped_and_cached_updates() {
+    // Part A: both lists start heavy (~4,480 nodes each, ~8,963 total). Shrinking A
+    // frees its node budget so B can grow to ~7,000 nodes without hitting the 10,000
+    // limit, and restoring A from its row cache must still trip the 10,000-node limit.
+    let shrink_then_grow = r#"
+local function make_row(i)
+  if i <= 100 then
+    local cells = {}
+    for c = 1, 69 do
+      cells[c] = ui.text(`{i}:{c}`)
+    end
+    return ui.row(cells)
+  end
+  return ui.text(`light {i}`)
+end
+return mod {
+  view = function()
+    return ui.column {
+      ui.list { id = "a", count = 300, row_height = 20, row = make_row },
+      ui.list { id = "b", count = 300, row_height = 20, row = make_row },
+    }
+  end,
+}
+"#;
+    let dir = app(&[("budget", shrink_then_grow)]);
+    let mut workspace = Workspace::open(dir.path(), false);
+    assert!(
+        workspace.problems().is_empty(),
+        "{:?}",
+        workspace.problems()
+    );
+    let views_before = workspace.views_run();
+
+    // Shrink A to 64 light rows (64 nodes); A's heavy rows 0..64 move to A's cache.
+    assert!(workspace.set_list_window("budget", "a", ListWindow {
+        start: 100,
+        len: 64,
+    }));
+    assert_eq!(workspace.views_run(), views_before);
+    assert!(workspace.slot("budget").unwrap().error().is_none());
+
+    // Grow B to 100 heavy rows (~7,000 nodes). Live total is ~7,067 <= 10,000, so
+    // this succeeds instead of charging A's stale initial 4,480-node cost.
+    assert!(workspace.set_list_window("budget", "b", ListWindow { start: 0, len: 100 }));
+    assert_eq!(workspace.views_run(), views_before);
+    assert!(workspace.slot("budget").unwrap().error().is_none());
+    assert_eq!(workspace.list("budget", "b").unwrap().rows.len(), 100);
+
+    // Scroll A back to 0..64 (cache-only hit, zero Lua evaluation): combined live
+    // nodes would be ~11,483 > 10,000, so the scoped cache update must be rejected.
+    assert!(workspace.set_list_window("budget", "a", ListWindow { start: 0, len: 64 }));
+    assert_eq!(workspace.views_run(), views_before);
+    let err = workspace
+        .slot("budget")
+        .unwrap()
+        .error()
+        .expect("cache-only update exceeding 10,000 nodes must fail")
+        .to_string();
+    assert!(err.contains("more than 10000 elements"), "{err}");
+    assert_eq!(
+        workspace.list("budget", "a").unwrap().start,
+        100,
+        "failed scoped update must leave previous rows intact"
+    );
+
+    // Part B: both lists start light (64 nodes each). Growing A to ~5,600 nodes then
+    // growing B to ~5,600 newly evaluated nodes must fail the combined 10,000 limit.
+    let grow_both = r#"
+local function make_row(i)
+  if i > 64 then
+    local cells = {}
+    for c = 1, 69 do
+      cells[c] = ui.text(`{i}:{c}`)
+    end
+    return ui.row(cells)
+  end
+  return ui.text(`light {i}`)
+end
+return mod {
+  view = function()
+    return ui.column {
+      ui.list { id = "a", count = 300, row_height = 20, row = make_row },
+      ui.list { id = "b", count = 300, row_height = 20, row = make_row },
+    }
+  end,
+}
+"#;
+    let dir = app(&[("grow", grow_both)]);
+    let mut workspace = Workspace::open(dir.path(), false);
+    assert!(
+        workspace.problems().is_empty(),
+        "{:?}",
+        workspace.problems()
+    );
+    let views_before = workspace.views_run();
+
+    assert!(workspace.set_list_window("grow", "a", ListWindow {
+        start: 100,
+        len: 80,
+    }));
+    assert_eq!(workspace.views_run(), views_before);
+    assert!(workspace.slot("grow").unwrap().error().is_none());
+
+    assert!(workspace.set_list_window("grow", "b", ListWindow {
+        start: 100,
+        len: 80,
+    }));
+    assert_eq!(workspace.views_run(), views_before);
+    let err = workspace
+        .slot("grow")
+        .unwrap()
+        .error()
+        .expect("combined growth across two lists must trip 10,000-node limit")
+        .to_string();
+    assert!(err.contains("more than 10000 elements"), "{err}");
+}
+
+#[test]
+fn shared_snapshot_updates_immediately_on_scoped_scroll_and_error() {
+    let source = r#"
+return mod {
+  view = function(_, app)
+    return ui.list {
+      id = "rows",
+      count = 500,
+      row_height = 20,
+      row = function(i)
+        if i == 205 then
+          return ui.row { padding = 8, ui.text("bad") }
+        end
+        if i == 305 then
+          error("boom")
+        end
+        if i > 200 then
+          return ui.text(`row {i}:{app.extra or "none"}`)
+        end
+        return ui.text(`row {i}`)
+      end,
+    }
+  end,
+}
+"#;
+    let dir = app(&[]);
+    let external = tempfile::tempdir().unwrap();
+    write(external.path(), "main.luau", source);
+    let entries = crate::entries::Entries::default();
+    entries
+        .add_root(
+            "user",
+            external.path(),
+            crate::entries::RootPolicy::default(),
+        )
+        .unwrap();
+    entries.add_entry("user", "feed", external.path()).unwrap();
+
+    let mut workspace = Workspace::open(entries.apply(dir.path().into()), false);
+    workspace.share_views(entries.clone());
+    let first = entries.snapshot_view("user:feed").unwrap();
+    let first_rows = match first.tree.get("children") {
+        Some(Data::List(rows)) => rows,
+        other => panic!("expected list children in snapshot, got {other:?}"),
+    };
+    assert_eq!(first_rows[0].get("text"), Some(&Data::from("row 1")));
+    assert!(first.diagnostics.is_empty());
+    assert!(first.error.is_none());
+    assert!(
+        first
+            .reads
+            .as_ref()
+            .is_some_and(|reads| !reads.iter().any(|k| k == "extra"))
+    );
+
+    let views_before = workspace.views_run();
+
+    // Scoped scroll into rows 201..210 updates snapshot rows, reads, and diagnostics
+    // immediately without re-running view().
+    assert!(workspace.set_list_window("user:feed", "rows", ListWindow {
+        start: 200,
+        len: 10,
+    }));
+    assert_eq!(workspace.views_run(), views_before);
+    let scrolled = entries.snapshot_view("user:feed").unwrap();
+    assert!(scrolled.draws > first.draws);
+    let scrolled_rows = match scrolled.tree.get("children") {
+        Some(Data::List(rows)) => rows,
+        other => panic!("expected list children in snapshot, got {other:?}"),
+    };
+    assert_eq!(
+        scrolled_rows[0].get("text"),
+        Some(&Data::from("row 201:none"))
+    );
+    assert!(
+        scrolled
+            .reads
+            .as_ref()
+            .is_some_and(|reads| reads.iter().any(|k| k == "extra")),
+        "reads should include newly read `extra`: {:?}",
+        scrolled.reads
+    );
+    assert_eq!(scrolled.diagnostics.len(), 1);
+    assert!(
+        scrolled.diagnostics[0].path.contains("row[205]"),
+        "{:?}",
+        scrolled.diagnostics[0]
+    );
+    assert!(scrolled.error.is_none());
+
+    // Scoped scroll into a throwing row publishes the error snapshot immediately.
+    assert!(workspace.set_list_window("user:feed", "rows", ListWindow {
+        start: 300,
+        len: 10,
+    }));
+    let errored = entries.snapshot_view("user:feed").unwrap();
+    assert!(errored.draws > scrolled.draws);
+    let err = errored
+        .error
+        .as_deref()
+        .expect("snapshot must expose scoped row error");
+    assert!(err.contains("boom"), "{err}");
+}
+
+#[test]
+fn throwing_list_row_does_not_disable_sibling_list_capture() {
+    let source = r#"
+local view_runs = 0
+return mod {
+  view = function()
+    view_runs += 1
+    return ui.column {
+      ui.text(`views {view_runs}`),
+      ui.list {
+        id = "broken",
+        count = 10,
+        row_height = 20,
+        row = function(i)
+          error(`bad row {i}`)
+        end,
+      },
+      ui.list {
+        id = "healthy",
+        count = 500,
+        row_height = 20,
+        row = function(i)
+          return ui.text(`ok {i}`)
+        end,
+      },
+    }
+  end,
+}
+"#;
+    let dir = app(&[("siblings", source)]);
+    let mut workspace = Workspace::open(dir.path(), false);
+    assert_eq!(workspace.slot("siblings").unwrap().broken().len(), 1);
+    let initial = workspace.list("siblings", "healthy").unwrap();
+    assert_eq!(initial.start, 0);
+    assert_eq!(text_of(&initial.rows[0]), "ok 1");
+
+    let views_before = workspace.views_run();
+    assert!(
+        workspace.set_list_window("siblings", "healthy", ListWindow {
+            start: 200,
+            len: 20,
+        })
+    );
+    assert_eq!(
+        workspace.views_run(),
+        views_before,
+        "healthy sibling list after a throwing list must still use scoped row evaluation"
+    );
+    let scrolled = workspace.list("siblings", "healthy").unwrap();
+    assert_eq!((scrolled.start, scrolled.rows.len()), (200, 20));
+    assert_eq!(text_of(&scrolled.rows[0]), "ok 201");
+}

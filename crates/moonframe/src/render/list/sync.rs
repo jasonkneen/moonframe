@@ -97,7 +97,8 @@ pub(crate) fn sync(
         let handle = motion.scroll(&path);
         let rows_of = &list.row_height;
         let was_at_end = list.frame.follow && styling::at_vertical_end(&handle);
-        let (mut scrolled, jumped) = scroll::predict(list, &handle, pad, window, &path);
+        let predicted = scroll::predict(list, &handle, pad, window, &path);
+        let mut scrolled = predicted.scrolled;
         let scroll_end = list
             .ends
             .as_deref()
@@ -109,7 +110,7 @@ pub(crate) fn sync(
         } else {
             FIRST_HEIGHT
         };
-        if (was_at_end && !jumped) || scroll_end {
+        if (was_at_end && !predicted.jumped) || scroll_end {
             scrolled = (pad.top + rows_of.total(list.count) + pad.bottom - height).max(0.0);
         }
         let shown = rows_of.shown(scrolled, height, list.count);
@@ -119,7 +120,19 @@ pub(crate) fn sync(
                 start: shown.start.saturating_sub(OVERSCAN),
                 len: shown.len() + 2 * OVERSCAN,
             };
-            changed |= workspace.set_list_window(&owner, &id, target);
+            if workspace.set_list_window(&owner, &id, target) {
+                changed = true;
+                if let Some(updated) = workspace.list(&owner, &id) {
+                    scroll::after_sync(
+                        updated,
+                        pad,
+                        window,
+                        &path,
+                        predicted.anchor_delta,
+                        scrolled,
+                    );
+                }
+            }
         }
     }
     changed
@@ -257,5 +270,119 @@ return mod {
         let list = workspace.list("shell", "var").unwrap();
         assert_eq!(list.start + list.rows.len(), 1000);
         assert_eq!(text_of(list.rows.last().unwrap()), "v1000");
+    }
+
+    #[test]
+    fn sync_and_place_share_one_anchor_decision_when_rows_arrive_with_scroll() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("main.luau"),
+            r#"
+return mod {
+  init = function() return { count = 1000, offset = 0 } end,
+  update = function(state, msg)
+    if msg == "append100" then
+      state.count += 100
+    elseif msg == "prepend100" then
+      state.count += 100
+      state.offset += 100
+    elseif msg == "prepend10_append50" then
+      state.count += 60
+      state.offset += 10
+    end
+  end,
+  view = function(state)
+    return ui.column {
+      ui.list {
+        id = "keyed",
+        count = state.count,
+        row_height = 20,
+        row = function(i)
+          local key = `k{i - state.offset}`
+          return ui.row { key = key, ui.text(key) }
+        end,
+      },
+    }
+  end,
+}
+"#,
+        )
+        .unwrap();
+        let mut workspace = Workspace::open(dir.path(), false);
+        assert!(
+            workspace.problems().is_empty(),
+            "{:?}",
+            workspace.problems()
+        );
+        let mut motion = Motion::default();
+        let pad = scroll::Pad::default();
+        let path = "shell/anchor-sync-regression";
+        remember(None, path, "shell", "keyed", pad);
+
+        // Frame 1: scroll to row 100 (`y = 2000`) and establish anchor `k101` at index 100.
+        let handle = motion.scroll(path);
+        handle.set_offset(point(px(0.), px(-2_000.)));
+        assert!(sync(&mut workspace, &mut motion, None));
+        let list = workspace.list("shell", "keyed").unwrap();
+        let placed = scroll::place(list, &handle, pad, None, path);
+        assert_eq!(placed.scrolled, 2_000.);
+
+        // Frame 2: 100 rows are appended AND the user jumps from row 100 to row 500 (`y = 10000`).
+        // Before sync replaces `built`, `k101` is still at index 100 (unchanged), so the anchor
+        // decision is zero shift. Replacing the rows drops `k101` from `built`; `scroll::place`
+        // must reuse sync's anchor decision rather than assuming a 100-row prepend.
+        workspace.send("shell", "shell", moonframe_core::Data::from("append100"));
+        handle.set_offset(point(px(0.), px(-10_000.)));
+        assert!(sync(&mut workspace, &mut motion, None));
+        // A second sync before paint must be a no-op and not trigger a fallback prepend shift.
+        assert!(!sync(&mut workspace, &mut motion, None));
+        let list = workspace.list("shell", "keyed").unwrap();
+        let placed = scroll::place(list, &handle, pad, None, path);
+        assert_eq!(
+            placed.scrolled, 10_000.,
+            "append + jump must not double-shift"
+        );
+        assert_eq!(f32::from(handle.offset().y), -10_000.);
+        let shown = list
+            .row_height
+            .shown(placed.scrolled, FIRST_HEIGHT, list.count);
+        let built = list.start..list.start + list.rows.len();
+        assert!(
+            shown.start >= built.start && shown.end <= built.end,
+            "painted rows {shown:?} must stay within built window {built:?}"
+        );
+
+        // Frame 3: 100 rows are prepended while parked at row 500 (`y = 10000`).
+        // Sync + place must shift once to row 600 (`y = 12000`), not double-shift.
+        workspace.send("shell", "shell", moonframe_core::Data::from("prepend100"));
+        assert!(sync(&mut workspace, &mut motion, None));
+        let list = workspace.list("shell", "keyed").unwrap();
+        let placed = scroll::place(list, &handle, pad, None, path);
+        assert_eq!(placed.scrolled, 12_000.);
+        assert_eq!(f32::from(handle.offset().y), -12_000.);
+        let shown = list
+            .row_height
+            .shown(placed.scrolled, FIRST_HEIGHT, list.count);
+        let built = list.start..list.start + list.rows.len();
+        assert!(shown.start >= built.start && shown.end <= built.end);
+
+        // Frame 4: 10 rows prepended + 50 rows appended while jumping to row 100 (`y = 2000`).
+        // Pre-replacement rows still contain the anchor shifted by +10 rows (+200px), not +60.
+        workspace.send(
+            "shell",
+            "shell",
+            moonframe_core::Data::from("prepend10_append50"),
+        );
+        handle.set_offset(point(px(0.), px(-2_000.)));
+        assert!(sync(&mut workspace, &mut motion, None));
+        let list = workspace.list("shell", "keyed").unwrap();
+        let placed = scroll::place(list, &handle, pad, None, path);
+        assert_eq!(placed.scrolled, 2_200.);
+        assert_eq!(f32::from(handle.offset().y), -2_200.);
+        let shown = list
+            .row_height
+            .shown(placed.scrolled, FIRST_HEIGHT, list.count);
+        let built = list.start..list.start + list.rows.len();
+        assert!(shown.start >= built.start && shown.end <= built.end);
     }
 }

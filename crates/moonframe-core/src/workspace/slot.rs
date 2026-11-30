@@ -277,6 +277,7 @@ impl Slot {
                     ..
                 } = &refresh
                 {
+                    self.draws += 1;
                     if *evaluated_lua && reads != self.reads {
                         self.reads = reads.clone();
                         if let Some(drawn) = &mut self.drawn {
@@ -291,6 +292,7 @@ impl Slot {
                 Some(Ok(refresh))
             },
             Err(error) => {
+                self.draws += 1;
                 self.view_error = Some(error.clone());
                 self.drawn = None;
                 Some(Err(error))

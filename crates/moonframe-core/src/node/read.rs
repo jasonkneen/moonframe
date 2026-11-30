@@ -34,7 +34,7 @@ use {
 };
 
 const MAX_DEPTH: usize = 48;
-const MAX_NODES: usize = 10_000;
+pub(crate) const MAX_NODES: usize = 10_000;
 
 /// Key groups elements share. `type` is the tag `ui` sets.
 const TYPE: &[&str] = &["type"];
