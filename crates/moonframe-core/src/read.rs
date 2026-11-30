@@ -341,15 +341,6 @@ impl Read for Function {
     }
 }
 
-impl Read for Table {
-    fn read(value: &Value, cx: &Cx) -> Result<Self, Error> {
-        match value {
-            Value::Table(table) => Ok(table.clone()),
-            _ => Err(cx.fail("expected a table")),
-        }
-    }
-}
-
 /// A number that must fall in `range`.
 pub(crate) fn within(value: f32, range: RangeInclusive<f32>, cx: &Cx) -> Result<f32, Error> {
     if range.contains(&value) {

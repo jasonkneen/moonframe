@@ -146,11 +146,7 @@ impl<'p> Fields<'p> {
         }
     }
 
-    pub(crate) fn table(
-        table: &Table,
-        cx: &Cx<'p>,
-        keys: &[&[&'static str]],
-    ) -> Result<Self, Error> {
+    fn table(table: &Table, cx: &Cx<'p>, keys: &[&[&'static str]]) -> Result<Self, Error> {
         let mut named = Vec::new();
         let (mut line, mut last) = (None, 0);
         for pair in table.pairs::<Value, Value>() {

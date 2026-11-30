@@ -890,3 +890,92 @@ return mod {
         "b=3 n=80 1,2,999 m=1,2 rg=3"
     );
 }
+
+#[test]
+fn child_element_readers_accept_proxied_app_tables_and_lists() {
+    let source = r#"
+return mod {
+  view = function(_, app)
+    return ui.column {
+      ui.column(app.items),
+      app.text_el,
+      ui.hsplit { app.pane_el },
+      ui.column { scroll = true, app.stack_no_shrink, app.stack_keep_shrink },
+    }
+  end,
+}"#;
+    let dir = app(&[("proxy_children", source)]);
+    let mut workspace = Workspace::open(dir.path(), false);
+
+    let padded = |pairs: &[(&str, Data)]| {
+        let mut map: std::collections::BTreeMap<String, Data> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), v.clone()))
+            .collect();
+        for i in 0..70 {
+            map.insert(format!("_nil_{i:02}"), Data::Nil);
+        }
+        Data::Map(map)
+    };
+
+    workspace.set_host(
+        "items",
+        Data::List((1..=70).map(|i| Data::from(format!("row {i}"))).collect()),
+    );
+    workspace.set_host(
+        "text_el",
+        padded(&[("type", Data::from("text")), ("text", Data::from("hi"))]),
+    );
+    workspace.set_host(
+        "pane_el",
+        padded(&[("type", Data::from("pane")), ("size", Data::Integer(180))]),
+    );
+    workspace.set_host("stack_no_shrink", padded(&[("type", Data::from("column"))]));
+    workspace.set_host(
+        "stack_keep_shrink",
+        padded(&[("type", Data::from("column")), ("shrink", Data::Bool(true))]),
+    );
+
+    assert!(
+        workspace.problems().is_empty(),
+        "problems: {:?}",
+        workspace.problems()
+    );
+    let Some(Node::Stack(root)) = workspace.slot("proxy_children").unwrap().view() else {
+        panic!("expected root column");
+    };
+    let Node::Stack(items_col) = &root.children[0] else {
+        panic!("expected items column");
+    };
+    assert_eq!(items_col.children.len(), 70);
+    assert!(
+        items_col
+            .children
+            .iter()
+            .enumerate()
+            .all(|(i, n)| matches!(n, Node::Text(t) if t.text == format!("row {}", i + 1)))
+    );
+
+    let Node::Text(text) = &root.children[1] else {
+        panic!("expected proxied text element");
+    };
+    assert_eq!(text.text, "hi");
+
+    let Node::Split(split) = &root.children[2] else {
+        panic!("expected hsplit");
+    };
+    assert_eq!(split.panes.len(), 1);
+    assert_eq!(split.panes[0].size, Some(180.0));
+
+    let Node::Stack(scrolled) = &root.children[3] else {
+        panic!("expected scrolled column");
+    };
+    let Node::Stack(no_shrink) = &scrolled.children[0] else {
+        panic!("expected proxied stack without shrink");
+    };
+    assert!(!no_shrink.frame.shrink);
+    let Node::Stack(keep_shrink) = &scrolled.children[1] else {
+        panic!("expected proxied stack with shrink = true");
+    };
+    assert!(keep_shrink.frame.shrink);
+}
