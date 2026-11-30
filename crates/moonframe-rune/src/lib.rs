@@ -172,8 +172,6 @@ pub struct Ui {
     pub(crate) dark: bool,
     /// What the system asks for, read as the view runs and applied by `poll`.
     pub(crate) system_dark: Cell<bool>,
-    /// What the workspace was last told of it, for `app.appearance`.
-    told_system_dark: Option<bool>,
     pub(crate) fields: RefCell<HashMap<String, Field>>,
     pub(crate) lists: RefCell<HashMap<String, Watched>>,
     /// Pane sizes the user dragged to, by the pane's path.
@@ -554,7 +552,6 @@ impl Ui {
             seen: Cell::new(0),
             dark: true,
             system_dark: Cell::new(true),
-            told_system_dark: None,
             fields: RefCell::default(),
             lists: RefCell::default(),
             panes: HashMap::new(),
@@ -678,10 +675,10 @@ fn polled(ui: &mut Ui, tx: &mut Tx) -> bool {
         ui.workspace_mut().set_dark(dark);
         changed = true;
     }
-    // What mods read of the system whatever the window is, as it changes.
+    // What mods read of the system whatever the window is, as it changes:
+    // the workspace is every window's, so only a change wakes the others.
     let system = ui.system_dark.get();
-    if ui.told_system_dark != Some(system) {
-        ui.told_system_dark = Some(system);
+    if ui.workspace().system_dark() != Some(system) {
         ui.workspace_mut().set_system_dark(system);
         changed = true;
     }
