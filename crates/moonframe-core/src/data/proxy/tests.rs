@@ -320,3 +320,216 @@ fn to_lua_materializes_small_trees_and_proxies_large_ones() {
     assert_eq!(inner_type, "userdata");
     assert_eq!(sample, 39 * 40 + 39);
 }
+
+#[test]
+fn proxy_concat_enforces_vm_memory_limit() {
+    // 1,000 items joined by a 2 MiB separator would allocate ~2 GiB if unchecked,
+    // far exceeding the 64 MiB VM memory limit.
+    let list = Data::List((0..1_000).map(|_| Data::from("x")).collect());
+    let err = eval_with_proxy::<LuaString>(
+        list.clone(),
+        r#"
+        local sep = string.rep("a", 2 * 1024 * 1024)
+        return table.concat(p, sep)
+        "#,
+    )
+    .unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("not enough memory"),
+        "expected memory error, got: {msg}"
+    );
+
+    // Component VMs use vm::SMALL_MEMORY (8 MiB) and must enforce that tighter cap too.
+    let meter = Meter::default();
+    let small_lua = vm::open("small-vm", &meter, &Library::default(), vm::SMALL_MEMORY).unwrap();
+    let ud = small_lua
+        .create_userdata(DataProxy::new(Arc::new(list)))
+        .unwrap();
+    let func: Function = small_lua
+        .load(
+            r#"
+            return function(p)
+                local sep = string.rep("b", 512 * 1024)
+                return table.concat(p, sep)
+            end
+            "#,
+        )
+        .eval()
+        .unwrap();
+    let small_err = func.call::<LuaString>(ud).unwrap_err().to_string();
+    assert!(
+        small_err.contains("not enough memory"),
+        "expected memory error in small VM, got: {small_err}"
+    );
+}
+
+#[test]
+fn proxy_concat_preserves_binary_separators_for_plain_tables_and_proxies() {
+    let list = Data::List(vec![Data::from("a"), Data::from("b"), Data::from("c")]);
+    let lua = sandboxed_lua();
+    let ud = lua.create_userdata(DataProxy::new(Arc::new(list))).unwrap();
+    let func: Function = lua
+        .load(
+            r#"
+            return function(p)
+                local plain = { "a", "b", "c" }
+                local sep1 = string.char(255)
+                local sep2 = string.char(0, 255, 128)
+                return table.concat(plain, sep1),
+                    table.concat(p, sep1),
+                    table.concat(plain, sep2),
+                    table.concat(p, sep2),
+                    table.concat(p, 0)
+            end
+            "#,
+        )
+        .eval()
+        .unwrap();
+    let (plain1, proxy1, plain2, proxy2, num_sep): (
+        LuaString,
+        LuaString,
+        LuaString,
+        LuaString,
+        LuaString,
+    ) = func.call(ud).unwrap();
+    let expected1 = [b'a', 255, b'b', 255, b'c'];
+    let expected2 = [b'a', 0, 255, 128, b'b', 0, 255, 128, b'c'];
+    assert_eq!(&*plain1.as_bytes(), &expected1);
+    assert_eq!(&*proxy1.as_bytes(), &expected1);
+    assert_eq!(&*plain2.as_bytes(), &expected2);
+    assert_eq!(&*proxy2.as_bytes(), &expected2);
+    assert_eq!(&*num_sep.as_bytes(), b"a0b0c");
+}
+
+#[test]
+fn proxy_map_iteration_skips_nil_entries_identically_to_plain_tables() {
+    let iter_script = r#"
+        local g, pa, nx = {}, {}, {}
+        for k, v in p do table.insert(g, `{k}={v}`) end
+        for k, v in pairs(p) do table.insert(pa, `{k}={v}`) end
+        local k, v = next(p)
+        while k ~= nil do
+            table.insert(nx, `{k}={v}`)
+            k, v = next(p, k)
+        end
+        table.sort(g)
+        table.sort(pa)
+        table.sort(nx)
+        local cloned = table.clone(p)
+        local cl = {}
+        for ck, cv in pairs(cloned) do table.insert(cl, `{ck}={cv}`) end
+        table.sort(cl)
+        return type(p), table.concat(g, ","), table.concat(pa, ","), table.concat(nx, ","), table.concat(cl, ",")
+    "#;
+
+    // Small map (eagerly materialized plain Lua table) with Data::Nil entries.
+    let small = Data::map([
+        ("a_nil", Data::Nil),
+        ("b_keep", Data::Integer(1)),
+        ("c_nil", Data::Nil),
+        ("d_keep", Data::Integer(2)),
+        ("e_nil", Data::Nil),
+    ]);
+    let (small_kind, sg, spa, snx, scl): (String, String, String, String, String) =
+        eval_with_lazy(small, iter_script).unwrap();
+    assert_eq!(small_kind, "table");
+    assert_eq!(sg, "b_keep=1,d_keep=2");
+    assert_eq!(spa, "b_keep=1,d_keep=2");
+    assert_eq!(snx, "b_keep=1,d_keep=2");
+    assert_eq!(scl, "b_keep=1,d_keep=2");
+
+    // Large map (> EAGER_BUDGET, wrapped in DataProxy) with many Data::Nil entries.
+    let mut big_entries = BTreeMap::new();
+    for i in 0..80 {
+        big_entries.insert(format!("nil_{i:02}"), Data::Nil);
+    }
+    big_entries.insert("b_keep".to_owned(), Data::Integer(1));
+    big_entries.insert("d_keep".to_owned(), Data::Integer(2));
+    let big = Data::Map(big_entries);
+    let (big_kind, bg, bpa, bnx, bcl): (String, String, String, String, String) =
+        eval_with_lazy(big.clone(), iter_script).unwrap();
+    assert_eq!(big_kind, "userdata");
+    assert_eq!(bg, sg);
+    assert_eq!(bpa, spa);
+    assert_eq!(bnx, snx);
+    assert_eq!(bcl, scl);
+
+    // Data::read and BTreeMap::read on a proxied map also skip Data::Nil entries.
+    let lua = sandboxed_lua();
+    let big_ud = Value::UserData(lua.create_userdata(DataProxy::new(Arc::new(big))).unwrap());
+    let read_map = BTreeMap::<String, i64>::read(&big_ud, &Cx::root(&NO_NAMES)).unwrap();
+    assert_eq!(
+        read_map,
+        BTreeMap::from([("b_keep".to_owned(), 1), ("d_keep".to_owned(), 2)])
+    );
+    let read_data = Data::read(&big_ud).unwrap();
+    assert_eq!(
+        read_data,
+        Data::map([("b_keep", Data::Integer(1)), ("d_keep", Data::Integer(2))])
+    );
+
+    // All-nil proxied map yields zero entries.
+    let all_nil = Data::map([("x", Data::Nil), ("y", Data::Nil)]);
+    let (count, next_is_nil): (usize, bool) = eval_with_proxy(
+        all_nil,
+        r#"
+        local n = 0
+        for _ in pairs(p) do n += 1 end
+        local k = next(p)
+        return n, k == nil
+        "#,
+    )
+    .unwrap();
+    assert_eq!((count, next_is_nil), (0, true));
+}
+
+#[test]
+fn eager_budget_does_not_starve_small_sibling_fields() {
+    let large_list = Data::List((1..=60).map(Data::Integer).collect());
+    let small_list = Data::List(vec![Data::from("one"), Data::from("two")]);
+    let small_map = Data::map([("x", Data::Integer(1)), ("y", Data::Integer(2))]);
+
+    // Earlier large sibling must not starve later small siblings.
+    let map_a = Data::map([
+        ("aaa_large", large_list.clone()),
+        ("mmm_small_list", small_list.clone()),
+        ("zzz_small_map", small_map.clone()),
+    ]);
+    let (a_large, a_slist, a_smap): (String, String, String) = eval_with_lazy(
+        map_a,
+        "return type(p.aaa_large), type(p.mmm_small_list), type(p.zzz_small_map)",
+    )
+    .unwrap();
+    assert_eq!(a_large, "userdata");
+    assert_eq!(a_slist, "table");
+    assert_eq!(a_smap, "table");
+
+    // Reversing key order yields identical types.
+    let map_b = Data::map([
+        ("aaa_small_map", small_map),
+        ("mmm_small_list", small_list),
+        ("zzz_large", large_list),
+    ]);
+    let (b_large, b_slist, b_smap): (String, String, String) = eval_with_lazy(
+        map_b,
+        "return type(p.zzz_large), type(p.mmm_small_list), type(p.aaa_small_map)",
+    )
+    .unwrap();
+    assert_eq!((b_large, b_slist, b_smap), (a_large, a_slist, a_smap));
+
+    // Many huge siblings do not reduce the budget available to a single small sibling.
+    let huge = Data::List((1..=1_000).map(Data::Integer).collect());
+    let mut entries = BTreeMap::new();
+    for i in 0..10 {
+        entries.insert(format!("huge_{i}"), huge.clone());
+    }
+    entries.insert(
+        "small".to_owned(),
+        Data::List((1..=20).map(Data::Integer).collect()),
+    );
+    let (huge_type, small_type): (String, String) =
+        eval_with_lazy(Data::Map(entries), "return type(p.huge_0), type(p.small)").unwrap();
+    assert_eq!(huge_type, "userdata");
+    assert_eq!(small_type, "table");
+}

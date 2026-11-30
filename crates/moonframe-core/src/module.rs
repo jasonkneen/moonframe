@@ -350,10 +350,6 @@ impl Module {
         let Some(menus) = &mut self.definition.menus else {
             return;
         };
-        let state = match &self.state {
-            Value::Table(table) => Some(table),
-            _ => None,
-        };
         for menu in &mut menus.0 {
             for entry in &mut menu.items {
                 let crate::MenuEntry::Item(item) = entry else {
@@ -362,15 +358,24 @@ impl Module {
                 let Some(check) = &item.check else {
                     continue;
                 };
-                let on = state.is_some_and(|state| {
-                    check.iter().all(|(key, want)| {
+                let on = match &self.state {
+                    Value::Table(state) => check.iter().all(|(key, want)| {
                         state
                             .raw_get::<Value>(key.as_str())
                             .ok()
                             .and_then(|value| Data::read(&value).ok())
                             .is_some_and(|value| &value == want)
-                    })
-                });
+                    }),
+                    Value::UserData(ud) => ud
+                        .borrow::<crate::data::proxy::DataProxy>()
+                        .ok()
+                        .is_some_and(|proxy| {
+                            check.iter().all(|(key, want)| {
+                                proxy.data().and_then(|d| d.get(key)) == Some(want)
+                            })
+                        }),
+                    _ => false,
+                };
                 if on != item.checked {
                     item.checked = on;
                     self.menus_changed = true;

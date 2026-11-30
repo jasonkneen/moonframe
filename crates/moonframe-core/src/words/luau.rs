@@ -25,8 +25,10 @@ impl Words {
         let words = self.clone();
         ui.raw_set(
             "t",
-            lua.create_function(move |_, (id, args): (String, Option<Table>)| {
-                let args = args.map(|args| arguments(&id, &args)).transpose()?;
+            lua.create_function(move |_, (id, args): (String, Value)| {
+                let args = (!args.is_nil())
+                    .then(|| arguments(&id, &args))
+                    .transpose()?;
                 Ok(words.text(&id, args.as_ref()))
             })?,
         )?;
@@ -60,40 +62,44 @@ impl Words {
 
 /// A message's `{ count = 3, name = "Ada" }`: numbers stay numbers, so a
 /// message can pick its plural by them.
-fn arguments(id: &str, table: &Table) -> mlua::Result<FluentArgs<'static>> {
+fn arguments(id: &str, value: &Value) -> mlua::Result<FluentArgs<'static>> {
     let mut args = FluentArgs::new();
-    for pair in table.pairs::<Value, Value>() {
-        let (key, value) = pair?;
-        if args.iter().count() >= MAX_ARGS {
-            return Err(fail(format!(
-                "ui.t(\"{id}\"): more than {MAX_ARGS} arguments"
-            )));
-        }
-        let Value::String(key) = key else {
-            return Err(fail(format!(
+    let visited = crate::read::visit_map(
+        value,
+        || {
+            Error::new(format!(
                 "ui.t(\"{id}\"): arguments are named, such as {{ count = 3 }}"
-            )));
-        };
-        let key = key.to_string_lossy();
-        let value = match value {
-            Value::Integer(number) => FluentValue::from(number),
-            Value::Number(number) => FluentValue::from(number),
-            Value::String(text) => FluentValue::from(text.to_string_lossy()),
-            Value::Boolean(flag) => FluentValue::from(flag.to_string()),
-            other => {
-                return Err(fail(format!(
-                    "ui.t(\"{id}\"): `{key}` is a {}, not a string or number",
-                    other.type_name()
+            ))
+        },
+        |key, value| {
+            if args.iter().count() >= MAX_ARGS {
+                return Err(Error::new(format!(
+                    "ui.t(\"{id}\"): more than {MAX_ARGS} arguments"
                 )));
-            },
-        };
-        args.set(key, value);
+            }
+            let value = match value {
+                Value::Integer(number) => FluentValue::from(number),
+                Value::Number(number) => FluentValue::from(number),
+                Value::String(text) => FluentValue::from(text.to_string_lossy()),
+                Value::Boolean(flag) => FluentValue::from(flag.to_string()),
+                other => {
+                    return Err(Error::new(format!(
+                        "ui.t(\"{id}\"): `{key}` is a {}, not a string or number",
+                        other.type_name()
+                    )));
+                },
+            };
+            args.set(key, value);
+            Ok(())
+        },
+    )
+    .map_err(mlua::Error::external)?;
+    if !visited {
+        return Err(mlua::Error::external(Error::new(format!(
+            "ui.t(\"{id}\"): expected a table of arguments"
+        ))));
     }
     Ok(args)
-}
-
-fn fail(message: String) -> mlua::Error {
-    mlua::Error::external(Error::new(message))
 }
 
 /// `ui.number`'s `{ decimals = 2 }`.

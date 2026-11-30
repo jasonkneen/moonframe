@@ -117,7 +117,7 @@ pub(crate) fn open(
         Ok(())
     })?;
     globals.raw_set("log", log)?;
-    crate::data::proxy::install(&lua)?;
+    crate::data::proxy::install(&lua, memory)?;
     meter.reset();
     lua.sandbox(true)?;
     Ok(lua)

@@ -270,25 +270,25 @@ impl Keys {
         cx: &Cx,
         parse: fn(&str) -> Result<Chord, String>,
     ) -> Result<Self, Error> {
-        let Value::Table(table) = value else {
-            return Err(cx.fail("expected a table of key names to messages"));
-        };
         let mut keys: Vec<(String, Chord, Data)> = Vec::new();
-        for pair in table.pairs::<Value, Value>() {
-            let (name, msg) = pair?;
-            let Value::String(name) = name else {
-                return Err(cx.fail("keys are key names such as `escape` or `cmd-k`"));
-            };
-            let name = name.to_string_lossy();
-            let at = cx.quoted(&name);
-            let chord = parse(&name).map_err(|problem| at.fail(problem))?;
-            if let Some((other, ..)) = keys.iter().find(|(_, other, _)| *other == chord) {
-                return Err(at.fail(format!("the same key as `{other}`")));
-            }
-            keys.push((name, chord, <Data as Read>::read(&msg, &at)?));
-            if keys.len() > MAX_KEYS {
-                return Err(cx.fail(format!("more than {MAX_KEYS} keys")));
-            }
+        let visited = crate::read::visit_map(
+            value,
+            || cx.fail("keys are key names such as `escape` or `cmd-k`"),
+            |name, msg| {
+                let at = cx.quoted(&name);
+                let chord = parse(&name).map_err(|problem| at.fail(problem))?;
+                if let Some((other, ..)) = keys.iter().find(|(_, other, _)| *other == chord) {
+                    return Err(at.fail(format!("the same key as `{other}`")));
+                }
+                keys.push((name, chord, <Data as Read>::read(&msg, &at)?));
+                if keys.len() > MAX_KEYS {
+                    return Err(cx.fail(format!("more than {MAX_KEYS} keys")));
+                }
+                Ok(())
+            },
+        )?;
+        if !visited {
+            return Err(cx.fail("expected a table of key names to messages"));
         }
         // Tables have no order; a stable one keeps views comparable.
         keys.sort_by(|(a, ..), (b, ..)| a.cmp(b));

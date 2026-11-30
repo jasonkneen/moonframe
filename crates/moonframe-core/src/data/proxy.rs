@@ -9,7 +9,10 @@
 
 use {
     crate::Data,
-    mlua::{AnyUserData, Function, Lua, MetaMethod, Table, UserData, UserDataMethods, Value},
+    mlua::{
+        AnyUserData, FromLua, Function, Lua, LuaString, MetaMethod, MultiValue, Table, UserData,
+        UserDataMethods, Value,
+    },
     std::{fmt::Write as _, ops::Bound, sync::Arc},
 };
 
@@ -74,11 +77,10 @@ impl DataProxy {
         value: &Data,
         segment: impl FnOnce() -> Segment,
     ) -> mlua::Result<Value> {
-        let mut budget = EAGER_BUDGET;
         match value {
             Data::List(_) | Data::Map(_) => {
                 let child = self.child(segment());
-                to_lua_budgeted(&child.root, &child.path, value, lua, &mut budget)
+                to_lua_budgeted(&child.root, &child.path, value, lua, EAGER_BUDGET)
             },
             scalar => scalar.to_lua(lua),
         }
@@ -125,12 +127,12 @@ impl DataProxy {
             },
             Data::Map(entries) => {
                 let pair = match prev {
-                    Value::Nil => entries.iter().next(),
+                    Value::Nil => entries.iter().find(|(_, v)| !matches!(v, Data::Nil)),
                     Value::String(prev_key) => {
                         let prev_key = prev_key.to_string_lossy();
                         entries
                             .range::<str, _>((Bound::Excluded(prev_key.as_str()), Bound::Unbounded))
-                            .next()
+                            .find(|(_, v)| !matches!(v, Data::Nil))
                     },
                     _ => {
                         return Err(mlua::Error::RuntimeError(
@@ -190,14 +192,21 @@ impl DataProxy {
             Data::List(items) => {
                 let table = lua.create_table_with_capacity(items.len(), 0)?;
                 for (index, item) in items.iter().enumerate() {
+                    if matches!(item, Data::Nil) {
+                        continue;
+                    }
                     let value = self.child_to_lua(lua, item, || Segment::Index(index))?;
                     table.raw_set(index + 1, value)?;
                 }
                 Ok(table)
             },
             Data::Map(entries) => {
-                let table = lua.create_table_with_capacity(0, entries.len())?;
+                let non_nil = entries.values().filter(|v| !matches!(v, Data::Nil)).count();
+                let table = lua.create_table_with_capacity(0, non_nil)?;
                 for (key, value) in entries {
+                    if matches!(value, Data::Nil) {
+                        continue;
+                    }
                     let lua_val = self.child_to_lua(lua, value, || Segment::Key(key.clone()))?;
                     table.raw_set(key.as_str(), lua_val)?;
                 }
@@ -210,35 +219,50 @@ impl DataProxy {
     /// `table.concat(proxy, sep?, i?, j?)` for a proxied `Data::List`.
     fn concat(
         &self,
-        sep: Option<String>,
+        lua: &Lua,
+        sep: &[u8],
         start: Option<i64>,
         end: Option<i64>,
-    ) -> mlua::Result<String> {
-        let Some(Data::List(items)) = self.data() else {
-            return Ok(String::new());
+        memory_limit: usize,
+    ) -> mlua::Result<LuaString> {
+        let items: &[Data] = match self.data() {
+            Some(Data::List(items)) => items,
+            _ => &[],
         };
-        let sep = sep.as_deref().unwrap_or("");
         let first = start.unwrap_or(1);
         let last = end.unwrap_or(items.len() as i64);
         if first > last {
-            return Ok(String::new());
+            return lua.create_string([]);
         }
-        let mut out = String::new();
+        // Pass 1: validate every element and compute the exact output byte
+        // length with checked arithmetic before allocating, enforcing the VM's
+        // remaining memory budget so concatenation cannot allocate outside
+        // Luau's memory limit.
+        let remaining = memory_limit.saturating_sub(lua.used_memory());
+        let mut total_bytes: usize = 0;
+        let mut num_buf = String::with_capacity(32);
         for index in first..=last {
             if index > first {
-                out.push_str(sep);
+                total_bytes = total_bytes
+                    .checked_add(sep.len())
+                    .filter(|&n| n <= remaining)
+                    .ok_or_else(|| mlua::Error::MemoryError("not enough memory".to_owned()))?;
             }
             let item = usize::try_from(index)
                 .ok()
                 .and_then(|n| n.checked_sub(1))
                 .and_then(|at| items.get(at));
-            match item {
-                Some(Data::String(text)) => out.push_str(text),
+            let elem_len = match item {
+                Some(Data::String(text)) => text.len(),
                 Some(Data::Integer(number)) => {
-                    let _ = write!(out, "{number}");
+                    num_buf.clear();
+                    let _ = write!(num_buf, "{number}");
+                    num_buf.len()
                 },
                 Some(Data::Number(number)) => {
-                    let _ = write!(out, "{number}");
+                    num_buf.clear();
+                    let _ = write!(num_buf, "{number}");
+                    num_buf.len()
                 },
                 other => {
                     let kind = match other {
@@ -251,9 +275,37 @@ impl DataProxy {
                         "invalid value ({kind}) at index {index} in table for 'concat'"
                     )));
                 },
+            };
+            total_bytes = total_bytes
+                .checked_add(elem_len)
+                .filter(|&n| n <= remaining)
+                .ok_or_else(|| mlua::Error::MemoryError("not enough memory".to_owned()))?;
+        }
+        // Pass 2: assemble raw bytes so non-UTF-8 separators survive unchanged.
+        let mut out = Vec::new();
+        out.try_reserve_exact(total_bytes)
+            .map_err(|_| mlua::Error::MemoryError("not enough memory".to_owned()))?;
+        for index in first..=last {
+            if index > first {
+                out.extend_from_slice(sep);
+            }
+            let at = usize::try_from(index).unwrap_or(1) - 1;
+            match &items[at] {
+                Data::String(text) => out.extend_from_slice(text.as_bytes()),
+                Data::Integer(number) => {
+                    num_buf.clear();
+                    let _ = write!(num_buf, "{number}");
+                    out.extend_from_slice(num_buf.as_bytes());
+                },
+                Data::Number(number) => {
+                    num_buf.clear();
+                    let _ = write!(num_buf, "{number}");
+                    out.extend_from_slice(num_buf.as_bytes());
+                },
+                _ => unreachable!("validated in pass 1"),
             }
         }
-        Ok(out)
+        lua.create_string(&out)
     }
 
     /// `table.find(proxy, needle, init?)` for a proxied `Data::List`.
@@ -294,8 +346,27 @@ fn matches_lua(data: &Data, value: &Value) -> bool {
 /// [`EAGER_BUDGET`] entries and wrapping anything larger in a lazy read-only
 /// [`DataProxy`] in O(1).
 pub(crate) fn to_lua(data: &Arc<Data>, lua: &Lua) -> mlua::Result<Value> {
-    let mut budget = EAGER_BUDGET;
-    to_lua_budgeted(data, &[], data.as_ref(), lua, &mut budget)
+    to_lua_budgeted(data, &[], data.as_ref(), lua, EAGER_BUDGET)
+}
+
+fn collection_len(data: &Data) -> Option<usize> {
+    match data {
+        Data::List(items) => Some(items.len()),
+        Data::Map(entries) => Some(entries.len()),
+        _ => None,
+    }
+}
+
+/// Splits `remaining` evenly across child collections that could fit within
+/// `remaining`, so an earlier large sibling never starves a later small
+/// sibling and materialization is independent of key order while staying
+/// bounded by [`EAGER_BUDGET`] in total.
+fn per_child_budget<'a>(children: impl IntoIterator<Item = &'a Data>, remaining: usize) -> usize {
+    let eligible = children
+        .into_iter()
+        .filter(|child| collection_len(child).is_some_and(|len| len <= remaining))
+        .count();
+    remaining.checked_div(eligible).unwrap_or(0)
 }
 
 fn to_lua_budgeted(
@@ -303,7 +374,7 @@ fn to_lua_budgeted(
     path: &[Segment],
     data: &Data,
     lua: &Lua,
-    budget: &mut usize,
+    budget: usize,
 ) -> mlua::Result<Value> {
     match data {
         Data::Nil => Ok(Value::Nil),
@@ -312,38 +383,47 @@ fn to_lua_budgeted(
         Data::Number(value) => Ok(Value::Number(*value)),
         Data::String(value) => Ok(Value::String(lua.create_string(value)?)),
         Data::List(items) => {
-            if items.len() > *budget {
+            if items.len() > budget {
                 return Ok(Value::UserData(lua.create_userdata(DataProxy {
                     root: Arc::clone(root),
                     path: path.to_vec(),
                 })?));
             }
-            *budget -= items.len();
+            let remaining = budget - items.len();
+            let child_budget = per_child_budget(items.iter(), remaining);
             let table = lua.create_table_with_capacity(items.len(), 0)?;
             let mut child_path = Vec::with_capacity(path.len() + 1);
             child_path.extend_from_slice(path);
             for (index, item) in items.iter().enumerate() {
+                if matches!(item, Data::Nil) {
+                    continue;
+                }
                 child_path.push(Segment::Index(index));
-                let value = to_lua_budgeted(root, &child_path, item, lua, budget)?;
+                let value = to_lua_budgeted(root, &child_path, item, lua, child_budget)?;
                 child_path.pop();
                 table.raw_set(index + 1, value)?;
             }
             Ok(Value::Table(table))
         },
         Data::Map(entries) => {
-            if entries.len() > *budget {
+            if entries.len() > budget {
                 return Ok(Value::UserData(lua.create_userdata(DataProxy {
                     root: Arc::clone(root),
                     path: path.to_vec(),
                 })?));
             }
-            *budget -= entries.len();
-            let table = lua.create_table_with_capacity(0, entries.len())?;
+            let remaining = budget - entries.len();
+            let child_budget = per_child_budget(entries.values(), remaining);
+            let non_nil = entries.values().filter(|v| !matches!(v, Data::Nil)).count();
+            let table = lua.create_table_with_capacity(0, non_nil)?;
             let mut child_path = Vec::with_capacity(path.len() + 1);
             child_path.extend_from_slice(path);
             for (key, value) in entries {
+                if matches!(value, Data::Nil) {
+                    continue;
+                }
                 child_path.push(Segment::Key(key.clone()));
-                let lua_val = to_lua_budgeted(root, &child_path, value, lua, budget)?;
+                let lua_val = to_lua_budgeted(root, &child_path, value, lua, child_budget)?;
                 child_path.pop();
                 table.raw_set(key.as_str(), lua_val)?;
             }
@@ -436,7 +516,7 @@ impl UserData for DataProxy {
 /// Wraps Luau's `pairs`, `ipairs`, `next`, `table.clone`, and `table.concat`
 /// before sandboxing so they seamlessly accept [`DataProxy`] userdata while
 /// delegating plain tables to the built-in functions.
-pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
+pub(crate) fn install(lua: &Lua, memory_limit: usize) -> mlua::Result<()> {
     let globals = lua.globals();
 
     let raw_pairs: Function = globals.get("pairs")?;
@@ -491,19 +571,35 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     table.raw_set("clone", clone)?;
 
     let raw_concat: Function = orig_table.get("concat")?;
-    let concat = lua.create_function(
-        move |lua, (value, sep, start, end): (Value, Option<String>, Option<i64>, Option<i64>)| {
-            if let Value::UserData(ud) = &value
-                && let Ok(proxy) = ud.borrow::<DataProxy>()
-            {
-                return proxy
-                    .concat(sep, start, end)
-                    .and_then(|s| lua.create_string(&s))
-                    .map(Value::String);
-            }
-            raw_concat.call::<Value>((value, sep, start, end))
-        },
-    )?;
+    let concat = lua.create_function(move |lua, args: MultiValue| {
+        if let Some(Value::UserData(ud)) = args.front()
+            && let Ok(proxy) = ud.borrow::<DataProxy>()
+        {
+            let sep = match args.get(1) {
+                None | Some(Value::Nil) => None,
+                Some(val) => Some(LuaString::from_lua(val.clone(), lua)?),
+            };
+            let start = match args.get(2) {
+                None | Some(Value::Nil) => None,
+                Some(val) => Some(i64::from_lua(val.clone(), lua)?),
+            };
+            let end = match args.get(3) {
+                None | Some(Value::Nil) => None,
+                Some(val) => Some(i64::from_lua(val.clone(), lua)?),
+            };
+            let sep_bytes = sep.as_ref().map(LuaString::as_bytes);
+            return proxy
+                .concat(
+                    lua,
+                    sep_bytes.as_deref().unwrap_or(&[]),
+                    start,
+                    end,
+                    memory_limit,
+                )
+                .map(Value::String);
+        }
+        raw_concat.call::<Value>(args)
+    })?;
     table.raw_set("concat", concat)?;
 
     let raw_find: Function = orig_table.get("find")?;

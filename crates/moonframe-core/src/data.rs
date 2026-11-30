@@ -240,6 +240,9 @@ impl Budget {
             Data::Map(entries) => {
                 let mut out = BTreeMap::new();
                 for (key, value) in entries {
+                    if matches!(value, Data::Nil) {
+                        continue;
+                    }
                     if key.len() > MAX_STRING {
                         return Err(cx.fail(format!("a key longer than {MAX_STRING} bytes")));
                     }

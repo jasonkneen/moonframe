@@ -17,7 +17,7 @@ impl Read for ListScrollTo {
                 to: row(value, cx)?,
                 seq: Data::Nil,
             }),
-            Value::Table(_) => {
+            value if crate::read::is_table_like(value) => {
                 let fields = Fields::read(value, cx, &[&["row", "y", "seq"]])?;
                 let to = match (fields.raw("row"), fields.number("y", Y)?) {
                     (Some(value), None) => row(value, &cx.key("row"))?,

@@ -565,3 +565,231 @@ return mod {
         "expected read-only error in: {text}"
     );
 }
+
+#[test]
+fn growing_app_collections_work_transparently_in_view_readers() {
+    let source = r#"
+return mod {
+  view = function(_, app)
+    if not app.history then return ui.text("loading") end
+    return ui.column {
+      ui.input {
+        id = "prompt",
+        history = app.history,
+        keys = app.input_keys,
+      },
+      ui.markdown {
+        text = "see [home](https://example.com)",
+        tooltips = app.tooltips,
+      },
+      ui.row {
+        class = app.classes,
+        style = app.row_style,
+        keys = app.row_keys,
+        scroll_to = app.scroll_to,
+        ui.button { label = "Send", msg = app.payload },
+      },
+      ui.list {
+        id = "items",
+        count = 3,
+        row_height = 20,
+        scroll_to = app.list_scroll_to,
+        row = function(i) return ui.text(`row {i}`) end,
+      },
+      ui.document {
+        html = "<p>hello</p>",
+        scroll_to = app.doc_scroll_to,
+      },
+      ui.revision_timeline {
+        entries = app.revisions,
+      },
+      ui.map {
+        center = app.center,
+        pins = app.pins,
+      },
+      ui.text(ui.t("greeting", app.word_args)),
+    }
+  end,
+}"#;
+    let dir = app(&[("app", source)]);
+    let mut workspace = Workspace::open(dir.path(), false);
+    assert!(
+        workspace.problems().is_empty(),
+        "{:?}",
+        workspace.problems()
+    );
+
+    let publish_all = |workspace: &mut Workspace, count: usize| {
+        let history: Vec<Data> = (1..=count)
+            .map(|i| Data::from(format!("cmd {i}")))
+            .collect();
+        let tooltips = Data::Map(
+            (1..=count)
+                .map(|i| {
+                    (
+                        format!("https://example.com/{i}"),
+                        Data::from(format!("tip {i}")),
+                    )
+                })
+                .collect(),
+        );
+        let payload = Data::List((1..=count as i64).map(Data::Integer).collect());
+        let revisions: Vec<Data> = (1..=count)
+            .map(|i| {
+                Data::map([
+                    ("id", Data::from(format!("r{i}"))),
+                    ("label", Data::from(format!("Rev {i}"))),
+                ])
+            })
+            .collect();
+        let pins: Vec<Data> = (1..=count)
+            .map(|i| {
+                Data::map([
+                    ("lat", Data::Number(37.0 + (i as f64) * 0.001)),
+                    ("lon", Data::Number(-122.0)),
+                ])
+            })
+            .collect();
+        // Put 70 nil padding keys on small maps when count > 64 so they become DataProxy too.
+        let with_optional_proxy = |mut map: std::collections::BTreeMap<String, Data>| {
+            if count > 64 {
+                for i in 0..70 {
+                    map.insert(format!("_nil_{i:02}"), Data::Nil);
+                }
+            }
+            Data::Map(map)
+        };
+        let input_keys = with_optional_proxy(
+            [("up".to_owned(), Data::from("prev"))]
+                .into_iter()
+                .collect(),
+        );
+        let row_keys = with_optional_proxy(
+            [("cmd-k".to_owned(), Data::from("palette"))]
+                .into_iter()
+                .collect(),
+        );
+        let row_style = with_optional_proxy(
+            [
+                (
+                    "padding".to_owned(),
+                    Data::map([("x", Data::Integer(8)), ("y", Data::Integer(4))]),
+                ),
+                (
+                    "radius".to_owned(),
+                    Data::List(vec![Data::Integer(4), Data::Integer(8)]),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let scroll_to = with_optional_proxy(
+            [
+                ("y".to_owned(), Data::Integer(120)),
+                ("seq".to_owned(), Data::Integer(1)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let list_scroll_to = with_optional_proxy(
+            [
+                ("row".to_owned(), Data::Integer(2)),
+                ("seq".to_owned(), Data::Integer(1)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let doc_scroll_to = with_optional_proxy(
+            [
+                ("y".to_owned(), Data::Integer(240)),
+                ("seq".to_owned(), Data::Integer(1)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let word_args = with_optional_proxy(
+            [
+                ("name".to_owned(), Data::from("Ada")),
+                ("count".to_owned(), Data::Integer(2)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let classes = Data::List(
+            (1..=count.min(100))
+                .map(|i| Data::from(format!("c-{i}")))
+                .collect(),
+        );
+        let center = Data::List(vec![Data::Number(37.79), Data::Number(-122.40)]);
+
+        workspace.set_host("history", Data::List(history));
+        workspace.set_host("input_keys", input_keys);
+        workspace.set_host("tooltips", tooltips);
+        workspace.set_host("classes", classes);
+        workspace.set_host("row_style", row_style);
+        workspace.set_host("row_keys", row_keys);
+        workspace.set_host("scroll_to", scroll_to);
+        workspace.set_host("list_scroll_to", list_scroll_to);
+        workspace.set_host("doc_scroll_to", doc_scroll_to);
+        workspace.set_host("payload", payload);
+        workspace.set_host("revisions", Data::List(revisions));
+        workspace.set_host("center", center);
+        workspace.set_host("pins", Data::List(pins));
+        workspace.set_host("word_args", word_args);
+    };
+
+    // Under EAGER_BUDGET (<= 64): plain Lua tables.
+    publish_all(&mut workspace, 10);
+    assert!(
+        workspace.problems().is_empty(),
+        "<=64 problems: {:?}",
+        workspace.problems()
+    );
+    let Some(Node::Stack(small_col)) = workspace.slot("app").unwrap().view() else {
+        panic!("expected column");
+    };
+    let Node::Input(small_input) = &small_col.children[0] else {
+        panic!("expected input");
+    };
+    assert_eq!(small_input.history.len(), 10);
+
+    // Above EAGER_BUDGET (> 64): every collection is a DataProxy userdata and must read seamlessly.
+    publish_all(&mut workspace, 80);
+    assert!(
+        workspace.problems().is_empty(),
+        ">64 problems: {:?}",
+        workspace.problems()
+    );
+    let Some(Node::Stack(big_col)) = workspace.slot("app").unwrap().view() else {
+        panic!("expected column");
+    };
+    let Node::Input(big_input) = &big_col.children[0] else {
+        panic!("expected input");
+    };
+    assert_eq!(big_input.history.len(), 80);
+    assert_eq!(big_input.history[0], "cmd 1");
+    assert_eq!(big_input.history[79], "cmd 80");
+    assert_eq!(big_input.keys.len(), 1);
+
+    let Node::Markdown(md) = &big_col.children[1] else {
+        panic!("expected markdown");
+    };
+    assert_eq!(md.tooltips.len(), 80);
+
+    let Node::Stack(row) = &big_col.children[2] else {
+        panic!("expected row");
+    };
+    assert_eq!(row.look.class.len(), 80);
+    assert!(row.scroll_to.is_some());
+    assert_eq!(row.keys.0.len(), 1);
+
+    let Node::RevisionTimeline(timeline) = &big_col.children[5] else {
+        panic!("expected timeline");
+    };
+    assert_eq!(timeline.entries.len(), 80);
+
+    let Node::Map(map) = &big_col.children[6] else {
+        panic!("expected map");
+    };
+    assert_eq!(map.pins.len(), 80);
+}
