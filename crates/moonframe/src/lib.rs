@@ -48,9 +48,11 @@ mod demos;
 mod diagram;
 mod dock;
 mod doctor;
+mod drop_corner;
 #[cfg(all(test, unix, feature = "markdown"))]
 mod e2e;
 mod embed;
+mod front_selection;
 mod gallery;
 pub mod gestures;
 mod history;

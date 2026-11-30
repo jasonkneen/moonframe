@@ -314,7 +314,7 @@ local function handle(state: State, msg: any): { any }?
 		state.copied = false
 		state.next_req += 1
 		local req_id = `feedback:{state.next_req}`
-		state.pending[req_id] = { following = nil, quiet = msg.quiet == true }
+		state.pending[req_id] = { following = nil :: string?, quiet = msg.quiet == true }
 		local sends: { any } = {
 			{
 				to = "provider:acp",

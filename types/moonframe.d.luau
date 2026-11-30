@@ -2430,6 +2430,26 @@ export type PickMsg = {
 	folder: string?,
 }
 
+-- What `{ to = "app:selection", msg = ... }` asks (macOS): what the app in
+-- front has selected, read as a person copies it (⌘C, the pasteboard put
+-- back as it was) or else through Accessibility. The mod hears `reply` back
+-- with `app` (`name`, `bundle`, `pid`), `title` (its window's), `url` (a
+-- browser's page or a document's file), `text`, `html`, `rtf` and `via`
+-- (`"copy"` or `"accessibility"`; none when nothing was selected), or with
+-- `error`. Needs the Accessibility permission (`app:accessibility`).
+export type SelectionMsg = {
+	reply: Data,
+}
+
+-- What `{ to = "app:accessibility", msg = ... }` asks: whether this app may
+-- read other apps (macOS's Accessibility permission), the system's prompt
+-- shown first with `prompt = true`. The mod hears `reply` back with
+-- `trusted`.
+export type AccessibilityMsg = {
+	prompt: boolean?,
+	reply: Data,
+}
+
 -- What `{ to = "app:capture", msg = ... }` asks: the area of the screen the
 -- user picks with the system's crosshair (macOS), kept as a PNG in the image
 -- cache, and with `text` the words read in it on this machine. The mod hears
@@ -2490,6 +2510,17 @@ export type HotkeyMsg = {
 	keys: string,
 	msg: Data?,
 	to: string?,
+	release: boolean?,
+}
+
+-- What `{ to = "app:corner", msg = ... }` claims (macOS): a screen corner
+-- that opens the mod `window` there when the pointer rests in it a moment or
+-- a drag (a file, some text) reaches it. `at` is "top-left", "top-right",
+-- "bottom-left", "bottom-right" or "auto" (the first Hot Corners and other
+-- mods leave free). `{ release = true }` gives it back.
+export type CornerMsg = {
+	at: ("top-left" | "top-right" | "bottom-left" | "bottom-right" | "auto")?,
+	window: string?,
 	release: boolean?,
 }
 
@@ -2575,8 +2606,8 @@ export type DevtoolsMsg =
 -- in the Dock, changed at once until the app quits; macOS only),
 -- `"app:notify"` (`msg` a `NotifyMsg`), `"app:pick"` (`msg` a `PickMsg`),
 -- `"app:edit"` (`msg` an `EditMsg`), `"app:window"` (`msg` a `WindowMsg`),
--- `"app:devtools"` (`msg` a `DevtoolsMsg`), `"app:capture"` (`msg` a `CaptureMsg`), `"app:share"` (`msg` a `ShareMsg`), `"app:status-item"` (`msg` a
--- `StatusItemMsg`), `"app:hotkey"` (`msg` a `HotkeyMsg`), `"app:pdf"` (`msg` a `PdfMsg`), `"app:text"` (`msg` a `TextMsg`) and `"app:open"` (`msg` a web address, opened in the system's browser, or one `mailto:` address without headers, opened in its mail app).
+-- `"app:devtools"` (`msg` a `DevtoolsMsg`), `"app:capture"` (`msg` a `CaptureMsg`), `"app:share"` (`msg` a `ShareMsg`), `"app:selection"` (`msg` a `SelectionMsg`), `"app:accessibility"` (`msg` an `AccessibilityMsg`), `"app:status-item"` (`msg` a
+-- `StatusItemMsg`), `"app:hotkey"` (`msg` a `HotkeyMsg`), `"app:corner"` (`msg` a `CornerMsg`), `"app:pdf"` (`msg` a `PdfMsg`), `"app:text"` (`msg` a `TextMsg`) and `"app:open"` (`msg` a web address, opened in the system's browser, or one `mailto:` address without headers, opened in its mail app).
 export type Send = {
 	to: string,
 	msg: Data,

@@ -159,11 +159,53 @@ pub struct ModWindowSize {
     pub traffic_lights: Option<(f32, f32)>,
 }
 
-/// Where a mod's window opens: on which screen, and whether it fills it.
+/// Where a mod's window opens: on which screen, whether it fills it, and
+/// at which of its corners (else centered).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WindowPlace {
     pub display: Option<Display>,
     pub fullscreen: bool,
+    pub corner: Option<ScreenCorner>,
+}
+
+/// A corner of a screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenCorner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl ScreenCorner {
+    pub const ALL: [Self; 4] = [
+        Self::TopLeft,
+        Self::TopRight,
+        Self::BottomLeft,
+        Self::BottomRight,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::TopLeft => "top-left",
+            Self::TopRight => "top-right",
+            Self::BottomLeft => "bottom-left",
+            Self::BottomRight => "bottom-right",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|corner| corner.name() == name)
+    }
+
+    /// Whether it is at the top of the screen, and at its left.
+    pub fn top(self) -> bool {
+        matches!(self, Self::TopLeft | Self::TopRight)
+    }
+
+    pub fn left(self) -> bool {
+        matches!(self, Self::TopLeft | Self::BottomLeft)
+    }
 }
 
 /// A screen a window can ask for.
@@ -249,6 +291,7 @@ impl Read for ModWindowSize {
             place: WindowPlace {
                 display,
                 fullscreen,
+                corner: None,
             },
             titlebar: fields.get("titlebar")?.unwrap_or_default(),
             traffic_lights: traffic_lights(&fields, cx)?,

@@ -311,12 +311,17 @@ moonframe-frames   = { optional = true, workspace = true }
 # `ui.browser`'s keys and clipping: a key monitor and the view a page sits in.
 block2.workspace = true
 objc2.workspace  = true
-objc2-app-kit    = { features = ["NSAppearance", "NSBezierPath", "NSBitmapImageRep", "NSButton", "NSButtonCell", "NSCell", "NSColor", "NSControl", "NSDockTile", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSImageView", "NSMenu", "NSMenuItem", "NSPanel", "NSPrintInfo", "NSPrintOperation", "NSRunningApplication", "NSSavePanel", "NSScreen", "NSSharingService", "NSSound", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWindow", "block2"], workspace = true }
-objc2-foundation = { features = ["NSArray", "NSGeometry", "NSNotification", "NSOperation", "NSURL", "NSValue"], workspace = true }
+objc2-app-kit    = { features = ["NSAppearance", "NSBezierPath", "NSBitmapImageRep", "NSButton", "NSButtonCell", "NSCell", "NSColor", "NSControl", "NSDockTile", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSImageView", "NSMenu", "NSMenuItem", "NSPanel", "NSPasteboard", "NSPasteboardItem", "NSPrintInfo", "NSPrintOperation", "NSRunningApplication", "NSSavePanel", "NSScreen", "NSSharingService", "NSSound", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWindow", "NSWorkspace", "block2"], workspace = true }
+objc2-foundation = { features = ["NSArray", "NSData", "NSDictionary", "NSGeometry", "NSNotification", "NSOperation", "NSPropertyList", "NSURL", "NSValue"], workspace = true }
 # Finding the AppKit window a trackpad gesture happened in.
 raw-window-handle.workspace = true
 # `app:notify`: system notifications, and hearing their clicks.
 objc2-user-notifications.workspace = true
+# `app:selection`: the front app's selection, through a copy it is sent and
+# its Accessibility elements.
+objc2-application-services.workspace = true
+objc2-core-foundation.workspace      = true
+objc2-core-graphics.workspace        = true
 # `app:capture`'s text: Vision's on-device recognition.
 objc2-vision.workspace = true
 objc2-web-kit          = { features = ["WKContentRuleList", "WKContentRuleListStore", "WKContentWorld", "WKFrameInfo", "WKNavigation", "WKNavigationDelegate", "WKPreferences", "WKSnapshotConfiguration", "WKUserContentController", "WKUserScript", "WKWebViewConfiguration", "WKWebpagePreferences", "WKWebsiteDataStore", "block2"], optional = true, workspace = true }

@@ -13,7 +13,7 @@ use {
         component::{ActiveTheme as _, Root},
         *,
     },
-    moonframe_core::{Display, ModWindowSize, Titlebar},
+    moonframe_core::{Display, ModWindowSize, ScreenCorner, Titlebar},
     std::rc::Rc,
 };
 
@@ -49,8 +49,19 @@ impl ModWindow {
             .map(|screen| (f32::from(screen.width), f32::from(screen.height)));
         let hidden = sizing.titlebar == Titlebar::Hidden;
         let (opens, smallest) = fitted(sizing, screen);
+        let opens = size(px(opens.0), px(opens.1));
+        let cornered = sizing
+            .place
+            .corner
+            .zip(display.clone().or_else(|| cx.primary_display()));
         let display_id = display.map(|display| display.id());
-        let bounds = Bounds::centered(display_id, size(px(opens.0), px(opens.1)), cx);
+        let (display_id, bounds) = match cornered {
+            Some((corner, screen)) => (
+                Some(screen.id()),
+                at_corner(screen.visible_bounds(), opens, corner),
+            ),
+            None => (display_id, Bounds::centered(display_id, opens, cx)),
+        };
         let options = WindowOptions {
             focus: !crate::background(),
             display_id,
@@ -178,6 +189,26 @@ fn chosen(wanted: Option<Display>, cx: &App) -> Option<Rc<dyn PlatformDisplay>> 
     }
 }
 
+/// A window of `size` in the `corner` of a screen's `visible` part (without
+/// the menu bar and the Dock), a little in from its edges.
+fn at_corner(visible: Bounds<Pixels>, size: Size<Pixels>, corner: ScreenCorner) -> Bounds<Pixels> {
+    let margin = px(crate::drop_corner::MARGIN);
+    let x = if corner.left() {
+        visible.origin.x + margin
+    } else {
+        visible.origin.x + visible.size.width - size.width - margin
+    };
+    let y = if corner.top() {
+        visible.origin.y + margin
+    } else {
+        visible.origin.y + visible.size.height - size.height - margin
+    };
+    Bounds {
+        origin: point(x, y),
+        size,
+    }
+}
+
 /// The size a mod's window opens at and its smallest, as `sizing` asks,
 /// kept within a `screen` of that size as the main window is.
 fn fitted(sizing: ModWindowSize, screen: Option<(f32, f32)>) -> ((f32, f32), (f32, f32)) {
@@ -201,7 +232,30 @@ fn fitted(sizing: ModWindowSize, screen: Option<(f32, f32)>) -> ((f32, f32), (f3
 
 #[cfg(test)]
 mod tests {
-    use super::{MIN_SIZE, ModWindowSize, SIZE, fitted};
+    use {
+        super::{MIN_SIZE, ModWindowSize, SIZE, ScreenCorner, at_corner, fitted},
+        gpui_kit::{Bounds, point, px, size},
+    };
+
+    #[test]
+    fn a_window_opens_in_a_corner_of_the_screens_visible_part() {
+        // A screen right of the primary one, under a 25 pt menu bar.
+        let visible = Bounds {
+            origin: point(px(1440.), px(25.)),
+            size: size(px(1920.), px(1055.)),
+        };
+        let window = size(px(400.), px(300.));
+        let origin = |corner| at_corner(visible, window, corner).origin;
+        assert_eq!(origin(ScreenCorner::TopLeft), point(px(1448.), px(33.)));
+        assert_eq!(
+            origin(ScreenCorner::BottomRight),
+            point(px(2952.), px(772.))
+        );
+        assert_eq!(
+            at_corner(visible, window, ScreenCorner::TopRight).size,
+            window
+        );
+    }
 
     #[test]
     fn an_explicit_minimum_grows_the_default_opening_size() {

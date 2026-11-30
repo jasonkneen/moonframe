@@ -49,6 +49,7 @@ use {crate::terminal::Terminals, listeners::wake_on_output};
 mod acting;
 mod appearance;
 mod capturing;
+mod corners;
 mod devtools;
 mod dialogs;
 mod entries;
@@ -73,7 +74,8 @@ mod pdfs;
 mod picking;
 mod problems;
 mod quick_inspect;
-mod reloading;
+mod requests;
+mod selecting;
 mod sharing;
 mod text;
 mod toasts;
@@ -498,18 +500,7 @@ impl MoonframeApp {
             ),
         ]);
         self.workspace.set_appearance(self.look.appearance, fields);
-        // Drawn again in the new look, a view may have moved an instance
-        // to another window, which heard it and sent on: pass that on once
-        // this update is over.
-        if self.workspace.has_outgoing() {
-            let id = self.id;
-            cx.defer(move |cx| {
-                let app = hub::every(cx).into_iter().find(|app| app.read(cx).id == id);
-                if let Some(app) = app {
-                    app.update(cx, |app, cx| app.flush("theme", cx));
-                }
-            });
-        }
+        self.flush_after_look(cx);
     }
 
     /// Makes the window light, dark, or follow the system, keeping the
@@ -839,90 +830,78 @@ impl MoonframeApp {
 
     /// Plays what the mod `from` asked for: a file in the app's folders
     /// (as `ui.image` finds one), or the chime.
-    fn play(&mut self, from: &str, sound: &Sound) {
-        let file = match sound {
-            Sound::Chime => None,
-            Sound::File(src) => {
-                let Some(file) = self.mod_file(from, src, crate::alerts::MAX_SOUND_BYTES) else {
-                    self.workspace.refuse(
-                        from,
-                        Error::new(format!(
-                            "`app:sound`: no sound file `{src}` of at most 2 MiB in the app's folders"
-                        )),
-                    );
-                    return;
-                };
-                Some(file)
-            },
-        };
-        if let Err(problem) = self.alerts.play(file.as_deref()) {
-            tracing::warn!("{from}: {problem}");
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        crate::render::images::forget();
+        self.workspace.reload();
+        self.forward("reload", cx);
+        let before = std::mem::replace(&mut self.asked, self.workspace.chrome());
+        if self.asked != before && self.asked != self.chrome {
+            tracing::warn!(
+                "main.luau asks for {:?}; the window keeps {:?} until the app restarts",
+                self.asked,
+                self.chrome
+            );
+            self.show_toast("The window's title bar changes when the app restarts", cx);
         }
+        bind_menu_keys(self.workspace.menus(), cx);
+        crate::host_menus::install(self.workspace.menus(), cx);
+        self.apply_theme(cx);
+        report(&self.workspace);
+        self.live.reloaded(self._watcher.is_some());
+        cx.notify();
     }
 
-    /// Does one thing the mod `from` asked of the app.
-    fn request(
-        &mut self,
-        from: &str,
-        request: Request,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match request {
-            Request::Command(Command::Inspect) => self.inspect_for(from, cx),
-            Request::Command(Command::Reload) => {
-                // At most one a second, however mods ask.
-                let now = std::time::Instant::now();
-                if self
-                    .requested_reload
-                    .is_some_and(|at| now.duration_since(at) < Duration::from_secs(1))
-                {
-                    tracing::warn!(
-                        "{from}: reloads asked for less than a second apart are ignored"
-                    );
-                    return;
-                }
-                self.requested_reload = Some(now);
-                self.reload(cx);
-            },
-            Request::Command(command) => self.run(command, window, cx),
-            Request::Appearance(appearance) => self.set_appearance(appearance, cx),
-            Request::Sound(sound) => self.play(from, &sound),
-            Request::Icon(icon) => self.show_icon(from, &icon),
-            Request::Pick(pick) => self.pick(from, pick, cx),
-            Request::Edit(edit) => {
-                if let Err(problem) = self.inputs.edit(from, &edit, window, cx) {
-                    self.workspace
-                        .refuse(from, Error::new(format!("`app:edit`: {problem}")));
-                }
-            },
-            Request::Window(request) => self.window_request(from, request, cx),
-            Request::Guard(request) => self.guard_request(from, request, window, cx),
-            Request::Awake(request) => self.awake_request(from, request, cx),
-            Request::Dock(dock) => self.dock_request(from, &dock),
-            Request::Restart(name) => self.restart_provider(from, &name, cx),
-            Request::Devtools(request) => self.devtools_request(from, request, cx),
-            Request::Share(request) => self.share_request(from, request, window, cx),
-            Request::Capture(request) => self.capture_request(from, request, cx),
-            Request::StatusItem(request) => self.status_item_request(from, request, cx),
-            Request::Hotkey(request) => self.hotkey_request(from, request, cx),
-            Request::Pdf(request) => self.pdf_request(from, request, cx),
-            Request::Text(request) => self.text_request(from, request, cx),
-            Request::Open(url) => {
-                if self.alerts.may_open() {
-                    cx.open_url(&url);
-                } else {
-                    tracing::warn!("{from}: `app:open` asked too often; {url} not opened");
-                }
-            },
-            Request::Notify(notification) => self.notify_request(from, notification, cx),
-            Request::AskToNotify => self.ask_to_notify(from),
-            Request::Theme { light, dark } => {
-                if let Err(problem) = self.set_themes(light.as_deref(), dark.as_deref(), cx) {
-                    self.workspace
-                        .refuse(from, Error::new(format!("`app:theme`: {problem}")));
-                }
-            },
+    /// Lays the app over `layers` (with its entries) from now on, rather
+    /// than over the layers its folders give.
+    #[cfg(feature = "capture")]
+    pub(crate) fn keep_layers(&mut self, layers: Roots) {
+        self.layers = Some(layers);
+    }
+
+    /// Lays the app over again when the installed packages change: mods
+    /// and providers that stay keep running, and the new folders are
+    /// watched. False if the layers are the same.
+    fn reload_packages(&mut self, cx: &mut Context<Self>) -> bool {
+        let base = self.layers.clone().unwrap_or_else(|| self.folders.roots());
+        let roots = self.hub.read(cx).entry_roots(base);
+        if &roots == self.workspace.roots() {
+            return false;
         }
+        tracing::info!("packages changed: {roots}");
+        crate::render::images::forget();
+        self.workspace.set_roots(roots.clone());
+        self.forward("packages", cx);
+        self.rewatch(cx);
+        bind_menu_keys(self.workspace.menus(), cx);
+        crate::host_menus::install(self.workspace.menus(), cx);
+        self.apply_theme(cx);
+        report(&self.workspace);
+        self.live.reloaded(self._watcher.is_some());
+        self.reload_providers(Some(roots), cx);
+        true
+    }
+
+    /// Restarts the providers whose folders changed, rebuilding wasm ones,
+    /// and stops sharing the data of providers that are gone, in every
+    /// window; from `roots` instead, if given.
+    fn reload_providers(&mut self, roots: Option<Roots>, cx: &mut Context<Self>) {
+        let gone = self.hub.update(cx, |hub, _| hub.reload_providers(roots));
+        for name in &gone {
+            self.workspace.clear_host(name, None);
+        }
+        cx.notify();
+        let me = self.id;
+        cx.defer(move |cx| {
+            for app in hub::every(cx) {
+                app.update(cx, |app, cx| {
+                    if app.id != me {
+                        for name in &gone {
+                            app.workspace.clear_host(name, None);
+                        }
+                        cx.notify();
+                    }
+                });
+            }
+        });
     }
 }

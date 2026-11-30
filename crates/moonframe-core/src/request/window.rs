@@ -31,19 +31,25 @@ pub enum WindowRequest {
     Close(String),
 }
 
+/// `name`, when it is a mod a window can show: not the shell, which is the
+/// main window.
+pub(super) fn mod_window(name: &str) -> Result<String, String> {
+    if name == SHELL {
+        Err("the shell is the main window, not a mod's".to_owned())
+    } else if crate::entries::module_name(name) {
+        Ok(name.to_owned())
+    } else {
+        Err(format!("`{name}` is not a mod's name (a-z, 0-9, - and _)"))
+    }
+}
+
 /// `"<mod>"`, `{ open = "<mod>", send = <msg>, display = "external",
 /// fullscreen = true }` or `{ close = "<mod>" }`.
 pub(super) fn window(msg: &Data) -> Result<WindowRequest, Error> {
     let fail = |problem: &str| Error::new(format!("`{APP}window`: {problem}"));
     let usage = "takes \"<mod>\", { open = \"<mod>\", send = <msg> } or { close = \"<mod>\" }";
     let name = |value: &Data| match value {
-        Data::String(name) if name == SHELL => {
-            Err(fail("the shell is the main window, not a mod's"))
-        },
-        Data::String(name) if crate::entries::module_name(name) => Ok(name.clone()),
-        Data::String(name) => Err(fail(&format!(
-            "`{name}` is not a mod's name (a-z, 0-9, - and _)"
-        ))),
+        Data::String(name) => mod_window(name).map_err(|problem| fail(&problem)),
         _ => Err(fail(usage)),
     };
     let fields = match msg {
@@ -94,6 +100,7 @@ pub(super) fn window(msg: &Data) -> Result<WindowRequest, Error> {
     let place = (display.is_some() || fullscreen.is_some()).then_some(WindowPlace {
         display,
         fullscreen: fullscreen.unwrap_or(false),
+        corner: None,
     });
     match (fields.get("open"), fields.get("close")) {
         (Some(open), None) => Ok(WindowRequest::Open {

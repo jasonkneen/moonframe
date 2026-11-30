@@ -106,7 +106,10 @@ impl MoonframeApp {
                 .min_size
                 .map(|min| (min.0.min(size.0), min.1.min(size.1)));
         }
-        if sizing.place != moonframe_core::WindowPlace::default()
+        // A corner is the app's own placing (`app:corner`), not a mod's
+        // choice of screen.
+        if sizing.place.corner.is_none()
+            && sizing.place != moonframe_core::WindowPlace::default()
             && !self.built_with(name, cfg!(feature = "displays"), "displays")
         {
             sizing.place = moonframe_core::WindowPlace::default();

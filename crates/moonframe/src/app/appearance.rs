@@ -75,6 +75,21 @@ impl Look {
 }
 
 impl MoonframeApp {
+    /// Drawn again in a new look, a view may have moved an instance to
+    /// another window, which heard it and sent on: passes that on once
+    /// this update is over.
+    pub(super) fn flush_after_look(&self, cx: &mut App) {
+        if self.workspace.has_outgoing() {
+            let id = self.id;
+            cx.defer(move |cx| {
+                let app = hub::every(cx).into_iter().find(|app| app.read(cx).id == id);
+                if let Some(app) = app {
+                    app.update(cx, |app, cx| app.flush("theme", cx));
+                }
+            });
+        }
+    }
+
     /// Has the other main windows look as this one does now.
     pub(super) fn share_look(&self, cx: &mut Context<Self>) {
         let (me, look) = (self.id, self.look);

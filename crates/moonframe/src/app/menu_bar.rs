@@ -9,12 +9,12 @@
 //! loads.
 
 use {
-    super::*,
+    super::{corners, *},
     crate::{
         hotkeys,
         status_item::{self, Icon, Line, Look},
     },
-    moonframe_core::{Hotkey, StatusEntry, StatusIcon, StatusItem, StatusLook},
+    moonframe_core::{CornerRequest, Hotkey, StatusEntry, StatusIcon, StatusItem, StatusLook},
     std::collections::BTreeSet,
 };
 
@@ -127,16 +127,18 @@ impl MoonframeApp {
     ) {
         let items = status_item::owners();
         let holders = hotkeys::owners();
-        if items.is_empty() && holders.is_empty() {
+        let corners = corners::owners();
+        if items.is_empty() && holders.is_empty() && corners.is_empty() {
             return;
         }
         let sweep = Sweep {
-            gone: self.gone(items.iter().chain(&holders), cx),
+            gone: self.gone(items.iter().chain(&holders).chain(&corners), cx),
             reloaded: reloaded.map(|requests| Reloaded {
                 // Loaded again here without a problem, so its `init` ran.
                 renewed: items
                     .iter()
                     .chain(&holders)
+                    .chain(&corners)
                     .filter(|owner| {
                         self.workspace
                             .slot(owner)
@@ -155,6 +157,7 @@ impl MoonframeApp {
         if hotkeys::forget(|owner, keys| sweep.takes_hotkey(owner, keys)) {
             share_hotkeys(cx);
         }
+        corners::forget(|owner| sweep.takes_corner(owner));
     }
 
     /// Which of `owners` no main window has: a mod or an instance mounted
@@ -214,6 +217,13 @@ impl Sweep<'_> {
         self.gone.contains(owner)
             || self.not_asked_again(owner, |request| {
                 matches!(request, Request::Hotkey(Hotkey::Claim { keys: asked, .. }) if asked == keys)
+            })
+    }
+
+    fn takes_corner(&self, owner: &str) -> bool {
+        self.gone.contains(owner)
+            || self.not_asked_again(owner, |request| {
+                matches!(request, Request::Corner(CornerRequest::Claim { .. }))
             })
     }
 

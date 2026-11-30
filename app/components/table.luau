@@ -63,7 +63,7 @@ return component {
 	when = "Tabular data with several aligned fields per row: devices, processes, files, runs; an admin list (audit log, orders) as `bordered` and `checkable`, with `filter-dropdown`s over it and `pagination` under it. For one field per row use `list`; for pull requests use `pr-row`; for label/value pairs use `key-values`.",
 	props = {
 		["columns"] = "list of { key, title, width (px; else it grows), align (left|center|right), mono, muted, sortable }",
-		["rows"] = "list of maps: `id` plus a value per column key; a value may be a string, a number or an element. An `id` that can be a key (a plain string or a whole number) keeps its row in place, scrolled down, as rows arrive above it",
+		["rows"] = "list of maps: `id` plus a value per column key; a value may be a string, a number or an element. A row's `key`, else its `id`, that can be a key (a plain string or a whole number, 1 to 64 of a-z A-Z 0-9 - _, unique) keeps it in place, scrolled down, as rows arrive above it; give `key` when ids carry other characters (`open:docs/a.md`), as `select` and `selected` still use the id",
 		["selected"] = "id of the selected row",
 		["sort"] = "key of the sorted column (shows an arrow)",
 		["descending"] = "the sort arrow points down",
@@ -297,19 +297,27 @@ table_view {
 			return ui.row { class = "table-marker", float = if after then "bottom" else "top", height = 2 }
 		end
 
-		-- A row's `key`, its id when it can be one (a plain string or a whole
-		-- number) and no row before had it: the body keeps the first row
-		-- showing in place by it as rows arrive or move above.
+		-- A row's `key`: its own `key` when it gives one that can be a key (a
+		-- plain string or a whole number) and no row before had, else its id
+		-- when that can be one. The body keeps the first row showing in place
+		-- by it as rows arrive or move above; `select` and `selected` stay
+		-- the id's, so an id of any characters (a path) still keeps its row.
 		local keyed: { [string]: boolean } = {}
-		local function row_key(id: any): string?
-			local text = if type(id) == "string"
-				then id
-				elseif type(id) == "number" and id == math.floor(id) then tostring(id)
+		local function as_key(value: any): string?
+			local text = if type(value) == "string"
+				then value
+				elseif type(value) == "number" and value == math.floor(value) then tostring(value)
 				else nil
 			if text == nil or #text == 0 or #text > 64 or keyed[text] or not string.match(text, "^[%w_%-]+$") then
 				return nil
 			end
-			keyed[text] = true
+			return text
+		end
+		local function row_key(row: any): string?
+			local text = as_key(row.key) or as_key(row.id)
+			if text then
+				keyed[text] = true
+			end
 			return text
 		end
 
@@ -343,7 +351,7 @@ table_view {
 			end
 			return ui.row {
 				class = classes,
-				key = row_key(row.id),
+				key = row_key(row),
 				shrink = false,
 				align = "center",
 				height = if listed then row_height else nil,

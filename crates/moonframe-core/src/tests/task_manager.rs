@@ -530,7 +530,7 @@ return mod {{
 }
 
 #[test]
-fn a_tables_rows_are_keyed_by_their_ids_when_they_can_be() {
+fn a_tables_rows_are_keyed_by_their_own_keys_or_their_ids() {
     let (_dir, workspace) = fixture(
         r#"
 local table_view = use "table"
@@ -539,6 +539,12 @@ return mod {
     return table_view { height = 300, columns = { { key = "a" } }, rows = {
       { id = "acme-1", a = "a" }, { id = 7, a = "b" }, { id = "acme-1", a = "c" },
       { id = "two words", a = "d" }, { id = 1.5, a = "e" }, { a = "f" },
+      -- Their own keys, beside ids that can't be keys.
+      { id = "open:docs/a.md", key = "doc-a", a = "g" },
+      { id = "open:docs/b.md", key = 12, a = "h" },
+      -- A key that can't be one, or is taken: the id, when it can be.
+      { id = "acme-2", key = "doc a", a = "i" },
+      { id = "open:docs/c.md", key = "doc-a", a = "j" },
     } }
   end,
 }"#,
@@ -559,7 +565,29 @@ return mod {
         })
         .collect();
     // A repeated id keys only its first row; one that can't be a key, none.
-    assert_eq!(keys, [Some("acme-1"), Some("7"), None, None, None, None]);
+    assert_eq!(keys, [
+        Some("acme-1"),
+        Some("7"),
+        None,
+        None,
+        None,
+        None,
+        Some("doc-a"),
+        Some("12"),
+        Some("acme-2"),
+        None,
+    ]);
+    // A row keyed by its own key still sends its id.
+    let Node::Stack(keyed) = &body.children[6] else {
+        panic!("not a row")
+    };
+    assert_eq!(
+        keyed.action,
+        Some(Action::Send {
+            to: None,
+            msg: Data::map([("select", "open:docs/a.md".into())]),
+        })
+    );
 }
 
 #[test]
