@@ -6,3 +6,7 @@ keep     = ["feedback"]
 name     = "commonplace"
 requires = []
 title    = "Commonplace"
+
+[release]
+cask        = "moonframe-commonplace"
+description = "Second brain of markdown notes, sources and a wiki an LLM keeps"
