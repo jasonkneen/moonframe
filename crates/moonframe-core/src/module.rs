@@ -17,11 +17,13 @@ use {
         cell::RefCell,
         collections::{BTreeMap, BTreeSet},
         rc::Rc,
+        sync::Arc,
     },
 };
 
-/// What a view gets as `app`, by key.
-pub(crate) type AppData = BTreeMap<String, Data>;
+/// What a view gets as `app`, by key. Each slice lives behind an [`Arc`] so
+/// unchanged host data is cloned and compared in O(1) across renders.
+pub(crate) type AppData = BTreeMap<String, Arc<Data>>;
 
 /// The keys of `app` a view read: it is drawn again only when one of
 /// them changes. Going through all of `app` reads every key.
@@ -56,8 +58,9 @@ impl Lens {
             if let Reads::Keys(keys) = &mut *seen.borrow_mut() {
                 keys.insert(name.clone());
             }
-            let value = match from.borrow().get(&name) {
-                Some(data) => data.to_lua(lua)?,
+            let data = from.borrow().get(&name).cloned();
+            let value = match data {
+                Some(data) => crate::data::proxy::to_lua(&data, lua)?,
                 None => Value::Nil,
             };
             // Read once per view: the next read finds it in place.
@@ -67,9 +70,10 @@ impl Lens {
         let (from, seen) = (app.clone(), reads.clone());
         let iter = lua.create_function(move |lua, table: Table| {
             *seen.borrow_mut() = Reads::All;
-            for (name, data) in from.borrow().iter() {
+            let current = from.borrow().clone();
+            for (name, data) in current.iter() {
                 if table.raw_get::<Value>(name.as_str())?.is_nil() {
-                    table.raw_set(name.as_str(), data.to_lua(lua)?)?;
+                    table.raw_set(name.as_str(), crate::data::proxy::to_lua(data, lua)?)?;
                 }
             }
             let next = lua.globals().get::<Function>("next")?;

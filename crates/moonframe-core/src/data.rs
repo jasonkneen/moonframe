@@ -2,7 +2,10 @@
 //! carried over a reload. Free of functions, userdata, and cycles, and
 //! bounded, so a module cannot hand the host something it cannot keep.
 
+// keep-sorted start
 mod luau;
+pub(crate) mod proxy;
+// keep-sorted end
 
 use {
     crate::{
@@ -192,7 +195,64 @@ impl Budget {
             },
             Value::Table(table) if table.raw_len() > 0 => self.list(table, cx, depth),
             Value::Table(table) => self.map(table, cx, depth),
+            Value::UserData(ud) => {
+                if let Ok(proxy) = ud.borrow::<proxy::DataProxy>() {
+                    return match proxy.data() {
+                        Some(data) => self.copy_data(data, cx, depth),
+                        None => Ok(Data::Nil),
+                    };
+                }
+                Err(cx.fail(format!("a {} cannot leave its module", value.type_name())))
+            },
             other => Err(cx.fail(format!("a {} cannot leave its module", other.type_name()))),
+        }
+    }
+
+    /// Reads an already-validated [`Data`] node (from a [`proxy::DataProxy`])
+    /// while enforcing the same depth, entry, and byte budgets as Lua tables.
+    fn copy_data(&mut self, data: &Data, cx: &Cx, depth: usize) -> Result<Data, Error> {
+        match data {
+            Data::Nil => Ok(Data::Nil),
+            Data::Bool(value) => Ok(Data::Bool(*value)),
+            Data::Integer(value) => Ok(Data::Integer(*value)),
+            Data::Number(value) => Ok(Data::Number(*value)),
+            Data::String(value) => {
+                if value.len() > MAX_STRING {
+                    return Err(cx.fail(format!("a string longer than {MAX_STRING} bytes")));
+                }
+                self.spend(value.len(), cx)?;
+                Ok(Data::String(value.clone()))
+            },
+            Data::List(_) | Data::Map(_) if depth == MAX_DEPTH => {
+                Err(cx.fail(format!("nested deeper than {MAX_DEPTH}")))
+            },
+            Data::List(items) => {
+                let mut out = Vec::with_capacity(items.len().min(MAX_ENTRIES));
+                for (index, item) in items.iter().enumerate() {
+                    self.entries += 1;
+                    if self.entries > MAX_ENTRIES {
+                        return Err(cx.fail(format!("more than {MAX_ENTRIES} values")));
+                    }
+                    out.push(self.copy_data(item, &cx.index(index + 1), depth + 1)?);
+                }
+                Ok(Data::List(out))
+            },
+            Data::Map(entries) => {
+                let mut out = BTreeMap::new();
+                for (key, value) in entries {
+                    if key.len() > MAX_STRING {
+                        return Err(cx.fail(format!("a key longer than {MAX_STRING} bytes")));
+                    }
+                    self.spend(key.len(), cx)?;
+                    self.entries += 1;
+                    if self.entries > MAX_ENTRIES {
+                        return Err(cx.fail(format!("more than {MAX_ENTRIES} values")));
+                    }
+                    let val = self.copy_data(value, &cx.key(key), depth + 1)?;
+                    out.insert(key.clone(), val);
+                }
+                Ok(Data::Map(out))
+            },
         }
     }
 

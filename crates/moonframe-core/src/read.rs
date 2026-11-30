@@ -10,7 +10,7 @@ pub(crate) use fields::Fields;
 
 use {
     crate::{Error, style::Names},
-    mlua::{Function, Table, Value},
+    mlua::{Function, ObjectLike, Table, Value},
     std::{fmt::Display, ops::RangeInclusive},
 };
 
@@ -183,34 +183,76 @@ impl<T: Read> Read for Option<T> {
 /// `cond and ui.text "..."`.
 impl<T: Read> Read for Vec<T> {
     fn read(value: &Value, cx: &Cx) -> Result<Self, Error> {
-        let Value::Table(table) = value else {
-            return Err(cx.fail("expected a list"));
-        };
-        list(table)?
-            .iter()
-            .enumerate()
-            .map(|(index, item)| T::read(item, &cx.index(index + 1)))
-            .collect()
+        match value {
+            Value::Table(table) => list(table)?
+                .iter()
+                .enumerate()
+                .map(|(index, item)| T::read(item, &cx.index(index + 1)))
+                .collect(),
+            Value::UserData(ud) => {
+                let len = {
+                    let Ok(proxy) = ud.borrow::<crate::data::proxy::DataProxy>() else {
+                        return Err(cx.fail("expected a list"));
+                    };
+                    match proxy.data() {
+                        Some(crate::Data::List(items)) => items.len(),
+                        _ => return Err(cx.fail("expected a list")),
+                    }
+                };
+                if len > MAX_ITEMS {
+                    return Err(Error::new(format!("more than {MAX_ITEMS} list positions")));
+                }
+                let mut items = Vec::new();
+                for index in 1..=len {
+                    match ud.get::<Value>(index)? {
+                        Value::Nil | Value::Boolean(false) => {},
+                        item => items.push(T::read(&item, &cx.index(items.len() + 1))?),
+                    }
+                }
+                Ok(items)
+            },
+            _ => Err(cx.fail("expected a list")),
+        }
     }
 }
 
 /// A table of string keys, such as a component's `props`.
 impl<T: Read> Read for std::collections::BTreeMap<String, T> {
     fn read(value: &Value, cx: &Cx) -> Result<Self, Error> {
-        let Value::Table(table) = value else {
-            return Err(cx.fail("expected a table of named values"));
-        };
-        let mut map = Self::new();
-        for pair in table.pairs::<Value, Value>() {
-            let (key, value) = pair?;
-            let Value::String(key) = key else {
-                return Err(cx.fail("expected string keys"));
-            };
-            let key = key.to_string_lossy();
-            let read = T::read(&value, &cx.key(&key))?;
-            map.insert(key, read);
+        match value {
+            Value::Table(table) => {
+                let mut map = Self::new();
+                for pair in table.pairs::<Value, Value>() {
+                    let (key, value) = pair?;
+                    let Value::String(key) = key else {
+                        return Err(cx.fail("expected string keys"));
+                    };
+                    let key = key.to_string_lossy();
+                    let read = T::read(&value, &cx.key(&key))?;
+                    map.insert(key, read);
+                }
+                Ok(map)
+            },
+            Value::UserData(ud) => {
+                let keys: Vec<String> = {
+                    let Ok(proxy) = ud.borrow::<crate::data::proxy::DataProxy>() else {
+                        return Err(cx.fail("expected a table of named values"));
+                    };
+                    match proxy.data() {
+                        Some(crate::Data::Map(entries)) => entries.keys().cloned().collect(),
+                        _ => return Err(cx.fail("expected a table of named values")),
+                    }
+                };
+                let mut map = Self::new();
+                for key in keys {
+                    let item = ud.get::<Value>(key.as_str())?;
+                    let read = T::read(&item, &cx.key(&key))?;
+                    map.insert(key, read);
+                }
+                Ok(map)
+            },
+            _ => Err(cx.fail("expected a table of named values")),
         }
-        Ok(map)
     }
 }
 
