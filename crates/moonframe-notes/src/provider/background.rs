@@ -335,8 +335,11 @@ fn execute_scan(
         let expected_ref = Arc::clone(&expected);
         let ready = Arc::clone(links_ready);
         let applied = writer.write_low_labeled("scan_removed", move |index| {
-            ready.store(false, Ordering::Release);
-            index.apply_chunk_guarded(&[], &chunk, &[], &expected_ref, false)
+            let applied = index.apply_chunk_guarded(&[], &chunk, &[], &expected_ref, false)?;
+            if applied > 0 {
+                ready.store(false, Ordering::Release);
+            }
+            Ok(applied)
         })?;
         unresolved_written |= applied > 0;
         applied_total += applied;
@@ -365,8 +368,11 @@ fn execute_scan(
         let expected_ref = Arc::clone(&expected);
         let ready = Arc::clone(links_ready);
         let applied = writer.write_low_labeled("scan_chunk", move |index| {
-            ready.store(false, Ordering::Release);
-            index.apply_chunk_guarded(&chunk, &[], &[], &expected_ref, false)
+            let applied = index.apply_chunk_guarded(&chunk, &[], &[], &expected_ref, false)?;
+            if applied > 0 {
+                ready.store(false, Ordering::Release);
+            }
+            Ok(applied)
         })?;
         unresolved_written |= applied > 0;
         applied_total += applied;
@@ -446,8 +452,11 @@ fn execute_refresh(
         let expected_ref = Arc::clone(&expected);
         let ready = Arc::clone(links_ready);
         applied_total += writer.write_low_labeled("watch_refresh_removed", move |index| {
-            ready.store(false, Ordering::Release);
-            index.apply_chunk_guarded(&[], &chunk, &[], &expected_ref, false)
+            let applied = index.apply_chunk_guarded(&[], &chunk, &[], &expected_ref, false)?;
+            if applied > 0 {
+                ready.store(false, Ordering::Release);
+            }
+            Ok(applied)
         })?;
     }
     let mut iter = changed.into_iter().peekable();
@@ -459,8 +468,11 @@ fn execute_refresh(
         let expected_ref = Arc::clone(&expected);
         let ready = Arc::clone(links_ready);
         applied_total += writer.write_low_labeled("watch_refresh_chunk", move |index| {
-            ready.store(false, Ordering::Release);
-            index.apply_chunk_guarded(&chunk, &[], &[], &expected_ref, false)
+            let applied = index.apply_chunk_guarded(&chunk, &[], &[], &expected_ref, false)?;
+            if applied > 0 {
+                ready.store(false, Ordering::Release);
+            }
+            Ok(applied)
         })?;
     }
     if cancel.load(Ordering::Acquire) {
