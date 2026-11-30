@@ -34,6 +34,7 @@ const APPS = [
   ["storefront","Storefront","a store's admin with its audit log"],
   ["folio","Folio","a quiet place to write, with focus mode"],
   ["orbit","Orbit","a task workspace with connected boards, lists, calendars and timelines"],
+  ["chorus","Chorus","a team chat with channels, threads and voice huddles"],
 ];
 // The apps that ship on their own (a [release] table in their moonframe.toml),
 // each a Homebrew cask moonframe-<id> and an asset of the apps-v release.
