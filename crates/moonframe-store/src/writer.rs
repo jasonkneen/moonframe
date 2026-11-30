@@ -283,10 +283,15 @@ fn run_writer(mut connection: Connection, writes: &Receiver<Write>, shutdown: &S
         }
 
         if let Some(path) = &wal_path {
-            let should_checkpoint = if (pending_wrap
-                && commits_since_stat >= WAL_STAT_INTERVAL_COMMITS)
-                || bytes_since_checkpoint >= WAL_CHECKPOINT_BYTES
-            {
+            let should_checkpoint = if pending_wrap {
+                if commits_since_stat >= WAL_STAT_INTERVAL_COMMITS {
+                    commits_since_stat = 0;
+                    bytes_since_stat = 0;
+                    true
+                } else {
+                    false
+                }
+            } else if bytes_since_checkpoint >= WAL_CHECKPOINT_BYTES {
                 commits_since_stat = 0;
                 bytes_since_stat = 0;
                 true

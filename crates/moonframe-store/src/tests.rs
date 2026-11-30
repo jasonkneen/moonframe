@@ -432,6 +432,50 @@ fn small_writes_after_threshold_checkpoint_do_not_recheckpoint_every_batch() {
 }
 
 #[test]
+fn blocked_threshold_checkpoint_respects_retry_interval() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("blocked_cp.sqlite");
+    let store = Store::open(&path).unwrap();
+    store.save_state("mod:seed", &Data::from("v1"));
+    store.flush();
+
+    // Pin an older WAL snapshot so PASSIVE checkpoints cannot complete wrapping.
+    let pinned = Connection::open_with_flags(
+        &path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .unwrap();
+    pinned
+        .execute_batch("BEGIN DEFERRED; SELECT count(*) FROM state;")
+        .unwrap();
+
+    // Push past 3 MiB in one burst to enter `pending_wrap = true`.
+    let big = Data::String("c".repeat(64 * 1024));
+    for i in 0..56 {
+        store.save_state(&format!("mod:fill-{i}"), &big);
+    }
+    store.flush();
+    store.flush();
+    let baseline_cp = store.passive_checkpoint_count();
+    assert!(baseline_cp > 0);
+
+    // 8 small batches while still pinned should retry at most every 4 batches
+    // (2 retries), never on every single batch.
+    for i in 0..8 {
+        store.save_state("mod:small", &Data::Integer(i));
+        store.flush();
+    }
+    store.flush();
+    let extra_cps = store.passive_checkpoint_count() - baseline_cp;
+    assert!(
+        extra_cps <= 2,
+        "blocked checkpoint retries must respect the 4-commit interval (got {extra_cps} extra checkpoints for 8 batches)"
+    );
+
+    pinned.execute_batch("COMMIT;").unwrap();
+}
+
+#[test]
 fn clean_shutdown_drains_queued_writes_and_truncates_wal() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("shutdown_truncate.sqlite");
