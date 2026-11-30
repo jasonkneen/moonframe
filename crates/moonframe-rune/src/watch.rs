@@ -135,9 +135,16 @@ impl Ui {
                 .into_iter()
                 .filter(|name| !running.names().any(|now| now == name.as_str()))
                 .collect();
+            let forgot = gone
+                .iter()
+                .any(|name| self.run_states.remove(name).is_some());
+            let states = moonframe_core::Data::Map(self.run_states.clone());
             let mut workspace = self.workspace_mut();
             for name in &gone {
                 workspace.clear_host(name, None);
+            }
+            if forgot {
+                workspace.set_host("providers", states);
             }
         }
         modules || providers

@@ -63,6 +63,7 @@ mod outbox;
 mod portable;
 mod process;
 pub mod program;
+mod run_state;
 mod running;
 #[cfg(all(unix, feature = "socket"))]
 mod socket;
@@ -94,6 +95,7 @@ pub use {
 
 #[cfg(feature = "tokio")]
 pub use capability::AsyncHostCapability;
+pub use run_state::{RunState, State as RunStage, Why as RunEnd};
 
 use {
     fingerprint::Fingerprint,
@@ -137,6 +139,8 @@ pub enum Event {
     /// The provider stopped or could not start; it shares nothing until it
     /// is reloaded.
     Failed { provider: String, problem: Error },
+    /// How the provider stands now, for `app.providers.<name>`.
+    State { provider: String, state: RunState },
     /// A native provider's message for the mod `to`: a reply to an action.
     Sent {
         provider: String,
@@ -596,6 +600,7 @@ impl Providers {
                     if stale {
                         continue;
                     }
+                    run_state::not_started(&self.events, &name, &problem.to_string());
                     (self.events)(Event::Failed {
                         provider: name,
                         problem,
@@ -719,15 +724,18 @@ impl Providers {
                         ready: context.ready.clone(),
                         left,
                     };
+                    context.starting();
                     match context.manifest.kind {
                         Kind::Wasm => wasm::run(&context),
                         Kind::Process { .. } => process::run(&context),
                         #[cfg(all(unix, feature = "socket"))]
                         Kind::Socket { .. } => socket::run(&context),
                         #[cfg(not(all(unix, feature = "socket")))]
-                        Kind::Socket { .. } => {
-                            context.fail("socket providers need the `socket` feature, on Unix");
-                        },
+                        Kind::Socket { .. } => context.ended(
+                            "socket providers need the `socket` feature, on Unix",
+                            RunEnd::Failed,
+                            false,
+                        ),
                         Kind::Native => native::run(&context, native),
                         Kind::Static { .. } => fixed::run(&context),
                     }
@@ -745,10 +753,14 @@ impl Providers {
                         leaving,
                     });
                 },
-                Err(error) => (self.events)(Event::Failed {
-                    provider: name,
-                    problem: Error::new(format!("cannot start a thread: {error}")),
-                }),
+                Err(error) => {
+                    let problem = format!("cannot start a thread: {error}");
+                    run_state::not_started(&self.events, &name, &problem);
+                    (self.events)(Event::Failed {
+                        provider: name,
+                        problem: Error::new(problem),
+                    });
+                },
             }
         }
     }
@@ -918,6 +930,9 @@ mod entry_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod link_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod run_state_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;

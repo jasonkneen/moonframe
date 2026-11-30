@@ -57,6 +57,8 @@ pub(crate) struct Hub {
     providers: Providers,
     /// How each process or socket provider's link stands: `app.links`.
     links: BTreeMap<String, Data>,
+    /// How each provider's run stands: `app.providers`.
+    run_states: BTreeMap<String, Data>,
     /// The last of each `app.<key>` shared app-wide.
     latest: BTreeMap<String, Data>,
     /// The main windows, the one active last first.
@@ -94,7 +96,7 @@ pub(super) struct Joined {
 }
 
 /// What a provider event does in one window.
-enum Delivery {
+pub(super) enum Delivery {
     Share(String, Data),
     Failed(String, Error),
     Send { from: String, to: String, msg: Data },
@@ -161,6 +163,7 @@ impl Hub {
             Self {
                 providers,
                 links: BTreeMap::new(),
+                run_states: BTreeMap::new(),
                 latest: last_crash().into_iter().collect(),
                 windows: Vec::new(),
                 next: 0,
@@ -248,8 +251,12 @@ impl Hub {
     }
 
     /// Restarts the providers whose folders changed (from `roots`, if
-    /// given); the names of those that are gone.
-    pub(super) fn reload_providers(&mut self, roots: Option<Roots>) -> Vec<String> {
+    /// given); the names of those that are gone, and `app.providers`
+    /// shared again without them.
+    pub(super) fn reload_providers(
+        &mut self,
+        roots: Option<Roots>,
+    ) -> (Vec<String>, Vec<(WeakEntity<MoonframeApp>, Delivery)>) {
         let before: Vec<String> = self.providers.names().map(str::to_owned).collect();
         match roots {
             Some(roots) => self.providers.set_roots(roots),
@@ -259,10 +266,17 @@ impl Hub {
             .into_iter()
             .filter(|name| !self.providers.names().any(|now| now == name.as_str()))
             .collect();
+        let mut forgot = false;
         for name in &gone {
             self.latest.remove(name);
+            forgot |= self.run_states.remove(name).is_some();
         }
-        gone
+        let shared = if forgot {
+            self.share("providers".to_owned(), Data::Map(self.run_states.clone()))
+        } else {
+            Vec::new()
+        };
+        (gone, shared)
     }
 
     /// Starts the provider `name` again (`app:restart`, or Retry).
@@ -289,6 +303,15 @@ impl Hub {
             Event::Link { provider, link } => {
                 self.links.insert(provider, link.data());
                 self.share("links".to_owned(), Data::Map(self.links.clone()))
+            },
+            // Shared only as it changes: a static provider's re-read is no news.
+            Event::State { provider, state } => {
+                let data = state.data();
+                if self.run_states.get(&provider) == Some(&data) {
+                    return Vec::new();
+                }
+                self.run_states.insert(provider, data);
+                self.share("providers".to_owned(), Data::Map(self.run_states.clone()))
             },
             Event::Failed { provider, problem } => {
                 tracing::warn!("provider {provider}: {problem}");
@@ -343,7 +366,7 @@ impl Hub {
 
 /// Does what provider events do in each window, once the hub is free:
 /// a window hearing one sends providers its mods' messages through it.
-fn deliver(deliveries: Vec<(WeakEntity<MoonframeApp>, Delivery)>, cx: &mut App) {
+pub(super) fn deliver(deliveries: Vec<(WeakEntity<MoonframeApp>, Delivery)>, cx: &mut App) {
     for (app, delivery) in deliveries {
         let _ = app.update(cx, |app, cx| match delivery {
             Delivery::Share(key, data) => app.published(&key, data, cx),

@@ -110,6 +110,7 @@ impl crate::Context {
     pub(crate) fn status(&self, state: EntryState, error: Option<String>) {
         if state == EntryState::Ok {
             self.ready.store(true, std::sync::atomic::Ordering::Release);
+            self.running();
         }
         if let Some(report) = &self.statuses {
             report(moonframe_core::entries::EntryStatus {

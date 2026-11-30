@@ -1707,6 +1707,20 @@ export type ProviderLink = {
 	dropped: number,
 }
 
+-- How a provider's run stands, in `app.providers`: `starting`, `running`,
+-- `restarting` (it ended and starts again by itself after a wait: a process
+-- with `restart = "on-failure"`, a socket provider's program gone) or
+-- `stopped` (it ended and stays gone until `app:restart` or a reload). One
+-- that ended says `why`: `exited` (its program left, its connection
+-- closed), `trapped` (a Wasm trap, a native provider's panic or error, while
+-- running) or `failed` (it never ran: a build, a missing program, a bad
+-- manifest), and `reason`, what it said.
+export type ProviderRun = {
+	state: "starting" | "running" | "restarting" | "stopped",
+	why: ("exited" | "trapped" | "failed")?,
+	reason: string?,
+}
+
 -- How `app:awake` stands, in `app.awake`.
 export type AwakeState = {
 	-- Whether the system agreed to stay awake.
@@ -2324,6 +2338,8 @@ export type App = {
 	displays: { DisplayInfo }?,
 	-- Each process or socket provider that has had something to report.
 	links: { [string]: ProviderLink }?,
+	-- Each provider that has started since the app did, by name.
+	providers: { [string]: ProviderRun }?,
 	-- Nil until a mod first asks `app:awake`.
 	awake: AwakeState?,
 	-- Whether the user lets the app post notifications (`app:notify`);

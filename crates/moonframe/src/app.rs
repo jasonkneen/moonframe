@@ -885,13 +885,14 @@ impl MoonframeApp {
     /// and stops sharing the data of providers that are gone, in every
     /// window; from `roots` instead, if given.
     fn reload_providers(&mut self, roots: Option<Roots>, cx: &mut Context<Self>) {
-        let gone = self.hub.update(cx, |hub, _| hub.reload_providers(roots));
+        let (gone, shared) = self.hub.update(cx, |hub, _| hub.reload_providers(roots));
         for name in &gone {
             self.workspace.clear_host(name, None);
         }
         cx.notify();
         let me = self.id;
         cx.defer(move |cx| {
+            hub::deliver(shared, cx);
             for app in hub::every(cx) {
                 app.update(cx, |app, cx| {
                     if app.id != me {
