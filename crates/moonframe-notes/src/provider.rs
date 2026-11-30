@@ -33,8 +33,11 @@
 
 // keep-sorted start
 mod actions;
+mod background;
 mod enhance;
 mod save;
+mod search;
+mod session;
 #[cfg(test)]
 mod tests;
 mod views;
@@ -42,13 +45,14 @@ mod watch;
 // keep-sorted end
 
 use {
-    crate::Vault,
+    background::BackgroundEvent,
     moonframe_core::Data,
-    moonframe_providers::{Handle, Native, profile, to_json},
+    moonframe_providers::{Handle, Native, Origin, profile, to_json},
     save::Pending,
     serde_json::{Value, json},
+    session::VaultSession,
     std::{
-        collections::{BTreeMap, HashMap},
+        collections::{BTreeMap, BTreeSet, HashMap},
         env, fs,
         path::{Path, PathBuf},
         sync::{Arc, Mutex},
@@ -85,10 +89,12 @@ pub(crate) struct ImportState {
 
 #[derive(Default)]
 pub(crate) struct Provider {
-    vault: Option<Vault>,
+    vault: Option<VaultSession>,
     watch: Option<Watch>,
     reason: Option<String>,
     indexing: bool,
+    scan_pending: bool,
+    scan_in_flight: bool,
     /// Bumped each time the index changes.
     version: u64,
     views: BTreeMap<(String, String), View>,
@@ -150,16 +156,18 @@ impl Provider {
             .get("index")
             .and_then(Value::as_str)
             .map(expand);
-        let opened = match &index {
-            Some(index) => Vault::open_with_index(&root, index),
-            None => Vault::open(&root),
-        };
+        let canonical = root.canonicalize().unwrap_or_else(|_| root.clone());
+        let index_file = index.unwrap_or_else(|| crate::default_index(&canonical));
+        let opened = VaultSession::open(&root, &index_file);
         match opened {
             Ok(vault) => {
                 self.watch = Watch::start(vault.root()).ok();
                 self.vault = Some(vault);
                 self.reason = None;
                 self.indexing = true;
+                self.scan_pending = true;
+                self.scan_in_flight = false;
+                self.scanned = None;
                 if keep {
                     remember(host, &root);
                 }
@@ -172,7 +180,9 @@ impl Provider {
         let Some(vault) = &self.vault else {
             return json!({ "available": false, "reason": self.reason.clone().unwrap_or_else(|| "no vault".to_string()) });
         };
-        let index = vault.index();
+        let Some(index) = vault.reader() else {
+            return json!({ "available": false, "reason": "no index" });
+        };
         let count = |folder: &str| index.count(folder).unwrap_or(0);
         let today = self.today();
         let import = self
@@ -215,16 +225,37 @@ impl Provider {
         let Some(vault) = &self.vault else {
             return;
         };
+        let Some(index) = vault.reader() else {
+            return;
+        };
+        let origin = if only.is_some() {
+            host.origin()
+        } else {
+            Origin::default()
+        };
         for (key, view) in self.views.iter_mut() {
             if only.is_some_and(|only| only != key) {
                 continue;
             }
+            let kind = view.query.get("kind").and_then(Value::as_str).unwrap_or("");
+            if kind == "search" {
+                let force_send = view.sent.is_none();
+                view.sent = Some(String::new());
+                vault.submit_search(
+                    view.owner.clone(),
+                    view.id.clone(),
+                    &view.query,
+                    host.clone(),
+                    origin,
+                    force_send,
+                );
+                continue;
+            }
             let started = Instant::now();
-            let answer = match views::run(vault, &view.query, &today) {
+            let answer = match views::run(vault.root(), index, &view.query, &today) {
                 Ok(data) => data,
                 Err(problem) => json!({ "error": problem.to_string() }),
             };
-            let kind = view.query.get("kind").and_then(Value::as_str).unwrap_or("");
             slow(
                 "view",
                 &format!("{}/{} {kind}", view.owner, view.id),
@@ -315,42 +346,73 @@ impl Native for Provider {
 impl Provider {
     fn tick_inner(&mut self, host: &Handle) {
         let mut changed = false;
-        if self.indexing {
-            self.indexing = false;
-            if let Some(vault) = &mut self.vault {
-                if let Err(problem) = vault.scan() {
-                    host.fail(format!("indexing: {problem}"));
-                }
-                self.scanned = Some(Instant::now());
+        if self.scan_pending
+            && let Some(vault) = &self.vault
+        {
+            self.scan_pending = false;
+            self.scan_in_flight = true;
+            vault.request_scan(true);
+        }
+        let events = self
+            .vault
+            .as_ref()
+            .map(VaultSession::drain_background)
+            .unwrap_or_default();
+        for event in events {
+            match event {
+                BackgroundEvent::ScanFinished {
+                    initial,
+                    changed: scan_changed,
+                    error,
+                } => {
+                    self.scan_in_flight = false;
+                    self.scanned = Some(Instant::now());
+                    if initial {
+                        self.indexing = false;
+                        changed = true;
+                    }
+                    if let Some(problem) = error {
+                        host.fail(format!("indexing: {problem}"));
+                    }
+                    if scan_changed {
+                        changed = true;
+                    }
+                },
+                BackgroundEvent::RefreshFinished {
+                    changed: refresh_changed,
+                } => {
+                    if refresh_changed {
+                        changed = true;
+                    }
+                },
             }
-            changed = true;
         }
         changed |= self.flush(host, false);
         // Past midnight: today's views (the journal, Today) move on.
         if self.day != self.today() {
             changed = true;
         }
-        let mut rescan = self.scanned.is_some_and(|at| at.elapsed() >= RESCAN);
-        if let (Some(watch), Some(vault)) = (&self.watch, &mut self.vault) {
+        let mut rescan =
+            !self.scan_in_flight && self.scanned.is_some_and(|at| at.elapsed() >= RESCAN);
+        if let (Some(watch), Some(vault)) = (&self.watch, &self.vault) {
             let seen = watch.drain();
             rescan |= seen.rescan;
-            for path in &seen.notes {
-                if self.pending.keys().any(|(_, pending)| pending == path) {
-                    continue;
-                }
-                if vault.refresh(path).is_ok() {
-                    changed = true;
+            if rescan {
+                self.scan_in_flight = true;
+                vault.request_scan(false);
+            } else {
+                let paths: BTreeSet<String> = seen
+                    .notes
+                    .into_iter()
+                    .filter(|path| !self.pending.keys().any(|(_, pending)| pending == path))
+                    .collect();
+                if !paths.is_empty() {
+                    vault.request_refresh(paths);
                 }
             }
-        }
-        if rescan && let Some(vault) = &mut self.vault {
-            if vault
-                .scan()
-                .is_ok_and(|report| report.parsed + report.removed > 0)
-            {
-                changed = true;
-            }
-            self.scanned = Some(Instant::now());
+        } else if rescan && let Some(vault) = &self.vault {
+            self.scan_in_flight = true;
+            vault.request_scan(false);
         }
         if self.import_finished(host) {
             changed = true;
@@ -396,7 +458,11 @@ impl Provider {
             return;
         }
         if let Some(id) = message.get("unwatch").and_then(Value::as_str) {
-            self.views.remove(&(from.to_string(), id.to_string()));
+            let key = (from.to_string(), id.to_string());
+            self.views.remove(&key);
+            if let Some(vault) = &self.vault {
+                vault.cancel_search(&key);
+            }
             return;
         }
         let reply = message.get("id").cloned().unwrap_or(Value::Null);
@@ -578,8 +644,9 @@ impl Provider {
             .vault
             .as_ref()
             .is_some_and(|vault| target_vault.as_deref() == Some(vault.root()));
-        if same_vault && let Some(vault) = &mut self.vault {
-            let _ = vault.scan();
+        if same_vault && let Some(vault) = &self.vault {
+            self.scan_in_flight = true;
+            vault.request_scan(false);
         }
         same_vault
     }
@@ -587,7 +654,7 @@ impl Provider {
 
 /// Logs how long `what` took: at debug always, at info past 30 ms, so a
 /// slow step shows without asking (`RUST_LOG=commonplace=debug` for all).
-fn slow(what: &str, detail: &str, started: Instant) {
+pub(super) fn slow(what: &str, detail: &str, started: Instant) {
     let took = started.elapsed();
     let ms = took.as_secs_f64() * 1000.0;
     if took >= Duration::from_millis(30) {
@@ -601,6 +668,18 @@ fn send(host: &Handle, to: &str, value: Value) {
     match moonframe_providers::from_json(&value) {
         Ok(data) => host.send(to, data),
         Err(problem) => host.send(
+            to,
+            moonframe_providers::from_json(&json!({ "error": problem.to_string() }))
+                .unwrap_or_default(),
+        ),
+    }
+}
+
+pub(super) fn send_to_origin(host: &Handle, origin: Origin, to: &str, value: Value) {
+    match moonframe_providers::from_json(&value) {
+        Ok(data) => host.send_to_origin(origin, to, data),
+        Err(problem) => host.send_to_origin(
+            origin,
             to,
             moonframe_providers::from_json(&json!({ "error": problem.to_string() }))
                 .unwrap_or_default(),

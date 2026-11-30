@@ -51,6 +51,18 @@ fn view(seen: &Seen, to: &str, id: &str) -> Option<Value> {
     last(seen, to, |msg| msg["view"] == id).map(|msg| msg["data"].clone())
 }
 
+/// Ticks the provider until its asynchronous initial background scan finishes.
+fn wait_ready(provider: &mut Provider, host: &Handle, seen: &Seen) {
+    for _ in 0..200 {
+        provider.tick(host);
+        if last(seen, "app", |msg| msg["status"] == "ready").is_some() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("provider never became ready");
+}
+
 #[test]
 fn views_follow_saves_captures_and_edits_made_elsewhere() {
     let temp = tempfile::tempdir().unwrap();
@@ -58,7 +70,7 @@ fn views_follow_saves_captures_and_edits_made_elsewhere() {
     let (host, seen) = host(&root);
     let mut provider = Provider::default();
     provider.start(&host).unwrap();
-    provider.tick(&host);
+    wait_ready(&mut provider, &host, &seen);
     let summary = last(&seen, "app", |_| true).unwrap();
     assert_eq!(summary["available"], true);
     assert_eq!(summary["status"], "ready");
@@ -172,7 +184,7 @@ fn a_missing_vault_is_made_with_the_starting_layout() {
     let (host, seen) = host(&root);
     let mut provider = Provider::default();
     provider.start(&host).unwrap();
-    provider.tick(&host);
+    wait_ready(&mut provider, &host, &seen);
     assert!(root.join("AGENTS.md").is_file() && root.join("journal").is_dir());
     let summary = last(&seen, "app", |_| true).unwrap();
     assert_eq!(summary["counts"]["notes"], 1);
@@ -184,7 +196,7 @@ fn started(root: &Path) -> (Provider, Handle, Seen) {
     let (host, seen) = host(root);
     let mut provider = Provider::default();
     provider.start(&host).unwrap();
-    provider.tick(&host);
+    wait_ready(&mut provider, &host, &seen);
     (provider, host, seen)
 }
 
@@ -237,7 +249,7 @@ fn a_save_is_news_to_every_editor_but_the_one_that_made_it() {
     let (mut provider, host, seen) = started(&root);
     let path = "notes/Welcome.md";
     fs::write(root.join(path), "one\n\ntwo\n\nthree\n").unwrap();
-    provider.vault.as_mut().unwrap().refresh(path).unwrap();
+    provider.vault.as_ref().unwrap().refresh_high(path).unwrap();
     for layout in ["library", "workspace"] {
         ask(
             &mut provider,
@@ -379,7 +391,7 @@ fn todays_views_move_on_at_midnight() {
     let mut provider = Provider::default();
     provider.clock = Some("2026-11-10".to_string());
     provider.start(&host).unwrap();
-    provider.tick(&host);
+    wait_ready(&mut provider, &host, &seen);
     ask(
         &mut provider,
         &host,
