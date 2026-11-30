@@ -94,9 +94,19 @@ fn walk(root: &Path) -> Vec<(String, PathBuf, i64, i64)> {
     out
 }
 
-/// Brings `index` in step with every file under `root`.
-pub(crate) fn scan(root: &Path, index: &mut Index) -> Result<Report, Error> {
-    let known: HashMap<String, Stamp> = index.stamps()?.into_iter().collect();
+/// Parsed diff between a vault on disk and a previous stamp snapshot.
+pub(crate) struct ScanBatch {
+    pub report: Report,
+    pub changed: Vec<(Note, Stamp)>,
+    pub removed: Vec<String>,
+    pub touched: Vec<(String, Stamp)>,
+    #[cfg(feature = "provider")]
+    pub expected_hashes: HashMap<String, Option<String>>,
+}
+
+/// Walks `root` and parses changed files on every core without holding any
+/// SQLite connection or lock.
+pub(crate) fn prepare_scan(root: &Path, known: HashMap<String, Stamp>) -> ScanBatch {
     let files = walk(root);
     let mut report = Report {
         files: files.len(),
@@ -143,22 +153,81 @@ pub(crate) fn scan(root: &Path, index: &mut Index) -> Result<Report, Error> {
     }
     report.parsed = changed.len();
     report.removed = removed.len();
-    index.apply(&changed, &removed, &touched)?;
     report.skipped.sort();
-    Ok(report)
+    #[cfg(feature = "provider")]
+    let expected_hashes = {
+        let mut expected_hashes =
+            HashMap::with_capacity(changed.len() + removed.len() + touched.len());
+        for (note, _) in &changed {
+            expected_hashes.insert(
+                note.path.clone(),
+                known.get(&note.path).map(|stamp| stamp.hash.clone()),
+            );
+        }
+        for path in &removed {
+            expected_hashes.insert(
+                path.clone(),
+                known.get(path).map(|stamp| stamp.hash.clone()),
+            );
+        }
+        for (path, _) in &touched {
+            expected_hashes.insert(
+                path.clone(),
+                known.get(path).map(|stamp| stamp.hash.clone()),
+            );
+        }
+        expected_hashes
+    };
+    ScanBatch {
+        report,
+        changed,
+        removed,
+        touched,
+        #[cfg(feature = "provider")]
+        expected_hashes,
+    }
+}
+
+/// Brings `index` in step with every file under `root`.
+pub(crate) fn scan(root: &Path, index: &mut Index) -> Result<Report, Error> {
+    let known: HashMap<String, Stamp> = index.stamps()?.into_iter().collect();
+    let batch = prepare_scan(root, known);
+    index.apply(&batch.changed, &batch.removed, &batch.touched)?;
+    Ok(batch.report)
+}
+
+/// Reads and parses a set of vault paths in parallel without holding SQLite.
+pub(crate) fn prepare_refresh_batch(
+    root: &Path,
+    paths: &[String],
+) -> (Vec<(Note, Stamp)>, Vec<String>) {
+    let mut to_read = Vec::new();
+    let mut removed = Vec::new();
+    for relative in paths {
+        let file = root.join(relative);
+        if !is_note(relative) || !file.is_file() {
+            removed.push(relative.clone());
+        } else if let Some((mtime, size)) = stamp_of(&file) {
+            to_read.push((relative.clone(), file, mtime, size));
+        } else {
+            removed.push(relative.clone());
+        }
+    }
+    let mut changed = Vec::new();
+    for result in read_all(to_read) {
+        match result {
+            Read::Note(note, stamp) => changed.push((*note, stamp)),
+            Read::Skipped(path) => removed.push(path),
+        }
+    }
+    (changed, removed)
 }
 
 /// Reads and indexes one file again (after a write or a watcher's event).
 /// A file gone, too large or not a note is removed from the index.
 pub(crate) fn refresh(root: &Path, index: &mut Index, relative: &str) -> Result<(), Error> {
-    let file = root.join(relative);
-    if !is_note(relative) || !file.is_file() {
-        return index.apply(&[], &[relative.to_string()], &[]);
-    }
-    match read_one(relative.to_string(), &file) {
-        Read::Note(note, stamp) => index.apply(&[(*note, stamp)], &[], &[]),
-        Read::Skipped(path) => index.apply(&[], &[path], &[]),
-    }
+    let (changed, removed) = prepare_refresh_batch(root, &[relative.to_string()]);
+    index.apply(&changed, &removed, &[])
 }
 
 enum Read {

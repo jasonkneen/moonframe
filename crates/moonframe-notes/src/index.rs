@@ -17,9 +17,63 @@ pub use query::{
 use {
     crate::{Error, parse::Note, text},
     resolve::Resolver,
-    rusqlite::{Connection, OptionalExtension, Transaction, params},
-    std::{collections::HashSet, path::Path},
+    rusqlite::{
+        Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+    },
+    std::{
+        collections::HashSet,
+        path::{Path, PathBuf},
+        time::{Duration, Instant},
+    },
 };
+
+/// Result of a SQLite `PRAGMA wal_checkpoint(...)` call.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct WalCheckpoint {
+    /// Non-zero when a reader prevented all frames from being checkpointed.
+    pub busy: i64,
+    /// Total frames currently in the WAL file.
+    pub log_frames: i64,
+    /// Frames successfully moved from the WAL back into the database file.
+    pub checkpointed_frames: i64,
+}
+
+/// A read-only transaction: one consistent snapshot without acquiring the
+/// write lock, even on connections whose default behavior is `IMMEDIATE`.
+pub(crate) fn read_transaction(db: &Connection) -> rusqlite::Result<Transaction<'_>> {
+    Transaction::new_unchecked(db, TransactionBehavior::Deferred)
+}
+
+pub(crate) fn is_busy(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
+}
+
+/// Enable WAL mode without failing on simultaneous first-open races, where
+/// SQLite returns `SQLITE_BUSY` immediately instead of waiting `busy_timeout`.
+fn enable_wal(db: &Connection) -> rusqlite::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match db.pragma_query_value::<String, _>(None, "journal_mode", |row| row.get(0)) {
+            Ok(mode) if mode.eq_ignore_ascii_case("wal") => return Ok(()),
+            Ok(_) => {},
+            Err(error) if is_busy(&error) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            },
+            Err(error) => return Err(error),
+        }
+        match db.pragma_update(None, "journal_mode", "WAL") {
+            Ok(()) => return Ok(()),
+            Err(error) if is_busy(&error) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            },
+            Err(error) => return Err(error),
+        }
+    }
+}
 
 /// Bump when the tables change: an index of another version is rebuilt.
 const SCHEMA: i64 = 3;
@@ -102,17 +156,10 @@ pub struct Index {
 impl Index {
     /// Opens the index at `file`, creating it, or rebuilding it empty when it
     /// was made by another schema or cannot be read.
-    pub(crate) fn open(file: &Path) -> Result<Self, Error> {
+    pub fn open(file: &Path) -> Result<Self, Error> {
         match Self::try_open(file) {
             Ok(index) => Ok(index),
-            Err(Error::Index(error))
-                if matches!(
-                    error.sqlite_error_code(),
-                    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
-                ) =>
-            {
-                Err(Error::Index(error))
-            },
+            Err(Error::Index(error)) if is_busy(&error) => Err(Error::Index(error)),
             Err(_) => {
                 // A derived file: start it over rather than fail the vault.
                 for suffix in ["", "-wal", "-shm"] {
@@ -125,35 +172,122 @@ impl Index {
         }
     }
 
+    /// Opens an existing index strictly read-only (`SQLITE_OPEN_READ_ONLY |
+    /// SQLITE_OPEN_NO_MUTEX`, `TransactionBehavior::Deferred`, and
+    /// `PRAGMA query_only = ON`). Checks `user_version` without acquiring any
+    /// write lock and fails if the schema version does not match.
+    pub fn open_read_only(file: &Path) -> Result<Self, Error> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let mut db = Connection::open_with_flags(file, flags)?;
+        db.set_transaction_behavior(TransactionBehavior::Deferred);
+        db.busy_timeout(Duration::from_secs(10))?;
+        let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version != SCHEMA {
+            return Err(Error::Invalid(format!(
+                "index schema version {version}, expected {SCHEMA}"
+            )));
+        }
+        db.pragma_update(None, "query_only", "ON")?;
+        Ok(Self { db })
+    }
+
     /// An index in memory, for tests and one-off commands.
     pub(crate) fn in_memory() -> Result<Self, Error> {
-        let db = Connection::open_in_memory()?;
+        let mut db = Connection::open_in_memory()?;
+        db.set_transaction_behavior(TransactionBehavior::Immediate);
         Self::prepare(db)
     }
 
     fn try_open(file: &Path) -> Result<Self, Error> {
-        let db = Connection::open(file)?;
-        db.busy_timeout(std::time::Duration::from_secs(5))?;
-        db.pragma_update(None, "journal_mode", "WAL")?;
+        let mut db = Connection::open(file)?;
+        db.set_transaction_behavior(TransactionBehavior::Immediate);
+        db.busy_timeout(Duration::from_secs(10))?;
+        enable_wal(&db)?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         Self::prepare(db)
     }
 
-    fn prepare(db: Connection) -> Result<Self, Error> {
+    fn prepare(mut db: Connection) -> Result<Self, Error> {
         db.pragma_update(None, "foreign_keys", "ON")?;
-        let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version != SCHEMA {
-            let tables: Vec<String> = db
-                .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'fts_%'")?
-                .query_map([], |row| row.get(0))?
-                .collect::<Result<_, _>>()?;
-            for table in tables {
-                db.execute_batch(&format!("DROP TABLE IF EXISTS \"{table}\";"))?;
+            let tx = db.transaction()?;
+            // Re-check inside the immediate transaction so simultaneous cold
+            // openers never rebuild a schema another thread just initialized.
+            let current: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            if current != SCHEMA {
+                let tables: Vec<String> = tx
+                    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'fts_%'")?
+                    .query_map([], |row| row.get(0))?
+                    .collect::<Result<_, _>>()?;
+                for table in tables {
+                    tx.execute_batch(&format!("DROP TABLE IF EXISTS \"{table}\";"))?;
+                }
+                tx.execute_batch(TABLES)?;
+                tx.pragma_update(None, "user_version", SCHEMA)?;
             }
-            db.execute_batch(TABLES)?;
-            db.pragma_update(None, "user_version", SCHEMA)?;
+            tx.commit()?;
         }
         Ok(Self { db })
+    }
+
+    /// Run a non-blocking `PRAGMA wal_checkpoint(PASSIVE)` on this connection.
+    pub fn wal_checkpoint_passive(&self) -> Result<WalCheckpoint, Error> {
+        self.wal_checkpoint("PASSIVE")
+    }
+
+    /// Run `PRAGMA wal_checkpoint(TRUNCATE)` on this connection (clean shutdown).
+    pub fn wal_checkpoint_truncate(&self) -> Result<WalCheckpoint, Error> {
+        self.wal_checkpoint("TRUNCATE")
+    }
+
+    /// Run `PRAGMA wal_checkpoint(TRUNCATE)` without waiting on `busy_timeout`.
+    ///
+    /// If another reader is mid-query during shutdown, returns immediately and
+    /// falls back to a non-blocking `PASSIVE` checkpoint so shutdown never
+    /// stalls for `busy_timeout`.
+    pub fn wal_checkpoint_truncate_nowait(&self) -> Result<WalCheckpoint, Error> {
+        let _ = self.db.busy_timeout(Duration::ZERO);
+        let result = self.wal_checkpoint("TRUNCATE");
+        let _ = self.db.busy_timeout(Duration::from_secs(10));
+        match result {
+            Ok(cp) if cp.busy == 0 => Ok(cp),
+            Ok(_) | Err(_) => self.wal_checkpoint_passive(),
+        }
+    }
+
+    fn wal_checkpoint(&self, mode: &str) -> Result<WalCheckpoint, Error> {
+        let sql = format!("PRAGMA wal_checkpoint({mode})");
+        let checkpoint = self.db.query_row(&sql, [], |row| {
+            Ok(WalCheckpoint {
+                busy: row.get(0)?,
+                log_frames: row.get(1)?,
+                checkpointed_frames: row.get(2)?,
+            })
+        })?;
+        Ok(checkpoint)
+    }
+
+    pub(crate) fn disable_wal_autocheckpoint(&self) -> Result<(), Error> {
+        self.db.pragma_update(None, "wal_autocheckpoint", 0i64)?;
+        Ok(())
+    }
+
+    pub(crate) fn set_journal_size_limit(&self, bytes: i64) -> Result<(), Error> {
+        self.db.pragma_update(None, "journal_size_limit", bytes)?;
+        Ok(())
+    }
+
+    pub(crate) fn path(&self) -> Option<PathBuf> {
+        self.db
+            .path()
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+    }
+
+    #[cfg(feature = "provider")]
+    pub(crate) fn interrupt_handle(&self) -> rusqlite::InterruptHandle {
+        self.db.get_interrupt_handle()
     }
 
     /// Every indexed path with its stamp.
@@ -217,6 +351,104 @@ impl Index {
         Ok(())
     }
 
+    /// Applies a bounded background chunk with optimistic concurrency checks
+    /// against `expected_hashes` (the hash each path held when the scan started,
+    /// or `None` if absent). Any path whose DB hash changed meanwhile (e.g. via
+    /// an interactive `write_high` save) is skipped so a background scan never
+    /// clobbers a newer edit.
+    #[cfg(feature = "provider")]
+    pub(crate) fn apply_chunk_guarded(
+        &mut self,
+        changed: &[(Note, Stamp)],
+        removed: &[String],
+        touched: &[(String, Stamp)],
+        expected_hashes: &std::collections::HashMap<String, Option<String>>,
+        resolve_links: bool,
+    ) -> Result<usize, Error> {
+        if changed.is_empty() && removed.is_empty() && touched.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.db.transaction()?;
+        let mut keys: HashSet<String> = HashSet::new();
+        let mut applied = 0usize;
+        for path in removed {
+            if !hash_matches(&tx, path, expected_hashes.get(path))? {
+                continue;
+            }
+            if resolve_links {
+                names_of(&tx, path, &mut keys)?;
+            }
+            delete(&tx, path)?;
+            applied += 1;
+        }
+        let mut fresh = Vec::with_capacity(changed.len());
+        for (note, stamp) in changed {
+            if !hash_matches(&tx, &note.path, expected_hashes.get(&note.path))? {
+                continue;
+            }
+            if resolve_links {
+                names_of(&tx, &note.path, &mut keys)?;
+                keys.insert(text::key(&note.path));
+                keys.insert(text::key(&note.title));
+                keys.extend(note.aliases.iter().map(|alias| text::key(alias)));
+            }
+            delete(&tx, &note.path)?;
+            fresh.push(insert(&tx, note, stamp)?);
+            applied += 1;
+        }
+        for (path, stamp) in touched {
+            if !hash_matches(&tx, path, expected_hashes.get(path))? {
+                continue;
+            }
+            tx.execute(
+                "UPDATE notes SET mtime = ?2, size = ?3 WHERE path = ?1",
+                params![path, stamp.mtime, stamp.size],
+            )?;
+        }
+        if resolve_links && (!fresh.is_empty() || !keys.is_empty()) {
+            let resolver = Resolver::load(&tx)?;
+            if fresh.len() + keys.len() > LARGE_BATCH {
+                resolver.resolve_all(&tx)?;
+            } else {
+                resolver.resolve_notes(&tx, &fresh)?;
+                resolver.resolve_keys(&tx, &keys)?;
+            }
+        }
+        tx.commit()?;
+        Ok(applied)
+    }
+
+    /// Computes every `(link_rowid, new_dst)` update needed across the index
+    /// using a read-only `Deferred` snapshot (never takes a write lock).
+    #[cfg(feature = "provider")]
+    pub(crate) fn compute_link_updates(&self) -> Result<Vec<(i64, Option<i64>)>, Error> {
+        let tx = read_transaction(&self.db)?;
+        let resolver = Resolver::load(&tx)?;
+        let updates = resolver.compute_all_updates(&tx)?;
+        tx.finish()?;
+        Ok(updates)
+    }
+
+    /// Applies a bounded slice of precomputed `(link_rowid, dst)` updates.
+    #[cfg(feature = "provider")]
+    pub(crate) fn apply_link_updates(
+        &mut self,
+        updates: &[(i64, Option<i64>)],
+    ) -> Result<(), Error> {
+        if updates.is_empty() {
+            return Ok(());
+        }
+        let tx = self.db.transaction()?;
+        {
+            let mut statement = tx.prepare_cached("UPDATE links SET dst = ?2 WHERE rowid = ?1")?;
+            for &(rowid, dst) in updates {
+                statement.execute(params![rowid, dst])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// The note at `path`, by its row.
     pub(crate) fn row_of(&self, path: &str) -> Result<Option<i64>, Error> {
         Ok(self
@@ -230,6 +462,25 @@ impl Index {
     pub(crate) fn db(&self) -> &Connection {
         &self.db
     }
+}
+
+/// Whether the current DB hash for `path` still matches `expected` (the hash
+/// observed when the background scan started, or `None` if not tracked).
+#[cfg(feature = "provider")]
+fn hash_matches(
+    tx: &Transaction,
+    path: &str,
+    expected: Option<&Option<String>>,
+) -> Result<bool, Error> {
+    let Some(expected) = expected else {
+        return Ok(true);
+    };
+    let current: Option<String> = tx
+        .query_row("SELECT hash FROM notes WHERE path = ?1", [path], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    Ok(current.as_deref() == expected.as_deref())
 }
 
 /// The keys `path`'s indexed note answers to now (before it changes).
