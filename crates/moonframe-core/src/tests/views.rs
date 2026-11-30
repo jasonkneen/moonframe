@@ -793,3 +793,100 @@ return mod {
     };
     assert_eq!(map.pins.len(), 80);
 }
+
+#[test]
+fn prelude_helpers_and_ui_memo_accept_proxied_app_collections() {
+    let source = r#"
+local builds = 0
+return mod {
+  init = function() return { tick = 0 } end,
+  update = function(state) state.tick += 1 end,
+  view = function(state, app)
+    local items = app.large_list
+    if type(items) ~= "table" or typeof(items) ~= "table" then
+      return ui.text("bad-type")
+    end
+    local memoized = ui.memo("k", items, function()
+      builds += 1
+      local a, b = table.unpack(items, 1, 2)
+      local c = unpack(items, #items, #items)
+      local moved = {}
+      table.move(items, 1, 2, 1, moved)
+      return ui.text(`b={builds} n={rawlen(items)} {a},{b},{c} m={moved[1]},{moved[2]} rg={rawget(items, 3)}`)
+    end)
+    return ui.column {
+      memoized,
+      ui.text(`tick={state.tick}`),
+      ui.text(app.text_props),
+      ui.diagram(app.diagram_props),
+    }
+  end,
+}"#;
+    let dir = app(&[("memo_proxy", source)]);
+    let mut workspace = Workspace::open(dir.path(), false);
+
+    let make_padded_map = |pairs: &[(&str, Data)], pad: bool| {
+        let mut map: std::collections::BTreeMap<String, Data> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), v.clone()))
+            .collect();
+        if pad {
+            for i in 0..70 {
+                map.insert(format!("_nil_{i:02}"), Data::Nil);
+            }
+        }
+        Data::Map(map)
+    };
+
+    // Start at 64 entries (plain table), then grow to 80 entries (DataProxy).
+    for (count, pad, expected_builds) in [(64_i64, false, 1), (80_i64, true, 2)] {
+        workspace.set_host(
+            "text_props",
+            make_padded_map(&[("text", Data::from("proxied-text"))], pad),
+        );
+        workspace.set_host(
+            "diagram_props",
+            make_padded_map(&[("id", Data::from("d1"))], pad),
+        );
+        workspace.set_host(
+            "large_list",
+            Data::List((1..=count).map(Data::Integer).collect()),
+        );
+        assert!(
+            workspace.problems().is_empty(),
+            "count={count} problems: {:?}",
+            workspace.problems()
+        );
+        assert_eq!(
+            first_text(&workspace, "memo_proxy"),
+            format!("b={expected_builds} n={count} 1,2,{count} m=1,2 rg=3")
+        );
+    }
+
+    // An unrelated state update re-runs `view`, hits `ui.memo`'s cache on the
+    // 80-item DataProxy, and does NOT increment `builds`.
+    workspace.send("memo_proxy", "memo_proxy", Data::from("bump"));
+    assert!(
+        workspace.problems().is_empty(),
+        "after bump problems: {:?}",
+        workspace.problems()
+    );
+    assert_eq!(
+        first_text(&workspace, "memo_proxy"),
+        "b=2 n=80 1,2,80 m=1,2 rg=3"
+    );
+
+    // Changing an element of the >64 DataProxy invalidates `ui.memo` and rebuilds.
+    let mut updated: Vec<Data> = (1..=80_i64).map(Data::Integer).collect();
+    updated[79] = Data::Integer(999);
+    workspace.set_host("large_list", Data::List(updated));
+    assert!(
+        workspace.problems().is_empty(),
+        "after update problems: {:?}",
+        workspace.problems()
+    );
+    assert_eq!(
+        first_text(&workspace, "memo_proxy"),
+        "b=3 n=80 1,2,999 m=1,2 rg=3"
+    );
+}

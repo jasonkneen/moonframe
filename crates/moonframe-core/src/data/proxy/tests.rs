@@ -14,17 +14,27 @@ fn sandboxed_lua() -> Lua {
 }
 
 fn eval_with_proxy<T: mlua::FromLuaMulti>(data: Data, code: &str) -> mlua::Result<T> {
+    eval_with_proxy_kept(data, code).map(|(_, result)| result)
+}
+
+fn eval_with_proxy_kept<T: mlua::FromLuaMulti>(data: Data, code: &str) -> mlua::Result<(Lua, T)> {
     let lua = sandboxed_lua();
     let ud = lua.create_userdata(DataProxy::new(Arc::new(data)))?;
     let func: Function = lua.load(format!("return function(p) {code} end")).eval()?;
-    func.call(ud)
+    let result = func.call(ud)?;
+    Ok((lua, result))
 }
 
-fn eval_with_lazy<T: mlua::FromLuaMulti>(data: Data, code: &str) -> mlua::Result<T> {
+fn is_proxy(value: &Value) -> bool {
+    matches!(value, Value::UserData(ud) if ud.is::<DataProxy>())
+}
+
+fn eval_with_lazy_kept<T: mlua::FromLuaMulti>(data: Data, code: &str) -> mlua::Result<(Lua, T)> {
     let lua = sandboxed_lua();
     let val = to_lua(&Arc::new(data), &lua)?;
     let func: Function = lua.load(format!("return function(p) {code} end")).eval()?;
-    func.call(val)
+    let result = func.call(val)?;
+    Ok((lua, result))
 }
 
 #[test]
@@ -100,18 +110,29 @@ fn proxy_equality_tracks_identity() {
         .load(
             r#"
             return function(p1, p2, other)
-                return p1 == p2, p1.a == p2.a, p1.a == p1.b, p1 == other
+                return p1 == p2, p1.a == p2.a, p1.a == p1.b, p1 == other,
+                    rawequal(p1, p2), rawequal(p1.a, p2.a), rawequal(p1, other)
             end
             "#,
         )
         .eval()
         .unwrap();
-    let (same_root, same_child, diff_child, diff_arc): (bool, bool, bool, bool) =
-        func.call((p1, p2, other)).unwrap();
+    let (same_root, same_child, diff_child, diff_arc, raw_root, raw_child, raw_diff): (
+        bool,
+        bool,
+        bool,
+        bool,
+        bool,
+        bool,
+        bool,
+    ) = func.call((p1, p2, other)).unwrap();
     assert!(same_root);
     assert!(same_child);
     assert!(!diff_child);
     assert!(!diff_arc);
+    assert!(raw_root);
+    assert!(raw_child);
+    assert!(!raw_diff);
 }
 
 #[test]
@@ -199,17 +220,21 @@ fn proxy_table_clone_concat_and_find_work_alongside_plain_tables() {
     // Cloning a map proxy keeps huge nested children lazy.
     let nested_big = Data::List((1..=10_000).map(Data::Integer).collect());
     let map = Data::map([("rows", nested_big), ("title", Data::from("Inbox"))]);
-    let (title, rows_type, rows_len, row_9999): (String, String, usize, i64) = eval_with_proxy(
+    let (_lua, (title, rows_val, rows_type, rows_len, row_9999)): (
+        Lua,
+        (String, Value, String, usize, i64),
+    ) = eval_with_proxy_kept(
         map,
         r#"
-        local copy = table.clone(p)
-        copy.title = "Edited"
-        return copy.title, type(copy.rows), #copy.rows, copy.rows[9999]
-        "#,
+            local copy = table.clone(p)
+            copy.title = "Edited"
+            return copy.title, copy.rows, type(copy.rows), #copy.rows, copy.rows[9999]
+            "#,
     )
     .unwrap();
     assert_eq!(title, "Edited");
-    assert_eq!(rows_type, "userdata");
+    assert!(is_proxy(&rows_val));
+    assert_eq!(rows_type, "table");
     assert_eq!(rows_len, 10_000);
     assert_eq!(row_9999, 9999);
 }
@@ -261,18 +286,24 @@ fn proxy_reads_back_into_data_and_respects_budget() {
 fn to_lua_materializes_small_trees_and_proxies_large_ones() {
     // Small map stays a plain Luau table.
     let small = Data::map([("branch", Data::from("main"))]);
-    let kind: String = eval_with_lazy(small, "return type(p)").unwrap();
+    let (_lua, (val, kind)): (Lua, (Value, String)) =
+        eval_with_lazy_kept(small, "return p, type(p)").unwrap();
+    assert!(matches!(val, Value::Table(_)));
     assert_eq!(kind, "table");
 
-    // Large list is wrapped in a lazy proxy in O(1).
+    // Large list is wrapped in a lazy proxy in O(1), while presenting as a table to Luau.
     let big_list = Data::List((1..=50_000).map(Data::Integer).collect());
-    let (list_type, len, first, last): (String, usize, i64, i64) =
-        eval_with_lazy(big_list, "return type(p), #p, p[1], p[50000]").unwrap();
-    assert_eq!(list_type, "userdata");
+    let (_lua, (list_val, list_type, list_typeof, len, first, last)): (
+        Lua,
+        (Value, String, String, usize, i64, i64),
+    ) = eval_with_lazy_kept(big_list, "return p, type(p), typeof(p), #p, p[1], p[50000]").unwrap();
+    assert!(is_proxy(&list_val));
+    assert_eq!(list_type, "table");
+    assert_eq!(list_typeof, "table");
     assert_eq!((len, first, last), (50_000, 1, 50_000));
 
-    // Small outer map with a huge child stays a plain table (`type(mail) == "table"`),
-    // while `mail.rows` is a lazy proxy and reading one small row materializes just that row.
+    // Small outer map with a huge child stays a plain table, while `mail.rows` is a lazy proxy
+    // and reading one small row materializes just that row.
     let rows = Data::List(
         (1..=50_000)
             .map(|i| {
@@ -291,21 +322,18 @@ fn to_lua_materializes_small_trees_and_proxies_large_ones() {
         ),
         ("rows", rows),
     ]);
-    let (mail_type, folders_type, rows_type, row_type, row_subject): (
-        String,
-        String,
-        String,
-        String,
-        String,
-    ) = eval_with_lazy(
+    let (_lua, (mail_val, folders_val, rows_val, row_val, row_subject)): (
+        Lua,
+        (Value, Value, Value, Value, String),
+    ) = eval_with_lazy_kept(
         mail,
-        "return type(p), type(p.folder_tree), type(p.rows), type(p.rows[42000]), p.rows[42000].subject",
+        "return p, p.folder_tree, p.rows, p.rows[42000], p.rows[42000].subject",
     )
     .unwrap();
-    assert_eq!(mail_type, "table");
-    assert_eq!(folders_type, "table");
-    assert_eq!(rows_type, "userdata");
-    assert_eq!(row_type, "table");
+    assert!(matches!(mail_val, Value::Table(_)));
+    assert!(matches!(folders_val, Value::Table(_)));
+    assert!(is_proxy(&rows_val));
+    assert!(matches!(row_val, Value::Table(_)));
     assert_eq!(row_subject, "Row 42000");
 
     // Wide nested tree (40 x 40 = 1,600) stops materializing once EAGER_BUDGET is spent.
@@ -314,10 +342,10 @@ fn to_lua_materializes_small_trees_and_proxies_large_ones() {
             .map(|i| Data::List((0..40).map(|j| Data::Integer(i * 40 + j)).collect()))
             .collect(),
     );
-    let (outer_type, inner_type, sample): (String, String, i64) =
-        eval_with_lazy(nested, "return type(p), type(p[1]), p[40][40]").unwrap();
-    assert_eq!(outer_type, "table");
-    assert_eq!(inner_type, "userdata");
+    let (_lua, (outer_val, inner_val, sample)): (Lua, (Value, Value, i64)) =
+        eval_with_lazy_kept(nested, "return p, p[1], p[40][40]").unwrap();
+    assert!(matches!(outer_val, Value::Table(_)));
+    assert!(is_proxy(&inner_val));
     assert_eq!(sample, 39 * 40 + 39);
 }
 
@@ -420,7 +448,7 @@ fn proxy_map_iteration_skips_nil_entries_identically_to_plain_tables() {
         local cl = {}
         for ck, cv in pairs(cloned) do table.insert(cl, `{ck}={cv}`) end
         table.sort(cl)
-        return type(p), table.concat(g, ","), table.concat(pa, ","), table.concat(nx, ","), table.concat(cl, ",")
+        return p, type(p), table.concat(g, ","), table.concat(pa, ","), table.concat(nx, ","), table.concat(cl, ",")
     "#;
 
     // Small map (eagerly materialized plain Lua table) with Data::Nil entries.
@@ -431,8 +459,11 @@ fn proxy_map_iteration_skips_nil_entries_identically_to_plain_tables() {
         ("d_keep", Data::Integer(2)),
         ("e_nil", Data::Nil),
     ]);
-    let (small_kind, sg, spa, snx, scl): (String, String, String, String, String) =
-        eval_with_lazy(small, iter_script).unwrap();
+    let (_lua, (small_val, small_kind, sg, spa, snx, scl)): (
+        Lua,
+        (Value, String, String, String, String, String),
+    ) = eval_with_lazy_kept(small, iter_script).unwrap();
+    assert!(matches!(small_val, Value::Table(_)));
     assert_eq!(small_kind, "table");
     assert_eq!(sg, "b_keep=1,d_keep=2");
     assert_eq!(spa, "b_keep=1,d_keep=2");
@@ -447,9 +478,12 @@ fn proxy_map_iteration_skips_nil_entries_identically_to_plain_tables() {
     big_entries.insert("b_keep".to_owned(), Data::Integer(1));
     big_entries.insert("d_keep".to_owned(), Data::Integer(2));
     let big = Data::Map(big_entries);
-    let (big_kind, bg, bpa, bnx, bcl): (String, String, String, String, String) =
-        eval_with_lazy(big.clone(), iter_script).unwrap();
-    assert_eq!(big_kind, "userdata");
+    let (_lua, (big_val, big_kind, bg, bpa, bnx, bcl)): (
+        Lua,
+        (Value, String, String, String, String, String),
+    ) = eval_with_lazy_kept(big.clone(), iter_script).unwrap();
+    assert!(is_proxy(&big_val));
+    assert_eq!(big_kind, "table");
     assert_eq!(bg, sg);
     assert_eq!(bpa, spa);
     assert_eq!(bnx, snx);
@@ -496,27 +530,35 @@ fn eager_budget_does_not_starve_small_sibling_fields() {
         ("mmm_small_list", small_list.clone()),
         ("zzz_small_map", small_map.clone()),
     ]);
-    let (a_large, a_slist, a_smap): (String, String, String) = eval_with_lazy(
+    let (_lua_a, (a_large, a_slist, a_smap)): (Lua, (Value, Value, Value)) = eval_with_lazy_kept(
         map_a,
-        "return type(p.aaa_large), type(p.mmm_small_list), type(p.zzz_small_map)",
+        "return p.aaa_large, p.mmm_small_list, p.zzz_small_map",
     )
     .unwrap();
-    assert_eq!(a_large, "userdata");
-    assert_eq!(a_slist, "table");
-    assert_eq!(a_smap, "table");
+    assert!(is_proxy(&a_large));
+    assert!(matches!(a_slist, Value::Table(_)));
+    assert!(matches!(a_smap, Value::Table(_)));
 
-    // Reversing key order yields identical types.
+    // Reversing key order yields identical representation decisions.
     let map_b = Data::map([
         ("aaa_small_map", small_map),
         ("mmm_small_list", small_list),
         ("zzz_large", large_list),
     ]);
-    let (b_large, b_slist, b_smap): (String, String, String) = eval_with_lazy(
+    let (_lua_b, (b_large, b_slist, b_smap)): (Lua, (Value, Value, Value)) = eval_with_lazy_kept(
         map_b,
-        "return type(p.zzz_large), type(p.mmm_small_list), type(p.aaa_small_map)",
+        "return p.zzz_large, p.mmm_small_list, p.aaa_small_map",
     )
     .unwrap();
-    assert_eq!((b_large, b_slist, b_smap), (a_large, a_slist, a_smap));
+    assert_eq!(is_proxy(&b_large), is_proxy(&a_large));
+    assert_eq!(
+        matches!(b_slist, Value::Table(_)),
+        matches!(a_slist, Value::Table(_))
+    );
+    assert_eq!(
+        matches!(b_smap, Value::Table(_)),
+        matches!(a_smap, Value::Table(_))
+    );
 
     // Many huge siblings do not reduce the budget available to a single small sibling.
     let huge = Data::List((1..=1_000).map(Data::Integer).collect());
@@ -528,8 +570,292 @@ fn eager_budget_does_not_starve_small_sibling_fields() {
         "small".to_owned(),
         Data::List((1..=20).map(Data::Integer).collect()),
     );
-    let (huge_type, small_type): (String, String) =
-        eval_with_lazy(Data::Map(entries), "return type(p.huge_0), type(p.small)").unwrap();
-    assert_eq!(huge_type, "userdata");
-    assert_eq!(small_type, "table");
+    let (_lua_c, (huge_val, small_val)): (Lua, (Value, Value)) =
+        eval_with_lazy_kept(Data::Map(entries), "return p.huge_0, p.small").unwrap();
+    assert!(is_proxy(&huge_val));
+    assert!(matches!(small_val, Value::Table(_)));
+}
+
+#[test]
+fn proxy_unpack_and_global_unpack_handle_ranges_and_stack_bounds() {
+    let list = Data::List(vec![
+        Data::from("a"),
+        Data::from("b"),
+        Data::from("c"),
+        Data::from("d"),
+    ]);
+    let (a, b, c, d, sub1, sub2, g1, g2, empty_count, plain_ok): (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        usize,
+        bool,
+    ) = eval_with_proxy(
+        list,
+        r#"
+        local a, b, c, d = table.unpack(p)
+        local sub1, sub2 = table.unpack(p, 2, 3)
+        local g1, g2 = unpack(p, 3, 4)
+        local empty = { table.unpack(p, 4, 2) }
+        local px, py = table.unpack({ 10, 20 })
+        local gx, gy = unpack({ 30, 40 })
+        return a, b, c, d, sub1, sub2, g1, g2, #empty, px == 10 and py == 20 and gx == 30 and gy == 40
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        (a, b, c, d),
+        ("a".into(), "b".into(), "c".into(), "d".into())
+    );
+    assert_eq!((sub1, sub2), ("b".into(), "c".into()));
+    assert_eq!((g1, g2), ("c".into(), "d".into()));
+    assert_eq!(empty_count, 0);
+    assert!(plain_ok);
+
+    // Map proxy unpacks to zero results, matching plain maps.
+    let map = Data::map([("a", Data::Integer(1))]);
+    let map_count: usize = eval_with_proxy(map, "return select('#', table.unpack(p))").unwrap();
+    assert_eq!(map_count, 0);
+
+    // Oversized unpack (> 7999) is rejected safely before allocating.
+    let huge = Data::List((1..=50_000).map(Data::Integer).collect());
+    let err = eval_with_proxy::<Value>(huge.clone(), "return table.unpack(p)")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("too many results to unpack"),
+        "expected unpack limit error, got: {err}"
+    );
+    let global_err = eval_with_proxy::<Value>(huge.clone(), "return unpack(p, 1, 8000)")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        global_err.contains("too many results to unpack"),
+        "expected unpack limit error, got: {global_err}"
+    );
+    // Small slice of a huge list still unpacks in O(1).
+    let (tail1, tail2): (i64, i64) =
+        eval_with_proxy(huge, "return table.unpack(p, 49999, 50000)").unwrap();
+    assert_eq!((tail1, tail2), (49_999, 50_000));
+}
+
+#[test]
+fn proxy_table_move_copies_to_plain_tables_and_rejects_readonly_dst() {
+    let list = Data::List(vec![
+        Data::Integer(10),
+        Data::Integer(20),
+        Data::Integer(30),
+        Data::Integer(40),
+    ]);
+    let (copied, same_ref, plain_ok): (String, bool, bool) = eval_with_proxy(
+        list.clone(),
+        r#"
+        local dst = { 1, 2, 3, 4 }
+        local ret = table.move(p, 2, 4, 2, dst)
+        local plain_dst = {}
+        table.move({ "x", "y" }, 1, 2, 1, plain_dst)
+        return table.concat(dst, ","), ret == dst, plain_dst[1] == "x" and plain_dst[2] == "y"
+        "#,
+    )
+    .unwrap();
+    assert_eq!(copied, "1,20,30,40");
+    assert!(same_ref);
+    assert!(plain_ok);
+
+    // Sparse wide range clears overlapping keys in dst without stalling.
+    let sparse: (bool, Option<i64>, Option<i64>) = eval_with_proxy(
+        list.clone(),
+        r#"
+        local dst = { [1] = 99, [500] = 88, [100000] = 77 }
+        table.move(p, 1, 90000, 1, dst)
+        return dst[1] == 10 and dst[4] == 40, dst[500], dst[100000]
+        "#,
+    )
+    .unwrap();
+    assert_eq!(sparse, (true, None, Some(77)));
+
+    // Omitting dst, passing proxy as dst, or moving plain table into proxy all fail read-only.
+    for expr in [
+        "table.move(p, 1, 2, 1)",
+        "table.move(p, 1, 2, 1, p)",
+        "table.move({ 1, 2 }, 1, 2, 1, p)",
+    ] {
+        let err = eval_with_proxy::<Value>(list.clone(), expr)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("read-only"),
+            "expected read-only error for `{expr}`, got: {err}"
+        );
+    }
+
+    // Moving into a frozen plain table also fails.
+    let frozen_err =
+        eval_with_proxy::<Value>(list, "return table.move(p, 1, 2, 1, table.freeze({}))")
+            .unwrap_err()
+            .to_string();
+    assert!(
+        frozen_err.contains("readonly"),
+        "expected readonly error, got: {frozen_err}"
+    );
+}
+
+#[test]
+fn proxy_freeze_isfrozen_getn_maxn_foreach_and_mutating_table_helpers() {
+    let list = Data::List(vec![
+        Data::from("one"),
+        Data::Nil,
+        Data::from("three"),
+        Data::Nil,
+    ]);
+    let (frozen, freeze_same, getn, maxn, fe_all, fe_stop, fei_all, fei_stop, plain_ok): (
+        bool,
+        bool,
+        usize,
+        usize,
+        String,
+        String,
+        String,
+        String,
+        bool,
+    ) = eval_with_proxy(
+        list.clone(),
+        r#"
+        local frozen = table.isfrozen(p)
+        local same = table.freeze(p) == p
+        local getn = table.getn(p)
+        local maxn = table.maxn(p)
+        local fe_buf = {}
+        table.foreach(p, function(k, v) table.insert(fe_buf, `{k}:{v}`) end)
+        local fe_stop = table.foreach(p, function(k, v) if k == 3 then return v end end)
+        local fei_buf = {}
+        table.foreachi(p, function(k, v) table.insert(fei_buf, `{k}:{v}`) end)
+        local fei_stop = table.foreachi(p, function(k, v) if k == 1 then return v end end)
+        local plain = { "a", "b" }
+        local plain_frozen_before = table.isfrozen(plain)
+        table.freeze(plain)
+        local plain_ok = (not plain_frozen_before)
+            and table.isfrozen(plain)
+            and table.getn(plain) == 2
+            and table.maxn(plain) == 2
+        return frozen, same, getn, maxn, table.concat(fe_buf, ","), fe_stop,
+            table.concat(fei_buf, ","), fei_stop, plain_ok
+        "#,
+    )
+    .unwrap();
+    assert!(frozen);
+    assert!(freeze_same);
+    assert_eq!(getn, 4);
+    assert_eq!(maxn, 3);
+    assert_eq!(fe_all, "1:one,3:three");
+    assert_eq!(fe_stop, "three");
+    assert_eq!(fei_all, "1:one,3:three");
+    assert_eq!(fei_stop, "one");
+    assert!(plain_ok);
+
+    // Map proxy with nil entries skips nil in `table.foreach` and yields 0 for `getn`/`maxn`/`foreachi`.
+    let map = Data::map([
+        ("a", Data::Nil),
+        ("b", Data::Integer(2)),
+        ("c", Data::Integer(3)),
+    ]);
+    let (m_getn, m_maxn, m_fe, m_fei_calls): (usize, usize, String, usize) = eval_with_proxy(
+        map,
+        r#"
+        local out = {}
+        table.foreach(p, function(k, v) table.insert(out, `{k}={v}`) end)
+        local fei_calls = 0
+        table.foreachi(p, function() fei_calls += 1 end)
+        return table.getn(p), table.maxn(p), table.concat(out, ","), fei_calls
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        (m_getn, m_maxn, m_fe, m_fei_calls),
+        (0, 0, "b=2,c=3".into(), 0)
+    );
+
+    // Mutating `table.*` functions raise the consistent read-only error on a proxy.
+    for expr in [
+        "table.insert(p, 'x')",
+        "table.remove(p, 1)",
+        "table.sort(p)",
+        "table.clear(p)",
+    ] {
+        let err = eval_with_proxy::<Value>(list.clone(), expr)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("read-only"),
+            "expected read-only error for `{expr}`, got: {err}"
+        );
+    }
+}
+
+#[test]
+fn proxy_rawget_rawlen_rawset_type_typeof_and_metatables_match_tables() {
+    let list = Data::List(vec![Data::from("alpha"), Data::from("beta")]);
+    let (rg1, rg_miss, rl, t, to, mt_nil, plain_ok): (
+        String,
+        bool,
+        usize,
+        String,
+        String,
+        bool,
+        bool,
+    ) = eval_with_proxy(
+        list.clone(),
+        r#"
+        local plain = { "x", "y", "z" }
+        rawset(plain, 4, "w")
+        local plain_ok = rawget(plain, 4) == "w"
+            and rawlen(plain) == 4
+            and type(plain) == "table"
+            and typeof(plain) == "table"
+            and type(42) == "number"
+            and typeof("hi") == "string"
+        return rawget(p, 1), rawget(p, 99) == nil, rawlen(p), type(p), typeof(p),
+            getmetatable(p) == nil, plain_ok
+        "#,
+    )
+    .unwrap();
+    assert_eq!(rg1, "alpha");
+    assert!(rg_miss);
+    assert_eq!(rl, 2);
+    assert_eq!(t, "table");
+    assert_eq!(to, "table");
+    assert!(mt_nil);
+    assert!(plain_ok);
+
+    for expr in ["rawset(p, 1, 'z')", "setmetatable(p, {})"] {
+        let err = eval_with_proxy::<Value>(list.clone(), expr)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("read-only"),
+            "expected read-only error for `{expr}`, got: {err}"
+        );
+    }
+
+    // Crossing the 64 -> 65 EAGER_BUDGET boundary preserves `type` and `typeof`.
+    for count in [64_i64, 65_i64] {
+        let data = Data::List((1..=count).map(Data::Integer).collect());
+        let (_lua, (val, kind, kindof, len, first, last)): (
+            Lua,
+            (Value, String, String, usize, i64, i64),
+        ) = eval_with_lazy_kept(
+            data,
+            "return p, type(p), typeof(p), rawlen(p), rawget(p, 1), rawget(p, #p)",
+        )
+        .unwrap();
+        assert_eq!(is_proxy(&val), count > EAGER_BUDGET as i64);
+        assert_eq!(kind, "table");
+        assert_eq!(kindof, "table");
+        assert_eq!((len, first, last), (count as usize, 1, count));
+    }
 }

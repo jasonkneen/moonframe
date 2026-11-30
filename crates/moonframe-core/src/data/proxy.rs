@@ -5,12 +5,18 @@
 //! Small subtrees within [`EAGER_BUDGET`] materialize directly into plain Luau
 //! tables; larger collections expose a read-only `UserData` proxy supporting
 //! `__index`, `__newindex`, `__len`, `__iter`, `__eq`, `__tostring`, plus
-//! `pairs`, `ipairs`, `next`, `table.clone`, and `table.concat`.
+//! proxy-aware Luau stdlib wrappers installed via [`install`].
+
+// keep-sorted start
+mod stdlib;
+// keep-sorted end
+
+pub(crate) use stdlib::install;
 
 use {
     crate::Data,
     mlua::{
-        AnyUserData, FromLua, Function, Lua, LuaString, MetaMethod, MultiValue, Table, UserData,
+        AnyUserData, Function, Lua, LuaString, MetaMethod, MultiValue, Table, UserData,
         UserDataMethods, Value,
     },
     std::{fmt::Write as _, ops::Bound, sync::Arc},
@@ -21,6 +27,23 @@ use {
 /// `app` tables, and individual list rows stay plain Luau tables while large
 /// collections (e.g. 50,000+ rows) are wrapped in O(1).
 pub(crate) const EAGER_BUDGET: usize = 64;
+
+pub(super) const READ_ONLY_ERROR: &str = "cannot modify read-only app data";
+
+/// Upper bound on values returned by `table.unpack` / `unpack` on a
+/// [`DataProxy`], matching Luau's stack limit (`LUAI_MAXCSTACK = 8000`) and
+/// preventing unbounded Rust allocations before returning to Luau.
+const MAX_UNPACK: usize = 7999;
+
+/// Maximum element span copied directly in `table.move`; wider sparse ranges
+/// clear only matching keys in `dst` and copy only in-bounds entries of `self`.
+const MOVE_DIRECT_LIMIT: i128 = 65_536;
+
+pub(super) fn usize_to_lua(value: usize) -> Value {
+    i64::try_from(value)
+        .map(Value::Integer)
+        .unwrap_or(Value::Number(value as f64))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Segment {
@@ -86,8 +109,61 @@ impl DataProxy {
         }
     }
 
+    /// Reads `key` out of this proxy (`__index` and `rawget`).
+    pub(super) fn index(&self, lua: &Lua, key: &Value) -> mlua::Result<Value> {
+        let Some(data) = self.data() else {
+            return Ok(Value::Nil);
+        };
+        match (data, key) {
+            (Data::List(items), key) => {
+                let Some(index) = lua_index(key) else {
+                    return Ok(Value::Nil);
+                };
+                let Some(item) = index.checked_sub(1).and_then(|at| items.get(at)) else {
+                    return Ok(Value::Nil);
+                };
+                self.child_to_lua(lua, item, || Segment::Index(index - 1))
+            },
+            (Data::Map(entries), Value::String(name)) => {
+                let name = name.to_string_lossy();
+                let Some(value) = entries.get(&name) else {
+                    return Ok(Value::Nil);
+                };
+                self.child_to_lua(lua, value, || Segment::Key(name))
+            },
+            _ => Ok(Value::Nil),
+        }
+    }
+
+    /// List length for `__len`, `rawlen`, and `table.getn` (`0` for maps).
+    pub(super) fn len(&self) -> usize {
+        match self.data() {
+            Some(Data::List(items)) => items.len(),
+            _ => 0,
+        }
+    }
+
+    /// Highest positive integer key with a non-nil value (`table.maxn`).
+    pub(super) fn maxn(&self) -> usize {
+        match self.data() {
+            Some(Data::List(items)) => items
+                .iter()
+                .rposition(|item| !matches!(item, Data::Nil))
+                .map_or(0, |index| index + 1),
+            _ => 0,
+        }
+    }
+
+    /// Whether two proxies point to the exact same [`Data`] node in memory.
+    pub(super) fn ptr_eq(&self, other: &Self) -> bool {
+        match (self.data(), other.data()) {
+            (Some(a), Some(b)) => std::ptr::eq(a, b),
+            _ => false,
+        }
+    }
+
     /// Generalized / `pairs` iterator: `(next_fn, nil, nil)`.
-    fn pairs(&self, lua: &Lua) -> mlua::Result<(Function, Value, Value)> {
+    pub(super) fn pairs(&self, lua: &Lua) -> mlua::Result<(Function, Value, Value)> {
         let proxy = self.clone();
         let next =
             lua.create_function(move |lua, (_state, prev): (Value, Value)| proxy.next(lua, prev))?;
@@ -95,7 +171,7 @@ impl DataProxy {
     }
 
     /// Next `(key, value)` after `prev` for `pairs`, `__iter`, and `next`.
-    fn next(&self, lua: &Lua, prev: Value) -> mlua::Result<(Value, Value)> {
+    pub(super) fn next(&self, lua: &Lua, prev: Value) -> mlua::Result<(Value, Value)> {
         let Some(data) = self.data() else {
             return Ok((Value::Nil, Value::Nil));
         };
@@ -152,7 +228,7 @@ impl DataProxy {
     }
 
     /// `ipairs` iterator: 1-based over a `Data::List`, stopping at the first `nil`.
-    fn ipairs(&self, lua: &Lua) -> mlua::Result<(Function, Value, Value)> {
+    pub(super) fn ipairs(&self, lua: &Lua) -> mlua::Result<(Function, Value, Value)> {
         let proxy = self.clone();
         let next = lua.create_function(move |lua, (_state, prev): (Value, Value)| {
             let Some(Data::List(items)) = proxy.data() else {
@@ -184,7 +260,7 @@ impl DataProxy {
     /// Shallow-clones this proxy into a fresh mutable Luau table (`table.clone`).
     /// Large nested children remain lazy [`DataProxy`] values so cloning an
     /// outer collection never eagerly materializes huge nested subtrees.
-    fn shallow_clone(&self, lua: &Lua) -> mlua::Result<Table> {
+    pub(super) fn shallow_clone(&self, lua: &Lua) -> mlua::Result<Table> {
         let Some(data) = self.data() else {
             return lua.create_table();
         };
@@ -217,7 +293,7 @@ impl DataProxy {
     }
 
     /// `table.concat(proxy, sep?, i?, j?)` for a proxied `Data::List`.
-    fn concat(
+    pub(super) fn concat(
         &self,
         lua: &Lua,
         sep: &[u8],
@@ -309,7 +385,7 @@ impl DataProxy {
     }
 
     /// `table.find(proxy, needle, init?)` for a proxied `Data::List`.
-    fn find(&self, needle: &Value, init: Option<i64>) -> Option<usize> {
+    pub(super) fn find(&self, needle: &Value, init: Option<i64>) -> Option<usize> {
         let Data::List(items) = self.data()? else {
             return None;
         };
@@ -321,6 +397,196 @@ impl DataProxy {
             }
         }
         None
+    }
+
+    /// `table.unpack(proxy, i?, j?)` and global `unpack(proxy, i?, j?)`.
+    pub(super) fn unpack(
+        &self,
+        lua: &Lua,
+        start: Option<i64>,
+        end: Option<i64>,
+    ) -> mlua::Result<MultiValue> {
+        let items: &[Data] = match self.data() {
+            Some(Data::List(items)) => items,
+            _ => &[],
+        };
+        let first = start.unwrap_or(1);
+        let last = end.unwrap_or(items.len() as i64);
+        if first > last {
+            return Ok(MultiValue::new());
+        }
+        let count = (last as i128) - (first as i128) + 1;
+        if count > MAX_UNPACK as i128 {
+            return Err(mlua::Error::RuntimeError(
+                "too many results to unpack".to_owned(),
+            ));
+        }
+        let mut out = MultiValue::with_capacity(count as usize);
+        for index in first..=last {
+            let value = match usize::try_from(index)
+                .ok()
+                .and_then(|n| n.checked_sub(1))
+                .and_then(|at| items.get(at).map(|item| (at, item)))
+            {
+                Some((at, item)) => self.child_to_lua(lua, item, || Segment::Index(at))?,
+                None => Value::Nil,
+            };
+            out.push_back(value);
+        }
+        Ok(out)
+    }
+
+    /// Copies entries `first..=last` into `dst` starting at `dest_start`
+    /// (`table.move(proxy, a, b, t, dst)`).
+    pub(super) fn move_to(
+        &self,
+        lua: &Lua,
+        first: i64,
+        last: i64,
+        dest_start: i64,
+        dst: &Table,
+    ) -> mlua::Result<()> {
+        if dst.is_readonly() {
+            return Err(mlua::Error::RuntimeError(
+                "attempt to modify a readonly table".to_owned(),
+            ));
+        }
+        if first > last {
+            return Ok(());
+        }
+        let count = (last as i128) - (first as i128) + 1;
+        if count > i32::MAX as i128 {
+            return Err(mlua::Error::RuntimeError(
+                "too many elements to move".to_owned(),
+            ));
+        }
+        let Some(dest_end) = (dest_start as i128)
+            .checked_add(count - 1)
+            .and_then(|n| i64::try_from(n).ok())
+        else {
+            return Err(mlua::Error::RuntimeError(
+                "destination wrap around".to_owned(),
+            ));
+        };
+        let items: &[Data] = match self.data() {
+            Some(Data::List(items)) => items,
+            _ => &[],
+        };
+        if count <= MOVE_DIRECT_LIMIT {
+            for offset in 0..count {
+                let src_idx = first + offset as i64;
+                let dst_idx = dest_start + offset as i64;
+                let value = match usize::try_from(src_idx)
+                    .ok()
+                    .and_then(|n| n.checked_sub(1))
+                    .and_then(|at| items.get(at).map(|item| (at, item)))
+                {
+                    Some((at, item)) => self.child_to_lua(lua, item, || Segment::Index(at))?,
+                    None => Value::Nil,
+                };
+                dst.raw_set(dst_idx, value)?;
+            }
+            return Ok(());
+        }
+        // Wide sparse range: clear only existing integer keys in `dst` within
+        // `dest_start..=dest_end`, then copy only in-bounds entries of `items`.
+        let mut to_clear = Vec::new();
+        for pair in dst.pairs::<Value, Value>() {
+            let (key, _) = pair?;
+            let int_key = match key {
+                Value::Integer(n) => Some(n),
+                Value::Number(f)
+                    if f.is_finite()
+                        && f.fract() == 0.0
+                        && f >= i64::MIN as f64
+                        && f < -(i64::MIN as f64) =>
+                {
+                    Some(f as i64)
+                },
+                _ => None,
+            };
+            if let Some(k) = int_key
+                && k >= dest_start
+                && k <= dest_end
+            {
+                to_clear.push(key);
+            }
+        }
+        for key in to_clear {
+            dst.raw_set(key, Value::Nil)?;
+        }
+        let lo = first.max(1);
+        let hi = last.min(items.len() as i64);
+        if lo <= hi {
+            for src_idx in lo..=hi {
+                let at = (src_idx - 1) as usize;
+                let item = &items[at];
+                if matches!(item, Data::Nil) {
+                    continue;
+                }
+                let dst_idx = dest_start + (src_idx - first);
+                let value = self.child_to_lua(lua, item, || Segment::Index(at))?;
+                dst.raw_set(dst_idx, value)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `table.foreach(proxy, f)` over all non-nil entries.
+    pub(super) fn foreach(&self, lua: &Lua, func: &Function) -> mlua::Result<Value> {
+        let Some(data) = self.data() else {
+            return Ok(Value::Nil);
+        };
+        match data {
+            Data::List(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    if matches!(item, Data::Nil) {
+                        continue;
+                    }
+                    let key = usize_to_lua(index + 1);
+                    let value = self.child_to_lua(lua, item, || Segment::Index(index))?;
+                    let result: Value = func.call((key, value))?;
+                    if !result.is_nil() {
+                        return Ok(result);
+                    }
+                }
+                Ok(Value::Nil)
+            },
+            Data::Map(entries) => {
+                for (key, value) in entries {
+                    if matches!(value, Data::Nil) {
+                        continue;
+                    }
+                    let lua_key = Value::String(lua.create_string(key)?);
+                    let lua_val = self.child_to_lua(lua, value, || Segment::Key(key.clone()))?;
+                    let result: Value = func.call((lua_key, lua_val))?;
+                    if !result.is_nil() {
+                        return Ok(result);
+                    }
+                }
+                Ok(Value::Nil)
+            },
+            _ => Ok(Value::Nil),
+        }
+    }
+
+    /// `table.foreachi(proxy, f)` over 1-based non-nil list entries.
+    pub(super) fn foreachi(&self, lua: &Lua, func: &Function) -> mlua::Result<Value> {
+        let Some(Data::List(items)) = self.data() else {
+            return Ok(Value::Nil);
+        };
+        for (index, item) in items.iter().enumerate() {
+            if matches!(item, Data::Nil) {
+                continue;
+            }
+            let key = usize_to_lua(index + 1);
+            let value = self.child_to_lua(lua, item, || Segment::Index(index))?;
+            let result: Value = func.call((key, value))?;
+            if !result.is_nil() {
+                return Ok(result);
+            }
+        }
+        Ok(Value::Nil)
     }
 }
 
@@ -451,45 +717,17 @@ fn lua_index(key: &Value) -> Option<usize> {
 impl UserData for DataProxy {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_meta_method(MetaMethod::Index, |lua, this, key: Value| {
-            let Some(data) = this.data() else {
-                return Ok(Value::Nil);
-            };
-            match (data, &key) {
-                (Data::List(items), key) => {
-                    let Some(index) = lua_index(key) else {
-                        return Ok(Value::Nil);
-                    };
-                    let Some(item) = index.checked_sub(1).and_then(|at| items.get(at)) else {
-                        return Ok(Value::Nil);
-                    };
-                    this.child_to_lua(lua, item, || Segment::Index(index - 1))
-                },
-                (Data::Map(entries), Value::String(name)) => {
-                    let name = name.to_string_lossy();
-                    let Some(value) = entries.get(&name) else {
-                        return Ok(Value::Nil);
-                    };
-                    this.child_to_lua(lua, value, || Segment::Key(name))
-                },
-                _ => Ok(Value::Nil),
-            }
+            this.index(lua, &key)
         });
 
         methods.add_meta_method(
             MetaMethod::NewIndex,
             |_, _, (_key, _value): (Value, Value)| -> mlua::Result<()> {
-                Err(mlua::Error::RuntimeError(
-                    "cannot modify read-only app data".to_owned(),
-                ))
+                Err(mlua::Error::RuntimeError(READ_ONLY_ERROR.to_owned()))
             },
         );
 
-        methods.add_meta_method(MetaMethod::Len, |_, this, ()| {
-            Ok(match this.data() {
-                Some(Data::List(items)) => items.len(),
-                _ => 0,
-            })
-        });
+        methods.add_meta_method(MetaMethod::Len, |_, this, ()| Ok(this.len()));
 
         methods.add_meta_method(MetaMethod::Iter, |lua, this, ()| this.pairs(lua));
 
@@ -497,10 +735,7 @@ impl UserData for DataProxy {
             let Ok(other) = other.borrow::<Self>() else {
                 return Ok(false);
             };
-            Ok(match (this.data(), other.data()) {
-                (Some(a), Some(b)) => std::ptr::eq(a, b),
-                _ => false,
-            })
+            Ok(this.ptr_eq(&other))
         });
 
         methods.add_meta_method(MetaMethod::ToString, |_, this, ()| {
@@ -511,119 +746,6 @@ impl UserData for DataProxy {
             })
         });
     }
-}
-
-/// Wraps Luau's `pairs`, `ipairs`, `next`, `table.clone`, and `table.concat`
-/// before sandboxing so they seamlessly accept [`DataProxy`] userdata while
-/// delegating plain tables to the built-in functions.
-pub(crate) fn install(lua: &Lua, memory_limit: usize) -> mlua::Result<()> {
-    let globals = lua.globals();
-
-    let raw_pairs: Function = globals.get("pairs")?;
-    let pairs = lua.create_function(move |lua, value: Value| {
-        if let Value::UserData(ud) = &value
-            && let Ok(proxy) = ud.borrow::<DataProxy>()
-        {
-            return proxy.pairs(lua);
-        }
-        raw_pairs.call::<(Function, Value, Value)>(value)
-    })?;
-    globals.raw_set("pairs", pairs)?;
-
-    let raw_ipairs: Function = globals.get("ipairs")?;
-    let ipairs = lua.create_function(move |lua, value: Value| {
-        if let Value::UserData(ud) = &value
-            && let Ok(proxy) = ud.borrow::<DataProxy>()
-        {
-            return proxy.ipairs(lua);
-        }
-        raw_ipairs.call::<(Function, Value, Value)>(value)
-    })?;
-    globals.raw_set("ipairs", ipairs)?;
-
-    let raw_next: Function = globals.get("next")?;
-    let next = lua.create_function(move |lua, (value, key): (Value, Value)| {
-        if let Value::UserData(ud) = &value
-            && let Ok(proxy) = ud.borrow::<DataProxy>()
-        {
-            return proxy.next(lua, key);
-        }
-        raw_next.call::<(Value, Value)>((value, key))
-    })?;
-    globals.raw_set("next", next)?;
-
-    let orig_table: Table = globals.get("table")?;
-    let table = lua.create_table()?;
-    for pair in orig_table.pairs::<Value, Value>() {
-        let (key, value) = pair?;
-        table.raw_set(key, value)?;
-    }
-
-    let raw_clone: Function = orig_table.get("clone")?;
-    let clone = lua.create_function(move |lua, value: Value| {
-        if let Value::UserData(ud) = &value
-            && let Ok(proxy) = ud.borrow::<DataProxy>()
-        {
-            return proxy.shallow_clone(lua).map(Value::Table);
-        }
-        raw_clone.call::<Value>(value)
-    })?;
-    table.raw_set("clone", clone)?;
-
-    let raw_concat: Function = orig_table.get("concat")?;
-    let concat = lua.create_function(move |lua, args: MultiValue| {
-        if let Some(Value::UserData(ud)) = args.front()
-            && let Ok(proxy) = ud.borrow::<DataProxy>()
-        {
-            let sep = match args.get(1) {
-                None | Some(Value::Nil) => None,
-                Some(val) => Some(LuaString::from_lua(val.clone(), lua)?),
-            };
-            let start = match args.get(2) {
-                None | Some(Value::Nil) => None,
-                Some(val) => Some(i64::from_lua(val.clone(), lua)?),
-            };
-            let end = match args.get(3) {
-                None | Some(Value::Nil) => None,
-                Some(val) => Some(i64::from_lua(val.clone(), lua)?),
-            };
-            let sep_bytes = sep.as_ref().map(LuaString::as_bytes);
-            return proxy
-                .concat(
-                    lua,
-                    sep_bytes.as_deref().unwrap_or(&[]),
-                    start,
-                    end,
-                    memory_limit,
-                )
-                .map(Value::String);
-        }
-        raw_concat.call::<Value>(args)
-    })?;
-    table.raw_set("concat", concat)?;
-
-    let raw_find: Function = orig_table.get("find")?;
-    let find = lua.create_function(
-        move |_, (value, needle, init): (Value, Value, Option<i64>)| {
-            if let Value::UserData(ud) = &value
-                && let Ok(proxy) = ud.borrow::<DataProxy>()
-            {
-                return Ok(proxy
-                    .find(&needle, init)
-                    .map(|idx| {
-                        i64::try_from(idx)
-                            .map(Value::Integer)
-                            .unwrap_or(Value::Number(idx as f64))
-                    })
-                    .unwrap_or(Value::Nil));
-            }
-            raw_find.call::<Value>((value, needle, init))
-        },
-    )?;
-    table.raw_set("find", find)?;
-
-    globals.raw_set("table", table)?;
-    Ok(())
 }
 
 #[cfg(test)]
