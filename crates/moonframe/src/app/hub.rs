@@ -266,11 +266,15 @@ impl Hub {
             .into_iter()
             .filter(|name| !self.providers.names().any(|now| now == name.as_str()))
             .collect();
-        let mut forgot = false;
         for name in &gone {
             self.latest.remove(name);
-            forgot |= self.run_states.remove(name).is_some();
         }
+        // Every state of a provider whose folder is gone, one that never ran
+        // (a wrong manifest) too.
+        let before = self.run_states.len();
+        let found: Vec<String> = self.providers.discovered().map(str::to_owned).collect();
+        self.run_states.retain(|name, _| found.contains(name));
+        let forgot = self.run_states.len() != before;
         let shared = if forgot {
             self.share("providers".to_owned(), Data::Map(self.run_states.clone()))
         } else {

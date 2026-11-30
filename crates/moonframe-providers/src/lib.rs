@@ -532,6 +532,12 @@ impl Providers {
         }
     }
 
+    /// Every provider folder found, running or not (one whose manifest
+    /// is wrong among them).
+    pub fn discovered(&self) -> impl Iterator<Item = &str> {
+        self.found.keys().map(String::as_str)
+    }
+
     /// Whether the provider `name` is running.
     pub fn running(&self, name: &str) -> bool {
         self.running.contains_key(name)

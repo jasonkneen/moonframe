@@ -222,3 +222,41 @@ fn views_read_its_state_why_and_reason() {
     };
     assert_eq!(running.len(), 1);
 }
+
+#[test]
+fn a_folder_found_is_discovered_until_it_goes_though_it_never_ran() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "providers/acme/provider.toml",
+        "kind = 'nonsense'\nstart = 'always'\n",
+    );
+    let (mut providers, _) = states(dir.path(), |state| state.state == RunStage::Stopped);
+    assert_eq!(providers.discovered().collect::<Vec<_>>(), ["acme"]);
+    assert_eq!(providers.names().count(), 0);
+    fs::remove_dir_all(dir.path().join("providers/acme")).unwrap();
+    providers.reload();
+    assert_eq!(providers.discovered().count(), 0);
+}
+
+#[cfg(not(feature = "wasm"))]
+#[test]
+fn without_the_feature_a_wasm_provider_says_it_cannot_run() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "providers/acme/provider.toml",
+        "kind = 'wasm'\nstart = 'always'\n",
+    );
+    write(dir.path(), "providers/acme/provider.wasm", "not built here");
+    let (_providers, told) = states(dir.path(), |state| state.state == RunStage::Stopped);
+    assert_eq!(stages(&told), [RunStage::Starting, RunStage::Stopped]);
+    let stopped = told.last().unwrap();
+    assert_eq!(stopped.why, Some(RunEnd::Failed));
+    assert!(
+        stopped
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("`wasm` feature"))
+    );
+}

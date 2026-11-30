@@ -122,6 +122,10 @@ impl Harness {
             dir.path().into(),
             dir.path().join("build"),
             Arc::new(move |event| {
+                // How a run stands is `run_state_tests`' to check.
+                if matches!(event, Event::State { .. }) {
+                    return;
+                }
                 before_event(&event);
                 let _ = sender.lock().unwrap().send(event);
             }),
@@ -406,7 +410,10 @@ fn namespaced_state_survives_shutdown_restart_and_path_changes() {
         .unwrap();
     let (send, recv) = mpsc::channel();
     let events: crate::Events = Arc::new(move |event| {
-        let _ = send.send(event);
+        // How a run stands is `run_state_tests`' to check.
+        if !matches!(event, Event::State { .. }) {
+            let _ = send.send(event);
+        }
     });
     let options = crate::ProviderOptions {
         state_dir: Some(root.path().join("state")),
@@ -449,4 +456,41 @@ fn namespaced_state_survives_shutdown_restart_and_path_changes() {
             (expected + 2).to_string()
         );
     }
+}
+
+#[test]
+fn a_failed_replacement_leaves_the_serving_build_running() {
+    use crate::RunStage;
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("providers/count");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("provider.toml"),
+        "kind = 'wasm'\ninterval = 60\nstart = 'always'\n",
+    )
+    .unwrap();
+    fs::write(folder.join("provider.wasm"), good(1)).unwrap();
+    let (sender, received) = mpsc::channel();
+    let sender = Mutex::new(sender);
+    let mut providers = Providers::start(
+        dir.path().into(),
+        dir.path().join("build"),
+        Arc::new(move |event| {
+            if let Event::State { state, .. } = event {
+                let _ = sender.lock().unwrap().send(state.state);
+            }
+        }),
+    );
+    let next = || received.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(next(), RunStage::Starting);
+    assert_eq!(next(), RunStage::Running);
+    // A build that cannot load, while the first one serves: still running.
+    fs::write(folder.join("provider.wasm"), "not a component").unwrap();
+    providers.reload();
+    let told: Vec<RunStage> =
+        std::iter::from_fn(|| received.recv_timeout(Duration::from_millis(1500)).ok()).collect();
+    assert!(
+        told.iter().all(|stage| *stage == RunStage::Running),
+        "{told:?}"
+    );
 }

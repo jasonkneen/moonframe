@@ -106,9 +106,25 @@ impl Context {
         });
     }
 
-    /// Its thread began: it builds, spawns or connects next.
+    /// Its thread began: it builds, spawns or connects next. A new build
+    /// of one whose last good build still serves stays `running`: a failed
+    /// build leaves that one serving, and says nothing more.
     pub(crate) fn starting(&self) {
-        self.tell(RunState::plain(State::Starting));
+        if !self.has_fallback() {
+            self.tell(RunState::plain(State::Starting));
+        }
+    }
+
+    /// It cannot run in this build (a Wasm provider without the `wasm`
+    /// feature): stopped, having failed, without the problem a mod's message
+    /// to it raises.
+    #[cfg_attr(feature = "wasm", allow(dead_code))]
+    pub(crate) fn unavailable(&self, reason: &str) {
+        self.tell(RunState {
+            state: State::Stopped,
+            why: Some(Why::Failed),
+            reason: Some(reason.to_owned()),
+        });
     }
 
     /// It is up: built and started, its program spawned, connected.
