@@ -288,8 +288,12 @@ impl MoonframeApp {
             this.system_dark = is_dark(window.appearance());
             if this.look.appearance == Appearance::System {
                 this.apply_theme(cx);
-                cx.notify();
+            } else {
+                // A window of its own light or dark: only what mods read.
+                this.workspace.set_system_dark(this.system_is_dark());
+                this.flush_after_look(cx);
             }
+            cx.notify();
         })
         .detach();
         let watcher = watching(&workspace, &folders, cx);
@@ -483,6 +487,7 @@ impl MoonframeApp {
         if dark != was_dark {
             self.workspace.set_dark(dark);
         }
+        self.workspace.set_system_dark(self.system_is_dark());
         let stock = |dark| stock_preview(&self.workspace.stylesheet().overrides, dark);
         let fields = std::collections::BTreeMap::from([
             ("theme".to_owned(), Data::from(self.theme_name())),
@@ -520,13 +525,17 @@ impl MoonframeApp {
         cx.notify();
     }
 
-    /// Whether the window is dark. On Omarchy the system is as dark as its
-    /// theme, which may tell the desktop so only after it has changed.
+    /// Whether the window is dark.
     pub(crate) fn dark(&self) -> bool {
+        self.look.appearance.is_dark(self.system_is_dark())
+    }
+
+    /// Whether the system is dark, whatever the window is. On Omarchy it is
+    /// as dark as its theme, which may tell the desktop so only after it has
+    /// changed.
+    fn system_is_dark(&self) -> bool {
         let omarchy = themes::omarchy::current().map(Scheme::dark);
-        self.look
-            .appearance
-            .is_dark(omarchy.unwrap_or(self.system_dark))
+        omarchy.unwrap_or(self.system_dark)
     }
 
     /// The theme picked for dark windows, or for light ones.

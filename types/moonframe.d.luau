@@ -1734,6 +1734,10 @@ export type Appearance = {
 	mode: AppearanceMode,
 	-- Whether the window is dark now (as `app.dark`).
 	dark: boolean,
+	-- Whether the system is dark now, whatever `mode` makes the window (a
+	-- button cycling system, the system's opposite, the system's own reads
+	-- it), as it changes. Nil where nothing draws, as in `--check`.
+	system_dark: boolean?,
 	-- The theme showing: `light_theme` or `dark_theme`, as the window is.
 	theme: string,
 	-- The theme light windows show and the one dark windows show, kept

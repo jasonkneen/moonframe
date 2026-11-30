@@ -161,6 +161,9 @@ impl Workspace {
                 appearance.extend(fields.clone());
                 appearance.insert("mode".to_owned(), Data::from(mode.name()));
                 appearance.insert("dark".to_owned(), Data::Bool(self.dark));
+                if let Some(system) = self.system_dark {
+                    appearance.insert("system_dark".to_owned(), Data::Bool(system));
+                }
                 Data::Map(appearance)
             }),
             ("window".to_owned(), self.window.data()),
