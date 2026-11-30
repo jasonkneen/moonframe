@@ -132,9 +132,28 @@ fn parse_args(
     keep: &[String],
     project: Option<&Path>,
 ) -> Result<Option<Args>, String> {
+    parse_args_with(
+        std::env::args().skip(1),
+        host,
+        keep,
+        project,
+        paths::bundled(),
+        cfg!(feature = "sealed"),
+        cfg!(feature = "fixed"),
+    )
+}
+
+fn parse_args_with(
+    raw: impl IntoIterator<Item = String>,
+    host: Option<&AppSource>,
+    keep: &[String],
+    project: Option<&Path>,
+    bundled: Option<paths::Bundled>,
+    sealed: bool,
+    fixed: bool,
+) -> Result<Option<Args>, String> {
     let mut builtin = None;
     let mut user = paths::user();
-    let bundled = paths::bundled();
     let mut check = false;
     let mut catalogue = false;
     let mut background = false;
@@ -150,7 +169,7 @@ fn parse_args(
     let mut bundle = None;
     let mut panes = None;
     let mut profile = None;
-    let mut args = std::env::args().skip(1).collect::<Vec<_>>().into_iter();
+    let mut args = raw.into_iter().collect::<Vec<_>>().into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--check" => check = true,
@@ -214,7 +233,7 @@ fn parse_args(
             extra => return Err(format!("unexpected argument: {extra}")),
         }
     }
-    if cfg!(feature = "sealed") {
+    if sealed {
         if bundle.is_some() {
             return Err("a sealed executable cannot build app bundles".to_owned());
         }
@@ -223,6 +242,19 @@ fn parse_args(
             .ok_or("a sealed executable must run inside its app bundle")?;
         if builtin.is_some() || profile.as_ref().is_some_and(|name| name != &app.name) {
             return Err("a sealed executable only runs its bundled app".to_owned());
+        }
+    }
+    if fixed && host.is_some() {
+        if builtin.is_some() {
+            return Err(
+                "a fixed app only runs the code it ships; a folder argument is not allowed"
+                    .to_owned(),
+            );
+        }
+        if profile.is_some() {
+            return Err(
+                "a fixed app only runs the code it ships; --profile is not allowed".to_owned(),
+            );
         }
     }
     if !cfg!(feature = "studio")
@@ -242,6 +274,11 @@ fn parse_args(
         );
     }
     // An app on the library: DIR is its own folder, over the toolbox.
+    let bundled = if fixed && host.is_some() {
+        None
+    } else {
+        bundled
+    };
     let (builtin, host, checkout) = match host {
         Some(source) => {
             let selected = builtin.or_else(|| paths::resources().map(|dir| dir.join("app")));
@@ -832,4 +869,96 @@ pub(crate) fn branded(text: &str) -> String {
         .replace("`moonframe ", &format!("`{name} "))
         .replace("config/moonframe", &format!("config/{name}"))
         .replace("cache/moonframe", &format!("cache/{name}"))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str], host: Option<&AppSource>, fixed: bool) -> Result<Option<Args>, String> {
+        parse_args_with(
+            args.iter().map(|arg| (*arg).to_owned()),
+            host,
+            &[],
+            None,
+            None,
+            false,
+            fixed,
+        )
+    }
+
+    #[test]
+    fn a_fixed_host_rejects_folder_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = AppSource::Dir(dir.path().to_owned());
+        for args in [
+            &["/tmp/user-app"][..],
+            &["/tmp/user-app", "--check"][..],
+            &["app"][..],
+            &["mockup"][..],
+        ] {
+            let error = parse(args, Some(&host), true).err().unwrap();
+            assert!(error.contains("folder"), "{args:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_fixed_host_rejects_profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = AppSource::Dir(dir.path().to_owned());
+        for args in [
+            &["--profile", "custom"][..],
+            &["--profile", "custom", "--check"][..],
+        ] {
+            let error = parse(args, Some(&host), true).err().unwrap();
+            assert!(error.contains("--profile"), "{args:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_fixed_host_allows_check_user_and_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let host_dir = dir.path().join("host");
+        let user_dir = dir.path().join("user");
+        let host = AppSource::Dir(host_dir.clone());
+
+        let parsed = parse(&["--check", "--no-user"], Some(&host), true)
+            .unwrap()
+            .unwrap();
+        assert!(parsed.check);
+        assert_eq!(parsed.folders.host.as_ref().unwrap().path, host_dir);
+        assert_eq!(parsed.folders.user, None);
+        assert_eq!(parsed.folders.profile, None);
+
+        let user_arg = user_dir.to_string_lossy().into_owned();
+        let parsed = parse(&["--user", &user_arg], Some(&host), true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed.folders.user, Some(user_dir));
+        assert_eq!(parsed.folders.profile, None);
+
+        let parsed = parse(&["bundle"], Some(&host), true).unwrap().unwrap();
+        assert_eq!(parsed.bundle, Some(Vec::new()));
+    }
+
+    #[test]
+    fn non_fixed_host_and_starter_keep_folder_and_profile_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = AppSource::Dir(dir.path().join("host"));
+        let parsed = parse(&["/tmp/override", "--profile", "dev"], Some(&host), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            parsed.folders.host.as_ref().unwrap().path,
+            Path::new("/tmp/override")
+        );
+        assert_eq!(parsed.folders.profile.as_deref(), Some("dev"));
+
+        let parsed = parse(&["/tmp/override", "--profile", "dev"], None, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed.folders.builtin, Path::new("/tmp/override"));
+        assert_eq!(parsed.folders.profile.as_deref(), Some("dev"));
+    }
 }
