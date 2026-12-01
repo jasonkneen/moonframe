@@ -8,6 +8,14 @@ pub(super) const PIXELS: std::ops::RangeInclusive<f32> = 0.0..=100_000.0;
 
 impl Frame {
     pub(super) fn from_fields(fields: &Fields) -> Result<Self, Error> {
+        let scrollbar = fields.get("scrollbar")?.unwrap_or(true);
+        Self::from_fields_with_scrollbar(fields, scrollbar)
+    }
+
+    pub(super) fn from_fields_with_scrollbar(
+        fields: &Fields,
+        scrollbar: bool,
+    ) -> Result<Self, Error> {
         Ok(Self {
             gap: fields.get("gap")?,
             padding: fields.get("padding")?,
@@ -20,7 +28,7 @@ impl Frame {
                 .get::<ScrollKey>("scroll")?
                 .map_or(Scroll::No, |key| key.0),
             follow: fields.get("follow")?.unwrap_or(false),
-            scrollbar: fields.get("scrollbar")?.unwrap_or(true),
+            scrollbar,
             shrink: fields.get("shrink")?.unwrap_or(true),
             self_align: fields.get("self_align")?,
             hug: fields.get("hug")?.unwrap_or(false),

@@ -6,10 +6,10 @@ use {
     super::{KeyType, TokenSet},
     crate::{
         Align, Anchor, Arrow, Axis, Border, BrowserCommand, Case, Command, Cursor, Direction, Dots,
-        Element, Fit, Font, Justify, MapProvider, Part, PinShape, Placement, Scroll, ShadowPreset,
-        Side, Space, Surface, TerminalBackend, TerminalEngine, TextSize, TimelineLabels,
-        TimelineSide, Token, Tone, TransitionKind, TravelMode, Variant, VideoFilter, Weight,
-        style::State,
+        Element, Fit, Font, Justify, ListScrollbar, MapProvider, Part, PinShape, Placement, Scroll,
+        ShadowPreset, Side, Space, Surface, TerminalBackend, TerminalEngine, TextSize,
+        TimelineLabels, TimelineSide, Token, Tone, TransitionKind, TravelMode, Variant,
+        VideoFilter, Weight, style::State,
     },
 };
 
@@ -42,6 +42,7 @@ pub(super) fn token_sets() -> Vec<TokenSet> {
         token_set!(Fit),
         token_set!(Font),
         token_set!(Justify),
+        token_set!(ListScrollbar),
         token_set!(MapProvider),
         token_set!(Part),
         token_set!(PinShape),
@@ -120,6 +121,7 @@ pub(super) fn key_type(element: &str, key: &str) -> KeyType {
         ("document", "scroll_to") => OneOf(vec![number(0.0, 1.0e9), String, Data]),
         ("document", "editable") => Bool,
         ("list", "scroll_to") => OneOf(vec![number(1.0, 10_000_000.0), Data]),
+        ("list", "scrollbar") => OneOf(vec![Bool, Tokens(token_set!(ListScrollbar))]),
         (_, key) => by_key(key),
     }
 }

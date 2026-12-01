@@ -47,6 +47,17 @@ fn write(data: &Data, out: &mut String) {
             }
             out.push('}');
         },
+        Data::VirtualList(list) => {
+            out.push('[');
+            for index in 0..list.len() {
+                if index > 0 {
+                    out.push(',');
+                }
+                let item = list.get(index).unwrap_or(Data::Nil);
+                write(&item, out);
+            }
+            out.push(']');
+        },
     }
 }
 
