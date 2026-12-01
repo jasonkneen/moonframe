@@ -62,6 +62,9 @@ pub(crate) struct Shared {
     /// an opening window from.
     acted: Cell<Option<Instant>>,
     opening: RefCell<HashMap<String, Instant>>,
+    /// The mods have just loaded (the app started, or reloaded): what they
+    /// ask before the next poll comes from `init`, or what it sent on.
+    pub(crate) loaded: Cell<bool>,
 }
 
 impl Shared {
@@ -76,6 +79,7 @@ impl Shared {
             main: RefCell::default(),
             acted: Cell::default(),
             opening: RefCell::default(),
+            loaded: Cell::new(true),
         }
     }
 

@@ -386,7 +386,10 @@ impl Ui {
             Some(Command::CloseWindow) => tx.close_window(),
             Some(Command::Minimize) => tx.minimize(),
             Some(Command::Maximize) => tx.toggle_maximized(),
-            Some(Command::Reload) => self.workspace_mut().reload(),
+            Some(Command::Reload) => {
+                self.workspace_mut().reload();
+                self.shared.loaded.set(true);
+            },
             // The other of light and dark, whatever the system is.
             Some(Command::ToggleTheme) => self.set_appearance(if self.dark {
                 Appearance::Light
@@ -731,7 +734,18 @@ fn polled(ui: &mut Ui, tx: &mut Tx) -> bool {
     if ui.is_main() {
         ui.flush_outbox();
         // Bound first: a request may change the workspace again.
-        let requests = ui.shared.workspace_mut().take_requests();
+        let mut requests = ui.shared.workspace_mut().take_requests();
+        // Every start runs `init` again: a relaunch it asked, or a message
+        // it sent asked, would never stop (as in GPUI's `forward`).
+        if ui.shared.loaded.take() {
+            requests.retain(|(asker, request)| {
+                let relaunch = matches!(request, Request::Command(Command::Relaunch));
+                if relaunch {
+                    tracing::warn!("{asker}: a relaunch asked for as the app loads is ignored");
+                }
+                !relaunch
+            });
+        }
         for (sender, request) in requests {
             changed |= ui.request(&sender, request, tx);
         }

@@ -75,6 +75,12 @@ fn ask_each<A>(
     Some(going)
 }
 
+/// What a window's attempt to close carries out besides closing, when it
+/// goes ahead with `go`: a quit or relaunch that was waiting.
+fn carried(closing: Closing, go: Closing) -> Option<Closing> {
+    (closing == Closing::Window && go != Closing::Window).then_some(go)
+}
+
 fn leave(closing: Closing, cx: &mut App) {
     let apps = hub::every(cx);
     let go = ask_each(&apps, closing, |app, going| {
@@ -113,7 +119,17 @@ impl MoonframeApp {
     /// Whether a mod holds `closing` back; it has been told. An attempt
     /// past the guard's timeout goes through, and ends the guard.
     pub(crate) fn held(&mut self, closing: Closing, cx: &mut Context<Self>) -> bool {
-        self.hold(closing, cx).is_none()
+        let Some(go) = self.hold(closing, cx) else {
+            return true;
+        };
+        // A quit or relaunch waited past the guard's timeout: closing the
+        // window now carries it out, as quit asked again would.
+        match carried(closing, go) {
+            Some(Closing::Relaunch) => cx.defer(relaunch),
+            Some(_) => cx.defer(quit),
+            None => {},
+        }
+        false
     }
 
     /// [`Self::held`], with what to do when it goes ahead: `closing`, or
@@ -216,7 +232,18 @@ impl MoonframeApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{Closing, ask_each, waiting_for};
+    use super::{Closing, ask_each, carried, waiting_for};
+
+    #[test]
+    fn a_window_closing_after_the_timeout_carries_out_what_waited() {
+        use Closing::{Quit, Relaunch, Window};
+        assert_eq!(carried(Window, Window), None);
+        assert_eq!(carried(Window, Relaunch), Some(Relaunch));
+        assert_eq!(carried(Window, Quit), Some(Quit));
+        // Quit and relaunch carry themselves out.
+        assert_eq!(carried(Quit, Relaunch), None);
+        assert_eq!(carried(Relaunch, Relaunch), None);
+    }
 
     #[test]
     fn a_relaunch_carried_on_reaches_the_window_still_holding() {

@@ -127,6 +127,7 @@ impl Ui {
         let providers = watching.providers.swap(false, Ordering::AcqRel);
         if modules {
             self.workspace_mut().reload();
+            self.shared.loaded.set(true);
         }
         if providers && let Some(running) = &mut self.providers {
             let before: Vec<String> = running.names().map(str::to_owned).collect();
