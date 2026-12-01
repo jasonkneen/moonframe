@@ -45,6 +45,11 @@ fn to_json(data: &Data) -> Value {
                 .map(|(key, value)| (key.clone(), to_json(value)))
                 .collect(),
         ),
+        Data::VirtualList(list) => Value::Array(
+            (0..list.len())
+                .map(|index| to_json(&list.get(index).unwrap_or(Data::Nil)))
+                .collect(),
+        ),
     }
 }
 

@@ -55,7 +55,7 @@ mod workspace;
 
 pub use {
     component::{Component, Demo, catalogue},
-    data::Data,
+    data::{Data, ListSource, SharedList},
     diagnostic::{ViewDiagnostic, ViewLevel},
     error::Error,
     keys::{Chord, Keys, Pressed},

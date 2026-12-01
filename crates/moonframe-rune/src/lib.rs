@@ -56,7 +56,7 @@ mod windows;
 
 pub use {
     launch::{Moonframe, View},
-    moonframe_core::{self, Data},
+    moonframe_core::{self, Data, ListSource, SharedList},
     moonframe_providers::{AsyncNative, Handle, Native},
     rune, rust_embed,
 };
