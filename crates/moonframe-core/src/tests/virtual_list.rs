@@ -802,3 +802,150 @@ fn non_lazy_rows_are_read_only_and_bounded_by_luau_memory_limit() {
     .call::<()>(sparse_val)
     .unwrap();
 }
+
+#[test]
+fn data_proxy_map_with_virtual_list_materializes_single_row() {
+    let make_mail_map = |list: SharedList| {
+        let mut entries: std::collections::BTreeMap<String, Data> = (0..70)
+            .map(|i| (format!("meta_{i:02}"), Data::Integer(i as i64)))
+            .collect();
+        entries.insert("rows".to_owned(), Data::VirtualList(list));
+        Data::Map(entries)
+    };
+
+    // 1. Lazy source inside a >64-key Data::Map (wrapped in DataProxy).
+    let source = CountingMailSource::new(100_000, 1);
+    let mod_source = r#"
+return mod {
+  view = function(_state, app)
+    if not app.mail then
+      return ui.text("empty")
+    end
+    assert(type(app.mail) == "table", "proxied mail map looks like a table")
+    local rows = app.mail.rows
+    local n = #rows
+    local subject = rows[50000].subject
+    return ui.text(`{n}:{subject}`)
+  end,
+}"#;
+    let dir = app(&[("mail_proxy", mod_source)]);
+    let mut workspace = Workspace::open(dir.path(), false);
+    workspace.set_host("mail", make_mail_map(SharedList::new(source.clone())));
+    assert!(
+        workspace.problems().is_empty(),
+        "{:?}",
+        workspace.problems()
+    );
+    let view = workspace.slot("mail_proxy").unwrap().view().unwrap();
+    assert_eq!(text_of(view), "100000:Subject 50000");
+    assert_eq!(source.get_calls(), 0);
+    assert_eq!(source.field_calls(), 1);
+    assert_eq!(source.accessed(), vec![49_999]);
+
+    // 2. Non-lazy source inside the same >64-key DataProxy map materializes only 1 row.
+    let default_source = DefaultFieldSource::new(100_000);
+    workspace.set_host(
+        "mail",
+        make_mail_map(SharedList::new(default_source.clone())),
+    );
+    assert!(
+        workspace.problems().is_empty(),
+        "{:?}",
+        workspace.problems()
+    );
+    let view = workspace.slot("mail_proxy").unwrap().view().unwrap();
+    assert_eq!(text_of(view), "100000:Default 50000");
+    assert_eq!(default_source.get_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(*default_source.accessed.lock().unwrap(), vec![49_999]);
+
+    // 3. Generalized iteration, pairs, ipairs, next, rawlen, table.getn, and row pairs
+    //    all work seamlessly on app.mail.rows without scanning the 100k rows.
+    source.reset();
+    let iter_mod = r##"
+return mod {
+  view = function(_state, app)
+    if not app.mail then
+      return ui.text("empty")
+    end
+    local rows = app.mail.rows
+    assert(#rows == 100000, "#rows")
+    assert(rawlen(rows) == 100000, "rawlen(rows)")
+    assert(table.getn(rows) == 100000, "table.getn(rows)")
+
+    local k1, v1 = next(rows)
+    assert(k1 == 1 and v1.subject == "Subject 1", "next(rows)")
+    local k2, v2 = next(rows, k1)
+    assert(k2 == 2 and v2.subject == "Subject 2", "next(rows, 1)")
+    assert(next(rows, 100000) == nil, "next at end")
+
+    local gen, ps, ips = {}, {}, {}
+    for i, row in rows do
+      if i > 2 then break end
+      table.insert(gen, `{i}={row.subject}`)
+    end
+    for i, row in pairs(rows) do
+      if i > 2 then break end
+      table.insert(ps, `{i}={row.subject}`)
+    end
+    for i, row in ipairs(rows) do
+      if i > 2 then break end
+      table.insert(ips, `{i}={row.subject}`)
+    end
+
+    local row_keys = 0
+    for _k, _v in pairs(rows[3]) do
+      row_keys += 1
+    end
+
+    return ui.text(`{table.concat(gen, ",")}|{table.concat(ps, ",")}|{table.concat(ips, ",")}|k={row_keys}`)
+  end,
+}"##;
+    let dir = app(&[("mail_iter", iter_mod)]);
+    let mut workspace = Workspace::open(dir.path(), false);
+    workspace.set_host("mail", make_mail_map(SharedList::new(source.clone())));
+    assert!(
+        workspace.problems().is_empty(),
+        "{:?}",
+        workspace.problems()
+    );
+    let view = workspace.slot("mail_iter").unwrap().view().unwrap();
+    assert_eq!(
+        text_of(view),
+        "1=Subject 1,2=Subject 2|1=Subject 1,2=Subject 2|1=Subject 1,2=Subject 2|k=4"
+    );
+    // Only row 2 (index 2) called `get()` for `pairs(rows[3])`; none of the other 99,999 rows did.
+    assert_eq!(source.get_calls(), 1);
+    assert_eq!(source.field_calls(), 8);
+
+    // 4. Non-lazy VirtualList with nil holes: `pairs` skips nil, `ipairs` stops at nil.
+    let sparse = VecSource::new(vec![Data::from("a"), Data::Nil, Data::from("c")]);
+    let sparse_mod = r#"
+return mod {
+  view = function(_state, app)
+    if not app.mail then
+      return ui.text("empty")
+    end
+    local rows = app.mail.rows
+    local ps, ips = {}, {}
+    for i, v in pairs(rows) do
+      table.insert(ps, `{i}={v}`)
+    end
+    for i, v in ipairs(rows) do
+      table.insert(ips, `{i}={v}`)
+    end
+    return ui.text(`{table.concat(ps, ",")}|{table.concat(ips, ",")}`)
+  end,
+}"#;
+    let dir = app(&[("sparse_iter", sparse_mod)]);
+    let mut workspace = Workspace::open(dir.path(), false);
+    workspace.set_host("mail", make_mail_map(SharedList::new(sparse)));
+    assert!(
+        workspace.problems().is_empty(),
+        "{:?}",
+        workspace.problems()
+    );
+    assert_eq!(
+        text_of(workspace.slot("sparse_iter").unwrap().view().unwrap()),
+        "1=a,3=c|1=a"
+    );
+}

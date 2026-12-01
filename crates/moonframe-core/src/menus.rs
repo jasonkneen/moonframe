@@ -104,35 +104,37 @@ pub struct Menus(pub Vec<AppMenu>);
 
 impl Read for Menus {
     fn read(value: &mlua::Value, cx: &Cx) -> Result<Self, Error> {
-        let mlua::Value::Table(list) = value else {
-            return Err(cx.fail("menus is a list of { title, items }"));
-        };
         let mut menus = Vec::new();
-        for (index, menu) in list.sequence_values::<mlua::Value>().enumerate() {
-            let cx = cx.index(index + 1);
-            if index >= MOST_MENUS {
+        let visited = crate::read::visit_sequence(value, |index, menu| {
+            let cx = cx.index(index);
+            if index > MOST_MENUS {
                 return Err(cx.fail(format!("at most {MOST_MENUS} menus")));
             }
-            let menu = menu.map_err(|error| cx.fail(error.to_string()))?;
             let fields = Fields::read(&menu, &cx, &[&["title", "items"]])?;
             let title: String = fields.need("title")?;
-            let items = match fields.raw("items") {
-                Some(mlua::Value::Table(items)) => items.clone(),
-                _ => return Err(cx.key("items").fail("items is a list of items and \"-\"")),
+            let Some(items) = fields.raw("items") else {
+                return Err(cx.key("items").fail("items is a list of items and \"-\""));
             };
             let mut entries = Vec::new();
-            for (at, item) in items.sequence_values::<mlua::Value>().enumerate() {
-                let cx = cx.key("items").index(at + 1);
-                if at >= MOST_ITEMS {
+            let items_visited = crate::read::visit_sequence(items, |at, item| {
+                let cx = cx.key("items").index(at);
+                if at > MOST_ITEMS {
                     return Err(cx.fail(format!("at most {MOST_ITEMS} items in a menu")));
                 }
-                let item = item.map_err(|error| cx.fail(error.to_string()))?;
                 entries.push(entry(&item, &cx)?);
+                Ok(())
+            })?;
+            if !items_visited {
+                return Err(cx.key("items").fail("items is a list of items and \"-\""));
             }
             menus.push(AppMenu {
                 title,
                 items: entries,
             });
+            Ok(())
+        })?;
+        if !visited {
+            return Err(cx.fail("menus is a list of { title, items }"));
         }
         Ok(Self(menus))
     }
@@ -162,7 +164,7 @@ fn entry(item: &mlua::Value, cx: &Cx) -> Result<MenuEntry, Error> {
     let (checked, check) = match fields.raw("checked") {
         None | Some(mlua::Value::Nil) => (false, None),
         Some(mlua::Value::Boolean(on)) => (*on, None),
-        Some(value @ mlua::Value::Table(_)) => {
+        Some(value) if crate::read::is_table_like(value) => {
             let cx = cx.key("checked");
             let crate::Data::Map(values) =
                 crate::Data::read(value).map_err(|error| cx.fail(error.to_string()))?

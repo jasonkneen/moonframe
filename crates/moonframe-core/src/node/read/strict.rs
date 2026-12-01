@@ -42,10 +42,16 @@ impl Tree<'_> {
                 .split_whitespace()
                 .map(str::to_owned)
                 .collect(),
-            Some(Value::Table(names)) => names
-                .sequence_values::<String>()
-                .filter_map(Result::ok)
-                .collect(),
+            Some(names) if crate::read::is_table_like(names) => {
+                let mut out = Vec::new();
+                let _ = crate::read::visit_sequence(names, |_, item| {
+                    if let Value::String(name) = item {
+                        out.push(name.to_string_lossy());
+                    }
+                    Ok(())
+                });
+                out
+            },
             _ => Vec::new(),
         };
         let state = match fields.raw("state") {
