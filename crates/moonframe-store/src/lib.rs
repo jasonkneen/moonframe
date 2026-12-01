@@ -4,26 +4,39 @@
 //! `user_version`, so an update upgrades the file it finds. A file from a
 //! newer app is opened read-only rather than changed under it.
 //!
-//! Reads happen where they are asked for. Writes go to a thread of their
-//! own, which keeps only the latest value of each key and writes them in
-//! one transaction, so a burst of changes costs one write.
+//! Reads run on strictly read-only connections (`SQLITE_OPEN_READ_ONLY`,
+//! `PRAGMA query_only = ON`). Writes go to a thread of their own, which keeps
+//! only the latest value of each key, writes them in one transaction under
+//! `PRAGMA synchronous = NORMAL`, and checkpoints the WAL when idle or large.
 
+// keep-sorted start
 mod json;
+mod reader;
+mod writer;
+// keep-sorted end
 
 use {
+    crate::{
+        reader::Readers,
+        writer::{DROP_SHUTDOWN_TIMEOUT, Write, Writer},
+    },
     moonframe_core::Data,
-    rusqlite::{Connection, OpenFlags, OptionalExtension as _, params},
+    rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior},
     std::{
         collections::BTreeMap,
         path::{Path, PathBuf},
-        sync::{
-            Mutex,
-            mpsc::{self, Receiver, Sender},
-        },
+        sync::atomic::{AtomicUsize, Ordering},
         thread,
-        time::{SystemTime, UNIX_EPOCH},
+        time::{Duration, Instant},
     },
 };
+
+/// SQLite busy timeout used for normal reads, writes, and migrations.
+pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Deadline for retrying `SQLITE_BUSY` / `SQLITE_LOCKED` during cold WAL open.
+const WAL_OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+/// Sleep between retries when racing on simultaneous cold WAL open.
+const WAL_RETRY_DELAY: Duration = Duration::from_millis(5);
 
 /// The schema, one step per migration, in order. Only ever append: a
 /// shipped step must never change, since files already ran it.
@@ -65,38 +78,14 @@ pub enum Error {
 
 /// Which table a value lives in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Table {
+pub(crate) enum Table {
     State,
     Topics,
 }
 
-impl Table {
-    fn name(self) -> &'static str {
-        match self {
-            Self::State => "state",
-            Self::Topics => "topics",
-        }
-    }
-
-    fn key(self) -> &'static str {
-        match self {
-            Self::State => "key",
-            Self::Topics => "name",
-        }
-    }
-}
-
-enum Write {
-    Set(Table, String, String),
-    Delete(Table, String),
-    /// Answers once everything sent before it is written.
-    Flush(Sender<()>),
-}
-
 pub struct Store {
-    reader: Mutex<Connection>,
-    writer: Option<Sender<Write>>,
-    thread: Option<thread::JoinHandle<()>>,
+    readers: Readers,
+    writer: Option<Writer>,
 }
 
 impl Store {
@@ -109,27 +98,32 @@ impl Store {
                 source,
             })?;
         }
-        let open = |flags| {
-            Connection::open_with_flags(path, flags).map_err(|source| Error::Open {
+        let writer_flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_CREATE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let mut connection =
+            Connection::open_with_flags(path, writer_flags).map_err(|source| Error::Open {
                 path: path.to_owned(),
                 source,
-            })
-        };
-        let mut connection = open(OpenFlags::default())?;
-        let newer = prepare(&mut connection)?;
+            })?;
+        let newer = prepare(&mut connection, true)?;
         if newer {
             tracing::warn!(
                 "{} was written by a newer app; reading it without saving",
                 path.display()
             );
+            drop(connection);
             return Ok(Self {
-                reader: Mutex::new(connection),
+                readers: Readers::open_disk(path)?,
                 writer: None,
-                thread: None,
             });
         }
-        let writer = open(OpenFlags::default())?;
-        Self::start(connection, writer)
+        let readers = Readers::open_disk(path)?;
+        let writer = Writer::start(connection)?;
+        Ok(Self {
+            readers,
+            writer: Some(writer),
+        })
     }
 
     /// A database in memory, gone when dropped: for tests.
@@ -137,33 +131,23 @@ impl Store {
         // Two connections must share one in-memory database.
         let name = format!(
             "file:moonframe-{}?mode=memory&cache=shared",
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            NEXT.fetch_add(1, Ordering::Relaxed)
         );
-        let open = || {
-            Connection::open_with_flags(&name, OpenFlags::default() | OpenFlags::SQLITE_OPEN_URI)
-                .map_err(|source| Error::Open {
-                    path: PathBuf::from(&name),
-                    source,
-                })
-        };
-        let mut reader = open()?;
-        prepare(&mut reader)?;
-        Self::start(reader, open()?)
-    }
-
-    fn start(reader: Connection, writer: Connection) -> Result<Self, Error> {
-        writer
-            .busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(|source| Error::Migration { step: 0, source })?;
-        let (sender, writes) = mpsc::channel();
-        let handle = thread::Builder::new()
-            .name("state-writer".into())
-            .spawn(move || write(writer, &writes))
-            .map_err(Error::Thread)?;
+        let writer_flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_CREATE
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let mut connection =
+            Connection::open_with_flags(&name, writer_flags).map_err(|source| Error::Open {
+                path: PathBuf::from(&name),
+                source,
+            })?;
+        prepare(&mut connection, false)?;
+        let readers = Readers::open_memory(&name)?;
+        let writer = Writer::start(connection)?;
         Ok(Self {
-            reader: Mutex::new(reader),
-            writer: Some(sender),
-            thread: Some(handle),
+            readers,
+            writer: Some(writer),
         })
     }
 
@@ -174,7 +158,7 @@ impl Store {
 
     /// The saved state at `key`, such as `mod:explorer`.
     pub fn state(&self, key: &str) -> Option<Data> {
-        self.read(Table::State, key)
+        self.readers.read(Table::State, key)
     }
 
     /// Saves `value` at `key`, after anything saved before it.
@@ -192,28 +176,7 @@ impl Store {
 
     /// Every topic's last value.
     pub fn topics(&self) -> BTreeMap<String, Data> {
-        let Ok(connection) = self.reader.lock() else {
-            return BTreeMap::new();
-        };
-        let rows = connection
-            .prepare("SELECT name, value FROM topics")
-            .and_then(|mut statement| {
-                statement
-                    .query_map([], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                    })?
-                    .collect::<Result<Vec<_>, _>>()
-            });
-        match rows {
-            Ok(rows) => rows
-                .into_iter()
-                .filter_map(|(name, text)| Some((name, json::from_text(&text)?)))
-                .collect(),
-            Err(error) => {
-                tracing::warn!("cannot read topics: {error}");
-                BTreeMap::new()
-            },
-        }
+        self.readers.topics()
     }
 
     pub fn save_topic(&self, name: &str, value: &Data) {
@@ -226,137 +189,160 @@ impl Store {
 
     /// Waits until everything saved so far is written.
     pub fn flush(&self) {
-        let Some(writer) = &self.writer else {
-            return;
-        };
-        let (done, wait) = mpsc::channel();
-        if writer.send(Write::Flush(done)).is_ok() {
-            let _ = wait.recv();
+        if let Some(writer) = &self.writer {
+            writer.flush();
         }
-    }
-
-    fn read(&self, table: Table, key: &str) -> Option<Data> {
-        let connection = self.reader.lock().ok()?;
-        let sql = format!(
-            "SELECT value FROM {} WHERE {} = ?1",
-            table.name(),
-            table.key()
-        );
-        let text = connection
-            .query_row(&sql, [key], |row| row.get::<_, String>(0))
-            .optional()
-            .inspect_err(|error| tracing::warn!("cannot read {key}: {error}"))
-            .ok()??;
-        json::from_text(&text)
     }
 
     fn send(&self, write: Write) {
         if let Some(writer) = &self.writer {
-            let _ = writer.send(write);
+            writer.send(write);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shutdown_with_timeout(&mut self, timeout: Duration) -> bool {
+        self.readers.clear_idle();
+        match self.writer.take() {
+            Some(mut writer) => writer.shutdown(timeout),
+            None => true,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn writer_pragmas(&self) -> Option<(i64, i64)> {
+        let writer = self.writer.as_ref()?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        writer.send(Write::InspectPragmas(tx));
+        rx.recv().ok()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn passive_checkpoint_count(&self) -> u64 {
+        self.writer
+            .as_ref()
+            .map_or(0, Writer::passive_checkpoint_count)
     }
 }
 
 impl Drop for Store {
     fn drop(&mut self) {
-        self.writer.take();
-        if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
+        self.readers.clear_idle();
+        if let Some(mut writer) = self.writer.take() {
+            writer.shutdown(DROP_SHUTDOWN_TIMEOUT);
         }
     }
 }
 
-static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+fn is_busy(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+    )
+}
+
+fn read_user_version(connection: &Connection) -> rusqlite::Result<usize> {
+    let deadline = Instant::now() + WAL_OPEN_TIMEOUT;
+    loop {
+        match connection.pragma_query_value::<i64, _>(None, "user_version", |row| row.get(0)) {
+            Ok(version) => return Ok(usize::try_from(version).unwrap_or(0)),
+            Err(error) if is_busy(&error) && Instant::now() < deadline => {
+                thread::sleep(WAL_RETRY_DELAY);
+            },
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Enable WAL mode without failing on simultaneous first-open races, where
+/// SQLite returns `SQLITE_BUSY` immediately instead of waiting `busy_timeout`.
+fn enable_wal(connection: &Connection) -> rusqlite::Result<()> {
+    let deadline = Instant::now() + WAL_OPEN_TIMEOUT;
+    loop {
+        match connection.pragma_query_value::<String, _>(None, "journal_mode", |row| row.get(0)) {
+            Ok(mode) if mode.eq_ignore_ascii_case("wal") => return Ok(()),
+            Ok(_) => {},
+            Err(error) if is_busy(&error) && Instant::now() < deadline => {
+                thread::sleep(WAL_RETRY_DELAY);
+                continue;
+            },
+            Err(error) => return Err(error),
+        }
+        match connection.pragma_update(None, "journal_mode", "WAL") {
+            Ok(()) => return Ok(()),
+            Err(error) if is_busy(&error) && Instant::now() < deadline => {
+                thread::sleep(WAL_RETRY_DELAY);
+            },
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn run_migrations(connection: &mut Connection) -> Result<bool, Error> {
+    let deadline = Instant::now() + WAL_OPEN_TIMEOUT;
+    loop {
+        match connection.transaction_with_behavior(TransactionBehavior::Immediate) {
+            Ok(transaction) => {
+                let current: i64 = transaction
+                    .pragma_query_value(None, "user_version", |row| row.get(0))
+                    .map_err(|source| Error::Migration { step: 0, source })?;
+                let current = usize::try_from(current).unwrap_or(0);
+                if current > MIGRATIONS.len() {
+                    return Ok(true);
+                }
+                if current < MIGRATIONS.len() {
+                    for (index, sql) in MIGRATIONS.iter().enumerate().skip(current) {
+                        let step = index + 1;
+                        transaction
+                            .execute_batch(sql)
+                            .map_err(|source| Error::Migration { step, source })?;
+                        transaction
+                            .pragma_update(
+                                None,
+                                "user_version",
+                                i64::try_from(step).unwrap_or(i64::MAX),
+                            )
+                            .map_err(|source| Error::Migration { step, source })?;
+                    }
+                    transaction.commit().map_err(|source| Error::Migration {
+                        step: MIGRATIONS.len(),
+                        source,
+                    })?;
+                }
+                return Ok(false);
+            },
+            Err(error) if is_busy(&error) && Instant::now() < deadline => {
+                thread::sleep(WAL_RETRY_DELAY);
+            },
+            Err(source) => return Err(Error::Migration { step: 1, source }),
+        }
+    }
+}
 
 /// Sets the connection up and runs the migrations it lacks. Returns whether
 /// the file is from a newer app, which it leaves as it is.
-fn prepare(connection: &mut Connection) -> Result<bool, Error> {
+fn prepare(connection: &mut Connection, use_wal: bool) -> Result<bool, Error> {
     let migration = |step: usize| move |source| Error::Migration { step, source };
     connection
-        .busy_timeout(std::time::Duration::from_secs(5))
+        .busy_timeout(BUSY_TIMEOUT)
         .map_err(migration(0))?;
-    let version: i64 = connection
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(migration(0))?;
-    let version = usize::try_from(version).unwrap_or(0);
+    let version = read_user_version(connection).map_err(migration(0))?;
     if version > MIGRATIONS.len() {
         return Ok(true);
     }
-    // Writes from the writer and reads here can overlap.
+    if use_wal {
+        // Writes from the writer and reads from read-only connections can overlap.
+        enable_wal(connection).map_err(migration(0))?;
+    }
     connection
-        .pragma_update(None, "journal_mode", "WAL")
+        .pragma_update(None, "synchronous", "NORMAL")
         .map_err(migration(0))?;
-    for (index, sql) in MIGRATIONS.iter().enumerate().skip(version) {
-        let step = index + 1;
-        let transaction = connection.transaction().map_err(migration(step))?;
-        transaction.execute_batch(sql).map_err(migration(step))?;
-        transaction
-            .pragma_update(
-                None,
-                "user_version",
-                i64::try_from(step).unwrap_or(i64::MAX),
-            )
-            .map_err(migration(step))?;
-        transaction.commit().map_err(migration(step))?;
+    if version < MIGRATIONS.len() {
+        return run_migrations(connection);
     }
     Ok(false)
-}
-
-/// The writer thread: takes every write waiting, keeps the last of each key,
-/// and writes them in one transaction.
-fn write(mut connection: Connection, writes: &Receiver<Write>) {
-    while let Ok(first) = writes.recv() {
-        let mut latest: BTreeMap<(Table, String), Option<String>> = BTreeMap::new();
-        let mut done = Vec::new();
-        for write in std::iter::once(first).chain(writes.try_iter()) {
-            match write {
-                Write::Set(table, key, value) => {
-                    latest.insert((table, key), Some(value));
-                },
-                Write::Delete(table, key) => {
-                    latest.insert((table, key), None);
-                },
-                Write::Flush(answer) => done.push(answer),
-            }
-        }
-        if let Err(error) = commit(&mut connection, &latest) {
-            tracing::warn!("cannot save state: {error}");
-        }
-        for answer in done {
-            let _ = answer.send(());
-        }
-    }
-}
-
-fn commit(
-    connection: &mut Connection,
-    latest: &BTreeMap<(Table, String), Option<String>>,
-) -> rusqlite::Result<()> {
-    if latest.is_empty() {
-        return Ok(());
-    }
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| {
-            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
-        });
-    let transaction = connection.transaction()?;
-    for ((table, key), value) in latest {
-        let (name, column) = (table.name(), table.key());
-        match value {
-            Some(value) => transaction.execute(
-                &format!(
-                    "INSERT INTO {name} ({column}, value, updated_at) VALUES (?1, ?2, ?3)
-                     ON CONFLICT({column}) DO UPDATE SET value = ?2, updated_at = ?3"
-                ),
-                params![key, value, now],
-            )?,
-            None => {
-                transaction.execute(&format!("DELETE FROM {name} WHERE {column} = ?1"), [key])?
-            },
-        };
-    }
-    transaction.commit()
 }
 
 #[cfg(test)]
