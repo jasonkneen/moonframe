@@ -27,24 +27,28 @@ pub(crate) fn not_started(events: &Events, name: &str, problem: &str) {
 /// Where a provider is in its run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
-    Starting,
-    Running,
+    // keep-sorted start
     /// It ended, and starts again by itself after a wait.
     Restarting,
+    Running,
+    Starting,
     /// It ended, and stays gone until `app:restart` or a reload.
     Stopped,
+    // keep-sorted end
 }
 
 /// Why it ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
+    // keep-sorted start
     /// Its program left, or its connection closed.
     Exited,
+    /// It never ran: a build, a missing program, a bad manifest.
+    Failed,
     /// It failed while running: a Wasm trap, a native provider's panic or
     /// error.
     Trapped,
-    /// It never ran: a build, a missing program, a bad manifest.
-    Failed,
+    // keep-sorted end
 }
 
 /// How a provider stands, and when it ended, why and what it said.

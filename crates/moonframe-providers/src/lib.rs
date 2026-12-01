@@ -43,6 +43,7 @@
 //! thread of its own, so a slow one never holds up the window, and a reload
 //! restarts only the providers whose folders changed.
 
+// keep-sorted start
 #[cfg(feature = "tokio")]
 mod asynchronous;
 #[cfg_attr(not(feature = "wasm"), allow(dead_code))]
@@ -75,6 +76,7 @@ mod wasm;
 #[cfg(not(feature = "wasm"))]
 #[path = "wasm_left_out.rs"]
 mod wasm;
+// keep-sorted end
 
 #[cfg(feature = "tokio")]
 pub use {
