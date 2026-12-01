@@ -36,32 +36,31 @@ impl Workspace {
         for _ in 0..4 {
             self.render();
             // What each module loaded since the last round hears now.
-            let catch_up: VecDeque<(String, String, Data)> = self
-                .listeners()
-                .filter(|(_, slot)| slot.fresh)
-                .filter_map(|(key, slot)| Some((key, slot.module.as_ref()?)))
-                .flat_map(|(key, module)| {
-                    let topics = self
-                        .topics
-                        .iter()
-                        .map(|(name, value)| (name.clone(), value));
-                    let providers = self
-                        .host
-                        .iter()
-                        .map(|(name, value)| (format!("{PROVIDER_TOPIC}{name}"), value));
-                    topics
-                        .chain(providers)
-                        .filter(|(name, _)| module.subscribes(name))
-                        .map(|(name, value)| {
-                            (
-                                format!("{TOPIC}{name}"),
-                                key.to_owned(),
-                                topic_message(&name, value),
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .collect();
+            let catch_up: VecDeque<(String, String, Data)> =
+                self.listeners()
+                    .filter(|(_, slot)| slot.fresh)
+                    .filter_map(|(key, slot)| Some((key, slot.module.as_ref()?)))
+                    .flat_map(|(key, module)| {
+                        let topics = self
+                            .topics
+                            .iter()
+                            .map(|(name, value)| (name.clone(), value));
+                        let providers = self.host.iter().map(|(name, value)| {
+                            (format!("{PROVIDER_TOPIC}{name}"), value.as_ref())
+                        });
+                        topics
+                            .chain(providers)
+                            .filter(|(name, _)| module.subscribes(name))
+                            .map(|(name, value)| {
+                                (
+                                    format!("{TOPIC}{name}"),
+                                    key.to_owned(),
+                                    topic_message(&name, value),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
             let fresh: Vec<String> = self
                 .listeners()
                 .filter(|(_, slot)| slot.fresh)
@@ -108,7 +107,7 @@ impl Workspace {
         let app = match self.mod_windows.get(name) {
             Some(window) => {
                 let mut data = (*self.app).clone();
-                data.insert("window".to_owned(), window.data());
+                data.insert("window".to_owned(), SharedData::new(window.data()));
                 Rc::new(data)
             },
             None => self.app.clone(),
@@ -136,19 +135,19 @@ impl Workspace {
             );
         }
         let mut app = self.host.clone();
-        app.insert("kinds".to_owned(), self.kinds());
+        app.insert("kinds".to_owned(), SharedData::new(self.kinds()));
         app.insert(
             "looks".to_owned(),
-            Data::Map(
+            SharedData::new(Data::Map(
                 self.stylesheet
                     .looks
                     .iter()
                     .map(|(kind, look)| (kind.clone(), Data::from(look.as_str())))
                     .collect(),
-            ),
+            )),
         );
         app.extend([
-            ("dark".to_owned(), Data::Bool(self.dark)),
+            ("dark".to_owned(), SharedData::new(Data::Bool(self.dark))),
             ("appearance".to_owned(), {
                 let (mode, fields) = &self.appearance;
                 // Until the app says (and in checks), the stock look in both.
@@ -161,30 +160,30 @@ impl Workspace {
                 appearance.extend(fields.clone());
                 appearance.insert("mode".to_owned(), Data::from(mode.name()));
                 appearance.insert("dark".to_owned(), Data::Bool(self.dark));
-                Data::Map(appearance)
+                SharedData::new(Data::Map(appearance))
             }),
-            ("window".to_owned(), self.window.data()),
+            ("window".to_owned(), SharedData::new(self.window.data())),
             (
                 "capabilities".to_owned(),
-                Data::Map(
+                SharedData::new(Data::Map(
                     self.capabilities
                         .iter()
                         .map(|(name, enabled)| (name.clone(), Data::Bool(*enabled)))
                         .collect(),
-                ),
+                )),
             ),
             (
                 "mods".to_owned(),
-                Data::List(self.mod_names().map(Data::from).collect()),
+                SharedData::new(Data::List(self.mod_names().map(Data::from).collect())),
             ),
             (
                 "regions".to_owned(),
-                Data::Map(
+                SharedData::new(Data::Map(
                     regions
                         .into_iter()
                         .map(|(name, members)| (name, Data::List(members)))
                         .collect(),
-                ),
+                )),
             ),
         ]);
         app
@@ -235,10 +234,8 @@ impl Workspace {
     /// changed since it was last drawn; the others keep their view.
     pub(super) fn render(&mut self) {
         let app = self.app();
-        if app != *self.app {
-            self.versions.compare(&self.app, &app);
-            self.app = Rc::new(app);
-        }
+        self.versions.compare(&self.app, &app);
+        self.app = Rc::new(app);
         let app = self.app.clone();
         let style = self.style_generation;
         self.shell.strict = self.strict;

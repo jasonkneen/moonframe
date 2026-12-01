@@ -6,6 +6,7 @@ use {
         About, AppMenu, Chrome, Data, Error, Keys, ListWindow, ModWindowSize, Node, Rules, SHELL,
         Stylesheet, TabKind,
         component::Library,
+        data::SharedData,
         menus::Menus,
         node,
         peaks::Peaks,
@@ -20,8 +21,10 @@ use {
     },
 };
 
-/// What a view gets as `app`, by key.
-pub(crate) type AppData = BTreeMap<String, Data>;
+/// What a view gets as `app`, by key. Each slice lives in a [`SharedData`] so
+/// unchanged host data is cloned, compared, and size-cached in O(1) across
+/// renders and VMs.
+pub(crate) type AppData = BTreeMap<String, SharedData>;
 
 /// The keys of `app` a view read: it is drawn again only when one of
 /// them changes. Going through all of `app` reads every key.
@@ -56,8 +59,9 @@ impl Lens {
             if let Reads::Keys(keys) = &mut *seen.borrow_mut() {
                 keys.insert(name.clone());
             }
-            let value = match from.borrow().get(&name) {
-                Some(data) => data.to_lua(lua)?,
+            let data = from.borrow().get(&name).cloned();
+            let value = match data {
+                Some(data) => crate::data::proxy::to_lua(&data, lua)?,
                 None => Value::Nil,
             };
             // Read once per view: the next read finds it in place.
@@ -67,9 +71,10 @@ impl Lens {
         let (from, seen) = (app.clone(), reads.clone());
         let iter = lua.create_function(move |lua, table: Table| {
             *seen.borrow_mut() = Reads::All;
-            for (name, data) in from.borrow().iter() {
+            let current = from.borrow().clone();
+            for (name, data) in current.iter() {
                 if table.raw_get::<Value>(name.as_str())?.is_nil() {
-                    table.raw_set(name.as_str(), data.to_lua(lua)?)?;
+                    table.raw_set(name.as_str(), crate::data::proxy::to_lua(data, lua)?)?;
                 }
             }
             let next = lua.globals().get::<Function>("next")?;
@@ -346,10 +351,6 @@ impl Module {
         let Some(menus) = &mut self.definition.menus else {
             return;
         };
-        let state = match &self.state {
-            Value::Table(table) => Some(table),
-            _ => None,
-        };
         for menu in &mut menus.0 {
             for entry in &mut menu.items {
                 let crate::MenuEntry::Item(item) = entry else {
@@ -358,15 +359,24 @@ impl Module {
                 let Some(check) = &item.check else {
                     continue;
                 };
-                let on = state.is_some_and(|state| {
-                    check.iter().all(|(key, want)| {
+                let on = match &self.state {
+                    Value::Table(state) => check.iter().all(|(key, want)| {
                         state
                             .raw_get::<Value>(key.as_str())
                             .ok()
                             .and_then(|value| Data::read(&value).ok())
                             .is_some_and(|value| &value == want)
-                    })
-                });
+                    }),
+                    Value::UserData(ud) => ud
+                        .borrow::<crate::data::proxy::DataProxy>()
+                        .ok()
+                        .is_some_and(|proxy| {
+                            check.iter().all(|(key, want)| {
+                                proxy.data().and_then(|d| d.get(key)) == Some(want)
+                            })
+                        }),
+                    _ => false,
+                };
                 if on != item.checked {
                     item.checked = on;
                     self.menus_changed = true;

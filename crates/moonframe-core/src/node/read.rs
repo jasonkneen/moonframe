@@ -24,12 +24,13 @@ use {
     super::*,
     crate::{
         Error, Stylesheet,
+        data::proxy::DataProxy,
         read::{Cx, Fields, Read},
     },
     common::PIXELS,
     embed::{BrowserId, plain_id},
     layout::{Bare, Mount, PlainId},
-    mlua::{Table, Value},
+    mlua::{ObjectLike, Value},
     std::collections::{BTreeMap, BTreeSet},
 };
 
@@ -169,54 +170,55 @@ struct Tree<'w> {
 impl Tree<'_> {
     fn node(&mut self, value: &Value, cx: &Cx) -> Result<Node, Error> {
         self.count(cx)?;
-        let table = match value {
-            Value::String(_) => return Ok(Node::Text(Text::plain(String::read(value, cx)?))),
-            Value::Table(table) => table,
-            _ => return Err(cx.fail("expected an element from `ui`, or a string")),
-        };
-        let kind = kind(table, cx)?;
+        if matches!(value, Value::String(_)) {
+            return Ok(Node::Text(Text::plain(String::read(value, cx)?)));
+        }
+        if !crate::read::is_table_like(value) {
+            return Err(cx.fail("expected an element from `ui`, or a string"));
+        }
+        let kind = kind(value, cx)?;
         let cx = cx.element(kind.name());
         Ok(match kind {
-            Element::Row | Element::Column => Node::Stack(self.build(kind, table, &cx)?),
-            Element::Panel => Node::Panel(self.build(kind, table, &cx)?),
-            Element::Hsplit | Element::Vsplit => Node::Split(self.build(kind, table, &cx)?),
+            Element::Row | Element::Column => Node::Stack(self.build(kind, value, &cx)?),
+            Element::Panel => Node::Panel(self.build(kind, value, &cx)?),
+            Element::Hsplit | Element::Vsplit => Node::Split(self.build(kind, value, &cx)?),
             Element::Pane => return Err(cx.fail("a pane goes inside ui.hsplit or ui.vsplit")),
-            Element::Text => Node::Text(self.build(kind, table, &cx)?),
-            Element::Button => Node::Button(self.build(kind, table, &cx)?),
-            Element::Item => Node::Item(self.build(kind, table, &cx)?),
-            Element::Badge => Node::Badge(self.build(kind, table, &cx)?),
-            Element::Icon => Node::Icon(self.build(kind, table, &cx)?),
-            Element::Image => Node::Image(self.build(kind, table, &cx)?),
-            Element::Line => Node::Line(self.build(kind, table, &cx)?),
-            Element::Paths => Node::Paths(self.build(kind, table, &cx)?),
-            Element::RevisionTimeline => Node::RevisionTimeline(self.build(kind, table, &cx)?),
-            Element::Hatch => Node::Hatch(self.build(kind, table, &cx)?),
-            Element::Map => Node::Map(self.build(kind, table, &cx)?),
-            Element::Terminal => Node::Terminal(self.build(kind, table, &cx)?),
-            Element::Browser => Node::Browser(self.build(kind, table, &cx)?),
-            Element::Document => Node::Document(self.build(kind, table, &cx)?),
-            Element::Video => Node::Video(self.build(kind, table, &cx)?),
-            Element::View => Node::View(self.build(kind, table, &cx)?),
-            Element::Input => Node::Input(self.build(kind, table, &cx)?),
-            Element::Markdown => Node::Markdown(self.build(kind, table, &cx)?),
+            Element::Text => Node::Text(self.build(kind, value, &cx)?),
+            Element::Button => Node::Button(self.build(kind, value, &cx)?),
+            Element::Item => Node::Item(self.build(kind, value, &cx)?),
+            Element::Badge => Node::Badge(self.build(kind, value, &cx)?),
+            Element::Icon => Node::Icon(self.build(kind, value, &cx)?),
+            Element::Image => Node::Image(self.build(kind, value, &cx)?),
+            Element::Line => Node::Line(self.build(kind, value, &cx)?),
+            Element::Paths => Node::Paths(self.build(kind, value, &cx)?),
+            Element::RevisionTimeline => Node::RevisionTimeline(self.build(kind, value, &cx)?),
+            Element::Hatch => Node::Hatch(self.build(kind, value, &cx)?),
+            Element::Map => Node::Map(self.build(kind, value, &cx)?),
+            Element::Terminal => Node::Terminal(self.build(kind, value, &cx)?),
+            Element::Browser => Node::Browser(self.build(kind, value, &cx)?),
+            Element::Document => Node::Document(self.build(kind, value, &cx)?),
+            Element::Video => Node::Video(self.build(kind, value, &cx)?),
+            Element::View => Node::View(self.build(kind, value, &cx)?),
+            Element::Input => Node::Input(self.build(kind, value, &cx)?),
+            Element::Markdown => Node::Markdown(self.build(kind, value, &cx)?),
             Element::Divider => self
-                .build::<Bare>(kind, table, &cx)
+                .build::<Bare>(kind, value, &cx)
                 .map(|_| Node::Divider)?,
-            Element::Spacer => self.build::<Bare>(kind, table, &cx).map(|_| Node::Spacer)?,
-            Element::Region => Node::Region(self.build(kind, table, &cx)?),
-            Element::Mount => match self.build::<Mount>(kind, table, &cx)? {
+            Element::Spacer => self.build::<Bare>(kind, value, &cx).map(|_| Node::Spacer)?,
+            Element::Region => Node::Region(self.build(kind, value, &cx)?),
+            Element::Mount => match self.build::<Mount>(kind, value, &cx)? {
                 Mount::Place(name) => Node::Mount(name),
                 Mount::Instance(instance) => Node::Instance(instance),
             },
-            Element::Instance => Node::Instance(self.build(kind, table, &cx)?),
-            Element::Popover => Node::Popover(self.build(kind, table, &cx)?),
-            Element::Overlay => Node::Overlay(self.build(kind, table, &cx)?),
-            Element::List => Node::List(self.build(kind, table, &cx)?),
+            Element::Instance => Node::Instance(self.build(kind, value, &cx)?),
+            Element::Popover => Node::Popover(self.build(kind, value, &cx)?),
+            Element::Overlay => Node::Overlay(self.build(kind, value, &cx)?),
+            Element::List => Node::List(self.build(kind, value, &cx)?),
         })
     }
 
-    fn build<T: Build>(&mut self, kind: Element, table: &Table, cx: &Cx) -> Result<T, Error> {
-        let fields = Fields::table(table, cx, T::KEYS)?;
+    fn build<T: Build>(&mut self, kind: Element, value: &Value, cx: &Cx) -> Result<T, Error> {
+        let fields = Fields::read(value, cx, T::KEYS)?;
         let line = fields.line();
         let stamp = |error: Error| {
             error.with(|detail| {
@@ -294,9 +296,14 @@ impl Tree<'_> {
     }
 }
 
-/// The element type a table's `type` names.
-fn kind(table: &Table, cx: &Cx) -> Result<Element, Error> {
-    match table.raw_get::<Value>("type")? {
+/// The element type a table's or [`DataProxy`]'s `type` names.
+fn kind(value: &Value, cx: &Cx) -> Result<Element, Error> {
+    let raw = match value {
+        Value::Table(table) => table.raw_get::<Value>("type")?,
+        Value::UserData(ud) if ud.is::<DataProxy>() => ud.get::<Value>("type")?,
+        _ => Value::Nil,
+    };
+    match raw {
         Value::Nil => Err(cx.fail("a table without `type`; build elements with `ui`")),
         kind => Element::read(&kind, &cx.key("type")),
     }

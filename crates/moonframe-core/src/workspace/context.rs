@@ -46,10 +46,11 @@ impl Workspace {
                             let value = match &window {
                                 Some(window) if key == "window" => Some(window.data()),
                                 // What `app` sets over the host's, as the view got it.
-                                _ if BUILT.contains(&key.as_str()) => {
-                                    app.get_or_insert_with(|| self.app()).get(key).cloned()
-                                },
-                                _ => self.host.get(key).cloned(),
+                                _ if BUILT.contains(&key.as_str()) => app
+                                    .get_or_insert_with(|| self.app())
+                                    .get(key)
+                                    .map(|value| (**value).clone()),
+                                _ => self.host.get(key).map(|value| (**value).clone()),
                             };
                             (key.clone(), value.unwrap_or_default())
                         })

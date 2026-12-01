@@ -19,6 +19,13 @@ pub(super) fn hold_along(
     for (item, child) in items.iter().zip(children) {
         let given = match item {
             Value::Table(table) => !matches!(table.raw_get::<Value>("shrink"), Ok(Value::Nil)),
+            Value::UserData(ud) => match ud.borrow::<DataProxy>() {
+                Ok(proxy) => !matches!(
+                    proxy.data().and_then(|data| data.get("shrink")),
+                    None | Some(Data::Nil)
+                ),
+                Err(_) => true,
+            },
             _ => true,
         };
         let (frame, own) = match child {
