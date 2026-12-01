@@ -380,11 +380,18 @@ impl Ui {
                 if !windows::window_command(command)
                     && self.hand_to_main(from, &Action::Command(command)) => {},
             Some(Command::Quit) => tx.quit(),
+            Some(Command::Relaunch) => match moonframe_packages::relaunch::after_exit() {
+                Ok(()) => tx.quit(),
+                Err(problem) => tracing::error!("cannot start the app again: {problem}"),
+            },
             Some(Command::Inspect) => self.inspect_for(from),
             Some(Command::CloseWindow) => tx.close_window(),
             Some(Command::Minimize) => tx.minimize(),
             Some(Command::Maximize) => tx.toggle_maximized(),
-            Some(Command::Reload) => self.workspace_mut().reload(),
+            Some(Command::Reload) => {
+                self.workspace_mut().reload();
+                self.shared.loaded.set(true);
+            },
             // The other of light and dark, whatever the system is.
             Some(Command::ToggleTheme) => self.set_appearance(if self.dark {
                 Appearance::Light
@@ -751,8 +758,21 @@ fn polled(ui: &mut Ui, tx: &mut Tx) -> bool {
     if ui.is_main() {
         ui.flush_outbox();
         // Bound first: a request may change the workspace again.
-        let requests = ui.shared.workspace_mut().take_requests();
-        for (sender, request) in requests {
+        let mut requests = ui.shared.workspace_mut().take_requests();
+        // Every start runs `init` again: a relaunch it asked, or a message
+        // it sent asked, would never stop (as in GPUI's `forward`). What was
+        // asked before a reload this poll made is the user's, and goes.
+        let before: Vec<_> = ui.shared.before_load.borrow_mut().drain(..).collect();
+        if ui.shared.loaded.take() {
+            requests.retain(|(asker, request)| {
+                let relaunch = matches!(request, Request::Command(Command::Relaunch));
+                if relaunch {
+                    tracing::warn!("{asker}: a relaunch asked for as the app loads is ignored");
+                }
+                !relaunch
+            });
+        }
+        for (sender, request) in before.into_iter().chain(requests) {
             changed |= ui.request(&sender, request, tx);
         }
     }

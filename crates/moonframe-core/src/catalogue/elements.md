@@ -222,7 +222,7 @@ macOS, ctrl elsewhere) then a key, joined by `-`.
   width and height from one state's look to the next.
 - **Actions:** `msg = <data>` calls the drawing mod's `update` (`to = "name"`
   for another mod or `"provider:<name>"`); `command = "..."` runs an app
-  command instead: `quit`, `reload`, `toggle-theme`, `minimize`, `maximize`,
+  command instead: `quit`, `relaunch` (quit and start again, same arguments), `reload`, `toggle-theme`, `minimize`, `maximize`,
   `close-window`. A browser command (`browser-back`, `browser-forward`,
   `browser-reload`, `browser-stop`, `browser-open`) also takes
   `browser = "<id>"`. To run a command from `update`, without a click, send

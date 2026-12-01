@@ -673,6 +673,7 @@ impl MoonframeApp {
         match command {
             // Unless a mod in any window holds it back.
             Command::Quit => cx.defer(guard::quit),
+            Command::Relaunch => cx.defer(guard::relaunch),
             Command::Reload => self.reload(cx),
             // The other of light and dark, whatever the system is.
             Command::ToggleTheme => self.set_appearance(
@@ -736,6 +737,7 @@ impl MoonframeApp {
                 let looping = match request {
                     Request::Command(Command::Reload) => Some("a reload"),
                     Request::Command(Command::NewWindow) => Some("a new window"),
+                    Request::Command(Command::Relaunch) => Some("a relaunch"),
                     _ => None,
                 };
                 if let Some(what) = looping {

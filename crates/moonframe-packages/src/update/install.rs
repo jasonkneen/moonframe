@@ -6,6 +6,7 @@ use {
         Release, Source,
         release::{ANSWER, DOWNLOAD, agent},
     },
+    crate::relaunch::launch_args,
     std::{
         fs,
         io::{self, Read as _},
@@ -247,59 +248,6 @@ fn helper(
     command
 }
 
-/// This run's arguments, for the new app to open with; see
-/// [`relaunch_args`].
-fn launch_args() -> Vec<std::ffi::OsString> {
-    relaunch_args(
-        std::env::args_os().skip(1),
-        std::env::current_dir().ok().as_deref(),
-    )
-}
-
-/// `args` as the relaunched app takes them: but for the process serial
-/// number old macOS adds to a Finder launch, and with the paths among them
-/// (`--user DIR`, the app folder) made absolute, as `open` starts the app
-/// in `/`. Names (`--profile NAME`, `--component NAME`) and flags stay as
-/// they are, whatever files the folder holds.
-fn relaunch_args(
-    args: impl IntoIterator<Item = std::ffi::OsString>,
-    cwd: Option<&Path>,
-) -> Vec<std::ffi::OsString> {
-    /// What the next argument is, after a flag that takes one.
-    enum Next {
-        Path,
-        Name,
-    }
-    let absolute = |arg: std::ffi::OsString| match cwd {
-        Some(cwd) if Path::new(&arg).is_relative() => cwd.join(arg).into_os_string(),
-        _ => arg,
-    };
-    let mut next = None;
-    let mut out = Vec::new();
-    for arg in args {
-        let text = arg.to_string_lossy().into_owned();
-        match next.take() {
-            Some(Next::Path) => out.push(absolute(arg)),
-            Some(Next::Name) => out.push(arg),
-            None if text.starts_with("-psn_") => {},
-            None => {
-                match text.as_str() {
-                    "--user" => next = Some(Next::Path),
-                    "--profile" | "--component" => next = Some(Next::Name),
-                    _ => {},
-                }
-                // Anything else not a flag is the app folder.
-                out.push(if text.starts_with('-') {
-                    arg
-                } else {
-                    absolute(arg)
-                });
-            },
-        }
-    }
-    out
-}
-
 fn ensure(dir: PathBuf) -> Result<PathBuf, String> {
     fs::create_dir_all(&dir)
         .map(|()| dir.clone())
@@ -431,7 +379,7 @@ fn run(command: &mut Command) -> Result<(), String> {
 #[cfg(test)]
 #[allow(clippy::expect_used)]
 mod tests {
-    use super::*;
+    use {super::*, crate::relaunch::relaunch_args};
 
     #[test]
     fn reads_checksums() {

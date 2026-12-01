@@ -7,6 +7,7 @@
 pub mod bundle;
 pub mod packages;
 pub mod paths;
+pub mod relaunch;
 pub mod update;
 
 use std::sync::OnceLock;
