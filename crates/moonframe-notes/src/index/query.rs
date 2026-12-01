@@ -627,7 +627,7 @@ impl Index {
             return Ok(self.row_of(from)?.map(|_| from.to_string()));
         }
         let key = crate::text::key(name);
-        let tx = self.db.unchecked_transaction()?;
+        let tx = super::read_transaction(&self.db)?;
         let resolver = super::Resolver::load(&tx)?;
         let found = match resolver.resolve(&key, from) {
             Some(id) => tx

@@ -3,8 +3,8 @@
 //! change is a file write through the vault (journaled, merged).
 
 use {
-    super::ImportState,
-    crate::{Error, Saved, Vault, import, write::atomic_write},
+    super::{ImportState, session::VaultSession},
+    crate::{Error, Renamed, Saved, import, write::atomic_write},
     serde_json::{Value, json},
     std::{
         fs,
@@ -12,6 +12,86 @@ use {
         sync::{Arc, Mutex},
     },
 };
+
+pub(super) trait VaultOps {
+    fn root(&self) -> &Path;
+    fn read(&self, path: &str) -> Result<String, Error>;
+    fn write(
+        &mut self,
+        path: &str,
+        text: &str,
+        base: Option<&str>,
+        stamp: &str,
+    ) -> Result<Saved, Error>;
+    fn create(&mut self, path: &str, text: &str) -> Result<String, Error>;
+    fn rename(&mut self, from: &str, to: &str) -> Result<Renamed, Error>;
+    fn trash(&mut self, path: &str) -> Result<(), Error>;
+}
+
+impl VaultOps for VaultSession {
+    fn root(&self) -> &Path {
+        VaultSession::root(self)
+    }
+
+    fn read(&self, path: &str) -> Result<String, Error> {
+        VaultSession::read(self, path)
+    }
+
+    fn write(
+        &mut self,
+        path: &str,
+        text: &str,
+        base: Option<&str>,
+        stamp: &str,
+    ) -> Result<Saved, Error> {
+        VaultSession::write(self, path, text, base, stamp)
+    }
+
+    fn create(&mut self, path: &str, text: &str) -> Result<String, Error> {
+        VaultSession::create(self, path, text)
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> Result<Renamed, Error> {
+        VaultSession::rename(self, from, to)
+    }
+
+    fn trash(&mut self, path: &str) -> Result<(), Error> {
+        VaultSession::trash(self, path)
+    }
+}
+
+#[cfg(test)]
+impl VaultOps for crate::Vault {
+    fn root(&self) -> &Path {
+        crate::Vault::root(self)
+    }
+
+    fn read(&self, path: &str) -> Result<String, Error> {
+        crate::Vault::read(self, path)
+    }
+
+    fn write(
+        &mut self,
+        path: &str,
+        text: &str,
+        base: Option<&str>,
+        stamp: &str,
+    ) -> Result<Saved, Error> {
+        crate::Vault::write(self, path, text, base, stamp)
+    }
+
+    fn create(&mut self, path: &str, text: &str) -> Result<String, Error> {
+        crate::Vault::create(self, path, text)
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> Result<Renamed, Error> {
+        crate::Vault::rename(self, from, to)
+    }
+
+    fn trash(&mut self, path: &str) -> Result<(), Error> {
+        crate::Vault::trash(self, path)
+    }
+}
 
 const INBOX: &str = "inbox.md";
 
@@ -51,7 +131,7 @@ pub(super) fn stamp() -> String {
 }
 
 /// Does what `message` asks; the answer goes back to the mod.
-pub(super) fn act(vault: &mut Vault, message: &Value, today: &str) -> Result<Value, Error> {
+pub(super) fn act(vault: &mut impl VaultOps, message: &Value, today: &str) -> Result<Value, Error> {
     if let Some(create) = message.get("create") {
         let mut path = text(create, "path").to_string();
         // `unique`: "Untitled.md" taken becomes "Untitled 2.md", and so on.
@@ -113,7 +193,7 @@ pub(super) fn act(vault: &mut Vault, message: &Value, today: &str) -> Result<Val
     )))
 }
 
-fn read_or_empty(vault: &Vault, path: &str) -> Result<String, Error> {
+fn read_or_empty(vault: &impl VaultOps, path: &str) -> Result<String, Error> {
     match vault.read(path) {
         Ok(text) => Ok(text),
         Err(Error::NotFound(_)) => Ok(String::new()),
@@ -188,7 +268,7 @@ fn unindent(line: &str, indent: usize) -> String {
 /// `task` moves it to today's note as an open task, `note` makes it a note
 /// of its own. `text` must still be the item's, or the inbox changed since
 /// and nothing is done.
-fn inbox(vault: &mut Vault, review: &Value, today: &str) -> Result<Value, Error> {
+fn inbox(vault: &mut impl VaultOps, review: &Value, today: &str) -> Result<Value, Error> {
     let op = text(review, "op");
     let line = review.get("line").and_then(Value::as_u64).unwrap_or(0) as usize;
     let current = read_or_empty(vault, INBOX)?;
@@ -314,7 +394,7 @@ fn report_len(report: &import::ImportReport, key: &str) -> usize {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-    use super::*;
+    use {super::*, crate::Vault};
 
     fn vault() -> (tempfile::TempDir, Vault) {
         let temp = tempfile::tempdir().unwrap();

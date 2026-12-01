@@ -76,6 +76,7 @@ mod view_access;
 mod view_context;
 mod view_diagnostics;
 mod views;
+mod virtual_list;
 mod window_size;
 mod windows;
 mod words;

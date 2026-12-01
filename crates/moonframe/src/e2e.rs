@@ -19,6 +19,7 @@ mod inspect_context;
 mod list_range;
 mod list_rows;
 mod list_scroll;
+mod list_scrollbar;
 mod markdown_scroll;
 mod markdown_tooltips;
 mod menu_checks;

@@ -4,17 +4,17 @@
 //! mod for them once the frame is drawn, and the next frame has them.
 
 use {
-    super::{
-        Cx, Draw, Painter, Place,
-        styling::{FrameExt as _, LookExt as _},
-    },
+    super::{Cx, Draw, Painter, Place, styling::FrameExt as _},
     gpui_kit::{component::ActiveTheme, *},
     moonframe_core::{Direction, List, ListWindow, Part, Space},
 };
 
+// keep-sorted start
 mod range;
 mod scroll;
+mod scrollbar;
 mod sync;
+// keep-sorted end
 
 pub(crate) use sync::{closed as sync_closed, sync as sync_lists};
 
@@ -118,15 +118,13 @@ impl<'w> Draw<'w> for List {
                 .size_full()
         });
         let theme = cx.theme();
-        let mut element = div().id(place.id()).flex().flex_col();
-        // A list needs a bounded height to scroll in: without one of its
-        // own, it takes the space it is given.
-        if self.frame.height.or(look.base.height).is_none() {
-            element = element.flex_1().min_h_0();
-        }
-        element
-            .look(&look, theme)
-            .placed(&self.frame, &look.base, theme)
+        let scroller = div()
+            .id(place.part("scroll").id())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .arranged(
                 &self.frame,
                 &look.base,
@@ -149,8 +147,8 @@ impl<'w> Draw<'w> for List {
                     &self.id, range, &handle, laid, rows_of, self.count, painter, place, cx,
                 )
             }))
-            .children(ends)
-            .into_any_element()
+            .children(ends);
+        scrollbar::wrap(scroller, self, &look, &handle, place, theme)
     }
 }
 
