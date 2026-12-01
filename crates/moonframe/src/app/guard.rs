@@ -59,19 +59,27 @@ fn waiting_for(waiting: Option<Closing>, closing: Closing) -> Closing {
     }
 }
 
-fn leave(closing: Closing, cx: &mut App) {
-    // The first window holding it back holds it; any may have had a
-    // relaunch waiting, which a quit now carries on.
-    let mut go = Some(closing);
-    for app in hub::every(cx) {
-        match app.update(cx, |app, cx| app.hold(closing, cx)) {
-            None => {
-                go = None;
-                break;
-            },
-            Some(after) => go = go.map(|going| waiting_for(Some(going), after)),
-        }
+/// What to carry out once each of `apps` is asked (`ask`) in turn, or
+/// `None` when one holds it back. The first holding holds it; any before it
+/// may have had a relaunch waiting, which a quit then carries on, and the
+/// window holding is asked for that, so its release goes on with it too.
+fn ask_each<A>(
+    apps: &[A],
+    closing: Closing,
+    mut ask: impl FnMut(&A, Closing) -> Option<Closing>,
+) -> Option<Closing> {
+    let mut going = closing;
+    for app in apps {
+        going = waiting_for(Some(going), ask(app, going)?);
     }
+    Some(going)
+}
+
+fn leave(closing: Closing, cx: &mut App) {
+    let apps = hub::every(cx);
+    let go = ask_each(&apps, closing, |app, going| {
+        app.update(cx, |app, cx| app.hold(going, cx))
+    });
     if let Some(closing) = go {
         if closing == Closing::Relaunch
             && let Err(problem) = moonframe_packages::relaunch::after_exit()
@@ -208,7 +216,36 @@ impl MoonframeApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{Closing, waiting_for};
+    use super::{Closing, ask_each, waiting_for};
+
+    #[test]
+    fn a_relaunch_carried_on_reaches_the_window_still_holding() {
+        use Closing::{Quit, Relaunch};
+        // The first window's guard timed out with a relaunch waiting; the
+        // second still holds, and is asked for the relaunch, not the quit.
+        let mut asked = Vec::new();
+        let go = ask_each(&["timed out", "holding"], Quit, |app, going| {
+            asked.push((*app, going));
+            (*app == "timed out").then_some(Relaunch)
+        });
+        assert_eq!(go, None);
+        assert_eq!(asked, [("timed out", Quit), ("holding", Relaunch)]);
+        // Nobody holding: the relaunch is carried out.
+        assert_eq!(
+            ask_each(&["timed out", "free"], Quit, |app, going| Some(
+                if *app == "timed out" {
+                    Relaunch
+                } else {
+                    going
+                }
+            )),
+            Some(Relaunch)
+        );
+        assert_eq!(
+            ask_each(&["free"], Quit, |_, going| Some(going)),
+            Some(Quit)
+        );
+    }
 
     #[test]
     fn a_pending_relaunch_or_quit_is_never_downgraded() {
