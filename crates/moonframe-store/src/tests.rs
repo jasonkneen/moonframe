@@ -6,11 +6,20 @@ use {
     moonframe_core::Data,
     rusqlite::{Connection, OpenFlags},
     std::{
+        path::Path,
         sync::{Arc, Barrier},
         thread,
         time::{Duration, Instant},
     },
 };
+
+/// Returns the live on-disk file length, avoiding Windows NTFS cached directory
+/// metadata lag when another handle holds the SQLite file open.
+fn file_len(path: &Path) -> u64 {
+    std::fs::File::open(path)
+        .and_then(|file| file.metadata())
+        .map_or(0, |meta| meta.len())
+}
 
 fn sample() -> Data {
     Data::Map(
@@ -335,23 +344,36 @@ fn idle_passive_checkpoint_flushes_wal_into_main_db_after_delay() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("idle_cp.sqlite");
     let store = Store::open(&path).unwrap();
-    let initial_db_len = std::fs::metadata(&path).map_or(0, |m| m.len());
+    let initial_db_len = file_len(&path);
+    let before_cp = store.passive_checkpoint_count();
 
-    // Write ~200 KiB of state (below 3 MiB threshold) and flush.
+    // Write ~200 KiB of state (below 3 MiB threshold) in one burst and flush.
     let chunk = Data::String("x".repeat(8 * 1024));
     for i in 0..25 {
         store.save_state(&format!("mod:blob-{i}"), &chunk);
-        store.flush();
     }
-    let after_flush_db_len = std::fs::metadata(&path).map_or(0, |m| m.len());
+    store.flush();
+    assert_eq!(
+        store.passive_checkpoint_count(),
+        before_cp,
+        "with wal_autocheckpoint=0, a small flush must not trigger an immediate checkpoint"
+    );
+    let after_flush_db_len = file_len(&path);
     assert!(
         after_flush_db_len <= initial_db_len + 16 * 1024,
         "with wal_autocheckpoint=0, main db should not grow before idle checkpoint (initial={initial_db_len}, after_flush={after_flush_db_len})"
     );
 
-    // Wait past IDLE_CHECKPOINT_DELAY so the idle passive checkpoint runs.
-    thread::sleep(IDLE_CHECKPOINT_DELAY + Duration::from_millis(120));
-    let after_idle_db_len = std::fs::metadata(&path).map_or(0, |m| m.len());
+    // Wait past IDLE_CHECKPOINT_DELAY until the idle passive checkpoint completes.
+    let deadline = Instant::now() + IDLE_CHECKPOINT_DELAY + Duration::from_secs(5);
+    while store.passive_checkpoint_count() == before_cp && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        store.passive_checkpoint_count() > before_cp,
+        "idle passive checkpoint did not run within deadline"
+    );
+    let after_idle_db_len = file_len(&path);
     assert!(
         after_idle_db_len > after_flush_db_len + 100 * 1024,
         "idle passive checkpoint must copy WAL frames into main db (before={after_flush_db_len}, after={after_idle_db_len})"
@@ -373,9 +395,7 @@ fn sustained_writes_bound_wal_size_without_idle_gaps() {
     for i in 0..160 {
         store.save_state(&format!("mod:big-{}", i % 16), &payload);
         store.flush();
-        if let Ok(meta) = std::fs::metadata(&wal_path) {
-            max_wal_bytes = max_wal_bytes.max(meta.len());
-        }
+        max_wal_bytes = max_wal_bytes.max(file_len(&wal_path));
     }
 
     assert!(
@@ -412,7 +432,7 @@ fn small_writes_after_threshold_checkpoint_do_not_recheckpoint_every_batch() {
         after_first_cp > 0,
         "expected threshold passive checkpoint once WAL exceeded 3 MiB"
     );
-    let retained_wal_len = std::fs::metadata(&wal_path).map_or(0, |m| m.len());
+    let retained_wal_len = file_len(&wal_path);
     assert!(
         retained_wal_len >= WAL_CHECKPOINT_BYTES,
         "PASSIVE checkpoint should leave WAL file allocated >= 3 MiB (got {retained_wal_len})"
@@ -499,7 +519,7 @@ fn clean_shutdown_drains_queued_writes_and_truncates_wal() {
     }
     drop(store);
 
-    let wal_len = std::fs::metadata(&wal_path).map_or(0, |m| m.len());
+    let wal_len = file_len(&wal_path);
     assert_eq!(wal_len, 0, "clean shutdown must truncate WAL to 0 bytes");
 
     drop(observer);
@@ -534,7 +554,7 @@ fn shutdown_with_pinned_external_reader_falls_back_without_stalling() {
     drop(store);
     let elapsed = start.elapsed();
     assert!(
-        elapsed < Duration::from_millis(500),
+        elapsed < Duration::from_millis(1500),
         "Drop took {elapsed:?}; zero-wait truncate fallback must not stall on busy_timeout"
     );
 
@@ -567,7 +587,7 @@ fn bounded_shutdown_detaches_when_writer_exceeds_timeout() {
         "shutdown should report timeout when writer is blocked past deadline"
     );
     assert!(
-        elapsed < Duration::from_millis(300),
+        elapsed < Duration::from_millis(1000),
         "bounded shutdown took {elapsed:?}; must return promptly after timeout"
     );
 

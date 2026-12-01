@@ -397,7 +397,19 @@ fn wal_checkpoint(
 }
 
 fn wal_file_len(path: &Path) -> u64 {
-    std::fs::metadata(path).map_or(0, |meta| meta.len())
+    #[cfg(windows)]
+    {
+        // On Windows NTFS, `std::fs::metadata` reads cached directory metadata
+        // that can lag behind writes on an open SQLite handle; opening a handle
+        // queries the live file size via `GetFileInformationByHandle`.
+        std::fs::File::open(path)
+            .and_then(|file| file.metadata())
+            .map_or(0, |meta| meta.len())
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::metadata(path).map_or(0, |meta| meta.len())
+    }
 }
 
 fn run_passive_checkpoint(
