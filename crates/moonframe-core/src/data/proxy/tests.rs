@@ -19,7 +19,7 @@ fn eval_with_proxy<T: mlua::FromLuaMulti>(data: Data, code: &str) -> mlua::Resul
 
 fn eval_with_proxy_kept<T: mlua::FromLuaMulti>(data: Data, code: &str) -> mlua::Result<(Lua, T)> {
     let lua = sandboxed_lua();
-    let ud = lua.create_userdata(DataProxy::new(Arc::new(data)))?;
+    let ud = lua.create_userdata(DataProxy::new(&lua, Arc::new(data))?)?;
     let func: Function = lua.load(format!("return function(p) {code} end")).eval()?;
     let result = func.call(ud)?;
     Ok((lua, result))
@@ -98,13 +98,13 @@ fn proxy_equality_tracks_identity() {
     let root = Arc::new(Data::map([("a", big_child.clone()), ("b", big_child)]));
     let lua = sandboxed_lua();
     let p1 = lua
-        .create_userdata(DataProxy::new(Arc::clone(&root)))
+        .create_userdata(DataProxy::new(&lua, Arc::clone(&root)).unwrap())
         .unwrap();
     let p2 = lua
-        .create_userdata(DataProxy::new(Arc::clone(&root)))
+        .create_userdata(DataProxy::new(&lua, Arc::clone(&root)).unwrap())
         .unwrap();
     let other = lua
-        .create_userdata(DataProxy::new(Arc::new((*root).clone())))
+        .create_userdata(DataProxy::new(&lua, Arc::new((*root).clone())).unwrap())
         .unwrap();
     let func: Function = lua
         .load(
@@ -247,26 +247,35 @@ fn proxy_reads_back_into_data_and_respects_budget() {
         ("nums", Data::List(vec![Data::Integer(1), Data::Integer(2)])),
     ]);
     let ud = Value::UserData(
-        lua.create_userdata(DataProxy::new(Arc::new(small.clone())))
+        lua.create_userdata(DataProxy::new(&lua, Arc::new(small.clone())).unwrap())
             .unwrap(),
     );
     assert_eq!(Data::read(&ud).unwrap(), small);
 
     let list_ud = Value::UserData(
-        lua.create_userdata(DataProxy::new(Arc::new(Data::List(vec![
-            Data::Number(1.5),
-            Data::Number(2.5),
-        ]))))
+        lua.create_userdata(
+            DataProxy::new(
+                &lua,
+                Arc::new(Data::List(vec![Data::Number(1.5), Data::Number(2.5)])),
+            )
+            .unwrap(),
+        )
         .unwrap(),
     );
     let vec = Vec::<f32>::read(&list_ud, &Cx::root(&NO_NAMES)).unwrap();
     assert_eq!(vec, vec![1.5, 2.5]);
 
     let map_ud = Value::UserData(
-        lua.create_userdata(DataProxy::new(Arc::new(Data::map([
-            ("a", Data::Integer(10)),
-            ("b", Data::Integer(20)),
-        ]))))
+        lua.create_userdata(
+            DataProxy::new(
+                &lua,
+                Arc::new(Data::map([
+                    ("a", Data::Integer(10)),
+                    ("b", Data::Integer(20)),
+                ])),
+            )
+            .unwrap(),
+        )
         .unwrap(),
     );
     let map = BTreeMap::<String, i64>::read(&map_ud, &Cx::root(&NO_NAMES)).unwrap();
@@ -277,7 +286,10 @@ fn proxy_reads_back_into_data_and_respects_budget() {
 
     // Oversized proxies must still be rejected by Data::read's budget.
     let huge = Data::List((0..20_000).map(Data::Integer).collect());
-    let huge_ud = Value::UserData(lua.create_userdata(DataProxy::new(Arc::new(huge))).unwrap());
+    let huge_ud = Value::UserData(
+        lua.create_userdata(DataProxy::new(&lua, Arc::new(huge)).unwrap())
+            .unwrap(),
+    );
     let err = Data::read(&huge_ud).unwrap_err().to_string();
     assert!(err.contains("more than"), "unexpected error: {err}");
 }
@@ -372,7 +384,7 @@ fn proxy_concat_enforces_vm_memory_limit() {
     let meter = Meter::default();
     let small_lua = vm::open("small-vm", &meter, &Library::default(), vm::SMALL_MEMORY).unwrap();
     let ud = small_lua
-        .create_userdata(DataProxy::new(Arc::new(list)))
+        .create_userdata(DataProxy::new(&small_lua, Arc::new(list)).unwrap())
         .unwrap();
     let func: Function = small_lua
         .load(
@@ -396,7 +408,9 @@ fn proxy_concat_enforces_vm_memory_limit() {
 fn proxy_concat_preserves_binary_separators_for_plain_tables_and_proxies() {
     let list = Data::List(vec![Data::from("a"), Data::from("b"), Data::from("c")]);
     let lua = sandboxed_lua();
-    let ud = lua.create_userdata(DataProxy::new(Arc::new(list))).unwrap();
+    let ud = lua
+        .create_userdata(DataProxy::new(&lua, Arc::new(list)).unwrap())
+        .unwrap();
     let func: Function = lua
         .load(
             r#"
@@ -491,7 +505,10 @@ fn proxy_map_iteration_skips_nil_entries_identically_to_plain_tables() {
 
     // Data::read and BTreeMap::read on a proxied map also skip Data::Nil entries.
     let lua = sandboxed_lua();
-    let big_ud = Value::UserData(lua.create_userdata(DataProxy::new(Arc::new(big))).unwrap());
+    let big_ud = Value::UserData(
+        lua.create_userdata(DataProxy::new(&lua, Arc::new(big)).unwrap())
+            .unwrap(),
+    );
     let read_map = BTreeMap::<String, i64>::read(&big_ud, &Cx::root(&NO_NAMES)).unwrap();
     assert_eq!(
         read_map,

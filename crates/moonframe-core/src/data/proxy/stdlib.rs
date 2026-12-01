@@ -53,6 +53,7 @@ fn wrap_type(lua: &Lua, raw: Function) -> mlua::Result<Function> {
 /// evaluating the prelude or sandboxing so they seamlessly accept
 /// [`DataProxy`] values while delegating plain tables to the built-ins.
 pub(crate) fn install(lua: &Lua, memory_limit: usize) -> mlua::Result<()> {
+    super::budget::install(lua, memory_limit);
     let globals = lua.globals();
     install_globals(lua, &globals)?;
     install_table(lua, &globals, memory_limit)?;
@@ -251,12 +252,12 @@ fn install_table(lua: &Lua, globals: &Table, memory_limit: usize) -> mlua::Resul
 
     let raw_find: Function = orig_table.get("find")?;
     let find = lua.create_function(
-        move |_, (value, needle, init): (Value, Value, Option<i64>)| {
+        move |lua, (value, needle, init): (Value, Value, Option<i64>)| {
             if let Value::UserData(ud) = &value
                 && let Ok(proxy) = ud.borrow::<DataProxy>()
             {
                 return Ok(proxy
-                    .find(&needle, init)
+                    .find(lua, &needle, init)?
                     .map(usize_to_lua)
                     .unwrap_or(Value::Nil));
             }

@@ -8,12 +8,15 @@
 //! proxy-aware Luau stdlib wrappers installed via [`install`].
 
 // keep-sorted start
+mod budget;
+mod cache;
 mod stdlib;
 // keep-sorted end
 
 pub(crate) use stdlib::install;
 
 use {
+    self::budget::RootLease,
     super::virtual_list::VirtualList,
     crate::Data,
     mlua::{
@@ -56,17 +59,20 @@ enum Segment {
 #[derive(Clone, Debug)]
 pub(crate) struct DataProxy {
     root: Arc<Data>,
+    lease: Arc<RootLease>,
     path: Vec<Segment>,
 }
 
 impl DataProxy {
     /// Wraps `root` directly in a [`DataProxy`] without eager materialization.
     #[cfg(test)]
-    pub(crate) fn new(root: Arc<Data>) -> Self {
-        Self {
+    pub(crate) fn new(lua: &Lua, root: Arc<Data>) -> mlua::Result<Self> {
+        let lease = budget::acquire_root(lua, &root)?;
+        Ok(Self {
             root,
+            lease,
             path: Vec::new(),
-        }
+        })
     }
 
     /// Resolves this proxy to the underlying [`Data`] node.
@@ -88,13 +94,16 @@ impl DataProxy {
         path.push(segment);
         Self {
             root: Arc::clone(&self.root),
+            lease: Arc::clone(&self.lease),
             path,
         }
     }
 
     /// Converts a child `value` at `segment` into Luau using a fresh eager
     /// budget so reading one small row out of a huge list materializes only
-    /// that row, while nested huge collections stay lazy proxies.
+    /// that row, while nested huge collections stay lazy proxies. Non-scalar
+    /// children are weakly cached per root so repeated reads return the exact
+    /// same Luau reference while still letting GC collect unreferenced rows.
     fn child_to_lua(
         &self,
         lua: &Lua,
@@ -103,10 +112,29 @@ impl DataProxy {
     ) -> mlua::Result<Value> {
         match value {
             Data::List(_) | Data::Map(_) => {
+                if let Some(cached) = cache::get(lua, &self.lease, value)? {
+                    return Ok(cached);
+                }
                 let child = self.child(segment());
-                to_lua_budgeted(&child.root, &child.path, value, lua, EAGER_BUDGET)
+                let converted = to_lua_budgeted(
+                    &child.root,
+                    Some(&child.lease),
+                    &child.path,
+                    value,
+                    lua,
+                    EAGER_BUDGET,
+                )?;
+                cache::put(lua, &self.lease, value, &converted)?;
+                Ok(converted)
             },
-            Data::VirtualList(list) => list.to_lua(lua),
+            Data::VirtualList(list) => {
+                if let Some(cached) = cache::get(lua, &self.lease, value)? {
+                    return Ok(cached);
+                }
+                let converted = list.to_lua(lua)?;
+                cache::put(lua, &self.lease, value, &converted)?;
+                Ok(converted)
+            },
             scalar => scalar.to_lua(lua),
         }
     }
@@ -316,7 +344,10 @@ impl DataProxy {
         // length with checked arithmetic before allocating, enforcing the VM's
         // remaining memory budget so concatenation cannot allocate outside
         // Luau's memory limit.
-        let remaining = memory_limit.saturating_sub(lua.used_memory());
+        let used = lua
+            .used_memory()
+            .saturating_add(budget::retained_bytes(lua));
+        let remaining = memory_limit.saturating_sub(used);
         let mut total_bytes: usize = 0;
         let mut num_buf = String::with_capacity(32);
         for index in first..=last {
@@ -388,18 +419,59 @@ impl DataProxy {
     }
 
     /// `table.find(proxy, needle, init?)` for a proxied `Data::List`.
-    pub(super) fn find(&self, needle: &Value, init: Option<i64>) -> Option<usize> {
-        let Data::List(items) = self.data()? else {
-            return None;
+    pub(super) fn find(
+        &self,
+        lua: &Lua,
+        needle: &Value,
+        init: Option<i64>,
+    ) -> mlua::Result<Option<usize>> {
+        let Some(Data::List(items)) = self.data() else {
+            return Ok(None);
         };
-        let start = usize::try_from(init.unwrap_or(1).max(1)).ok()?;
+        let Some(start) = usize::try_from(init.unwrap_or(1).max(1)).ok() else {
+            return Ok(None);
+        };
         let from = start.saturating_sub(1);
-        for (offset, item) in items.get(from..)?.iter().enumerate() {
-            if matches_lua(item, needle) {
-                return Some(from + offset + 1);
-            }
+        if from >= items.len() {
+            return Ok(None);
         }
-        None
+        match needle {
+            Value::Table(_) => {
+                let Some(target) = cache::lookup_ptr(lua, &self.lease, needle)? else {
+                    return Ok(None);
+                };
+                Ok(index_in_slice(items, target, from))
+            },
+            Value::UserData(ud) => {
+                if let Ok(other) = ud.borrow::<Self>() {
+                    let Some(target) = other.data() else {
+                        return Ok(None);
+                    };
+                    return Ok(index_in_slice(items, target, from));
+                }
+                if let Ok(other) = ud.borrow::<VirtualList>() {
+                    for (offset, item) in items[from..].iter().enumerate() {
+                        if matches!(item, Data::VirtualList(list) if list == &other.0) {
+                            return Ok(Some(from + offset + 1));
+                        }
+                    }
+                }
+                Ok(None)
+            },
+            Value::Nil
+            | Value::Boolean(_)
+            | Value::Integer(_)
+            | Value::Number(_)
+            | Value::String(_) => {
+                for (offset, item) in items[from..].iter().enumerate() {
+                    if matches_lua(item, needle) {
+                        return Ok(Some(from + offset + 1));
+                    }
+                }
+                Ok(None)
+            },
+            _ => Ok(None),
+        }
     }
 
     /// `table.unpack(proxy, i?, j?)` and global `unpack(proxy, i?, j?)`.
@@ -593,6 +665,22 @@ impl DataProxy {
     }
 }
 
+fn index_in_slice(items: &[Data], target: *const Data, from: usize) -> Option<usize> {
+    let elem_size = size_of::<Data>();
+    let base = items.as_ptr() as usize;
+    let addr = target as usize;
+    let offset = addr.checked_sub(base)?;
+    if !offset.is_multiple_of(elem_size) {
+        return None;
+    }
+    let idx = offset / elem_size;
+    if idx >= from && idx < items.len() && std::ptr::eq(&items[idx], target) {
+        Some(idx + 1)
+    } else {
+        None
+    }
+}
+
 fn matches_lua(data: &Data, value: &Value) -> bool {
     match (data, value) {
         (Data::Nil, Value::Nil) => true,
@@ -602,14 +690,6 @@ fn matches_lua(data: &Data, value: &Value) -> bool {
         (Data::Number(a), Value::Number(b)) => a == b,
         (Data::Number(a), Value::Integer(b)) => *a == (*b as f64),
         (Data::String(a), Value::String(b)) => a.as_bytes() == &b.as_bytes()[..],
-        (Data::List(_) | Data::Map(_), Value::UserData(ud)) => ud
-            .borrow::<DataProxy>()
-            .ok()
-            .and_then(|proxy| proxy.data().map(|target| std::ptr::eq(data, target)))
-            .unwrap_or(false),
-        (Data::VirtualList(list), Value::UserData(ud)) => ud
-            .borrow::<VirtualList>()
-            .is_ok_and(|other| list == &other.0),
         _ => false,
     }
 }
@@ -618,7 +698,7 @@ fn matches_lua(data: &Data, value: &Value) -> bool {
 /// [`EAGER_BUDGET`] entries and wrapping anything larger in a lazy read-only
 /// [`DataProxy`] in O(1).
 pub(crate) fn to_lua(data: &Arc<Data>, lua: &Lua) -> mlua::Result<Value> {
-    to_lua_budgeted(data, &[], data.as_ref(), lua, EAGER_BUDGET)
+    to_lua_budgeted(data, None, &[], data.as_ref(), lua, EAGER_BUDGET)
 }
 
 fn collection_len(data: &Data) -> Option<usize> {
@@ -641,8 +721,26 @@ fn per_child_budget<'a>(children: impl IntoIterator<Item = &'a Data>, remaining:
     remaining.checked_div(eligible).unwrap_or(0)
 }
 
+fn create_proxy_value(
+    root: &Arc<Data>,
+    lease: Option<&Arc<RootLease>>,
+    path: &[Segment],
+    lua: &Lua,
+) -> mlua::Result<Value> {
+    let lease = match lease {
+        Some(existing) => Arc::clone(existing),
+        None => budget::acquire_root(lua, root)?,
+    };
+    Ok(Value::UserData(lua.create_userdata(DataProxy {
+        root: Arc::clone(root),
+        lease,
+        path: path.to_vec(),
+    })?))
+}
+
 fn to_lua_budgeted(
     root: &Arc<Data>,
+    lease: Option<&Arc<RootLease>>,
     path: &[Segment],
     data: &Data,
     lua: &Lua,
@@ -657,10 +755,7 @@ fn to_lua_budgeted(
         Data::VirtualList(list) => list.to_lua(lua),
         Data::List(items) => {
             if items.len() > budget {
-                return Ok(Value::UserData(lua.create_userdata(DataProxy {
-                    root: Arc::clone(root),
-                    path: path.to_vec(),
-                })?));
+                return create_proxy_value(root, lease, path, lua);
             }
             let remaining = budget - items.len();
             let child_budget = per_child_budget(items.iter(), remaining);
@@ -672,7 +767,7 @@ fn to_lua_budgeted(
                     continue;
                 }
                 child_path.push(Segment::Index(index));
-                let value = to_lua_budgeted(root, &child_path, item, lua, child_budget)?;
+                let value = to_lua_budgeted(root, lease, &child_path, item, lua, child_budget)?;
                 child_path.pop();
                 table.raw_set(index + 1, value)?;
             }
@@ -680,10 +775,7 @@ fn to_lua_budgeted(
         },
         Data::Map(entries) => {
             if entries.len() > budget {
-                return Ok(Value::UserData(lua.create_userdata(DataProxy {
-                    root: Arc::clone(root),
-                    path: path.to_vec(),
-                })?));
+                return create_proxy_value(root, lease, path, lua);
             }
             let remaining = budget - entries.len();
             let child_budget = per_child_budget(entries.values(), remaining);
@@ -696,7 +788,7 @@ fn to_lua_budgeted(
                     continue;
                 }
                 child_path.push(Segment::Key(key.clone()));
-                let lua_val = to_lua_budgeted(root, &child_path, value, lua, child_budget)?;
+                let lua_val = to_lua_budgeted(root, lease, &child_path, value, lua, child_budget)?;
                 child_path.pop();
                 table.raw_set(key.as_str(), lua_val)?;
             }
