@@ -13,6 +13,8 @@ local function element(kind: string, primary: string?)
 			props = { [primary] = props }
 		elseif type(props) ~= "table" then
 			error(`ui.{kind} takes a table`, 2)
+		elseif table.isfrozen(props) then
+			props = table.clone(props)
 		end
 		-- `ui.text { "hi", tone = "muted" }` reads as `text = "hi"`.
 		if primary and props[1] ~= nil and props[primary] == nil then

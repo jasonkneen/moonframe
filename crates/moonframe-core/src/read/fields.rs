@@ -1,7 +1,7 @@
 use {
-    super::{Cx, Read, position, slotted_to, within},
-    crate::Error,
-    mlua::{Table, Value},
+    super::{Cx, MAX_ITEMS, Read, position, slotted_to, within},
+    crate::{Data, Error, data::proxy::DataProxy},
+    mlua::{AnyUserData, ObjectLike, Table, Value},
     std::ops::RangeInclusive,
 };
 
@@ -29,17 +29,124 @@ impl<'p> Fields<'p> {
         cx: &Cx<'p>,
         keys: &[&[&'static str]],
     ) -> Result<Self, Error> {
-        let Value::Table(table) = value else {
-            return Err(cx.fail("expected a table"));
-        };
-        Self::table(table, cx, keys)
+        match value {
+            Value::Table(table) => Self::table(table, cx, keys),
+            Value::UserData(ud) if ud.is::<DataProxy>() => Self::proxy(ud, cx, keys),
+            _ => Err(cx.fail("expected a table")),
+        }
     }
 
-    pub(crate) fn table(
-        table: &Table,
-        cx: &Cx<'p>,
-        keys: &[&[&'static str]],
-    ) -> Result<Self, Error> {
+    fn proxy(ud: &AnyUserData, cx: &Cx<'p>, keys: &[&[&'static str]]) -> Result<Self, Error> {
+        enum Plan {
+            Map {
+                matched: Vec<&'static str>,
+                unknown: Option<String>,
+                line: Option<u32>,
+            },
+            List {
+                slots: Vec<usize>,
+            },
+        }
+        let plan = {
+            let proxy = ud.borrow::<DataProxy>()?;
+            match proxy.data() {
+                Some(Data::Map(entries)) => {
+                    let mut matched = Vec::new();
+                    let mut unknown_key = None;
+                    let mut line = None;
+                    for (key, value) in entries {
+                        if matches!(value, Data::Nil) {
+                            continue;
+                        }
+                        if key == SOURCE_LINE {
+                            if let Data::Integer(number) = value {
+                                line = u32::try_from(*number).ok();
+                            }
+                            continue;
+                        }
+                        if let Some(known) = keys
+                            .iter()
+                            .flat_map(|group| group.iter())
+                            .find(|known| **known == key.as_str())
+                        {
+                            matched.push(*known);
+                        } else if unknown_key.is_none() {
+                            unknown_key = Some(key.clone());
+                        }
+                    }
+                    Plan::Map {
+                        matched,
+                        unknown: unknown_key,
+                        line,
+                    }
+                },
+                Some(Data::List(items)) => {
+                    if items.len() > MAX_ITEMS {
+                        return Err(Error::new(format!("more than {MAX_ITEMS} list positions")));
+                    }
+                    let slots = items
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, item)| !matches!(item, Data::Nil | Data::Bool(false)))
+                        .map(|(index, _)| index + 1)
+                        .collect();
+                    Plan::List { slots }
+                },
+                _ => return Err(cx.fail("expected a table")),
+            }
+        };
+        match plan {
+            Plan::Map {
+                unknown: Some(key),
+                line,
+                ..
+            } => {
+                let value = ud.get::<Value>(key.as_str())?;
+                let takes = takes(keys);
+                let kind = cx.kind();
+                let shown = crate::diagnostic::short(&value);
+                Err(cx.fail(unknown(&key, &takes)).with(|detail| {
+                    detail.suggestion = crate::diagnostic::unknown_key(kind, &key, &takes);
+                    detail.key = Some(key.clone());
+                    detail.value = Some(shown);
+                    detail.line = line;
+                }))
+            },
+            Plan::Map {
+                matched,
+                unknown: None,
+                line,
+            } => {
+                let mut named = Vec::with_capacity(matched.len());
+                for known in matched {
+                    named.push((known, ud.get::<Value>(known)?));
+                }
+                named.sort_unstable_by_key(|(key, _)| *key);
+                Ok(Self {
+                    cx: cx.clone(),
+                    named,
+                    items: Vec::new(),
+                    slots: Vec::new(),
+                    line,
+                })
+            },
+            Plan::List { slots } => {
+                let mut items = Vec::with_capacity(slots.len());
+                for &slot in &slots {
+                    items.push(ud.get::<Value>(slot)?);
+                }
+                Ok(Self {
+                    cx: cx.clone(),
+                    named: Vec::new(),
+                    items,
+                    slots,
+                    line: None,
+                })
+            },
+        }
+    }
+
+    fn table(table: &Table, cx: &Cx<'p>, keys: &[&[&'static str]]) -> Result<Self, Error> {
         let mut named = Vec::new();
         let (mut line, mut last) = (None, 0);
         for pair in table.pairs::<Value, Value>() {

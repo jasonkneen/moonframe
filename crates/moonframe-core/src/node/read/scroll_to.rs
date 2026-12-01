@@ -21,7 +21,7 @@ impl Read for ScrollTo {
                 key: PlainId::read(value, cx)?.0,
                 seq: Data::Nil,
             }),
-            Value::Table(_) => {
+            value if crate::read::is_table_like(value) => {
                 let fields = Fields::read(value, cx, &[&["key", "x", "y", "seq"]])?;
                 let seq = fields.get("seq")?.unwrap_or(Data::Nil);
                 let (x, y) = (fields.number("x", AT)?, fields.number("y", AT)?);

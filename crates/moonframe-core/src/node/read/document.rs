@@ -106,7 +106,7 @@ impl Read for DocumentScrollTo {
         let to = match value {
             Value::Integer(_) | Value::Number(_) => y(value, cx)?,
             Value::String(_) => id(value, cx)?,
-            Value::Table(_) => {
+            value if crate::read::is_table_like(value) => {
                 let fields = Fields::read(value, cx, &[&["y", "id", "seq"]])?;
                 let to = match (fields.raw("y"), fields.raw("id")) {
                     (Some(value), None) => y(value, &cx.key("y"))?,

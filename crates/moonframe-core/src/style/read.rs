@@ -6,9 +6,9 @@ use {
     super::*,
     crate::{
         Error, Space,
-        read::{Cx, Fields, NO_NAMES, Read, within},
+        read::{Cx, Fields, NO_NAMES, Read, is_list_like, is_table_like, visit_map, within},
     },
-    mlua::{Table, Value},
+    mlua::Value,
     std::{str::FromStr, time::Duration},
 };
 
@@ -64,17 +64,25 @@ const LAYER_KEYS: &[&str] = &["x", "y", "blur", "spread", "color", "inset"];
 /// `looks = { tabs = "cards", ... }`: plain names on both sides, as a look
 /// becomes a class (`tabs-cards`).
 fn looks(fields: &Fields) -> Result<BTreeMap<String, String>, Error> {
-    let Some(table) = fields.get::<Table>("looks")? else {
+    let Some(value) = fields.raw("looks") else {
         return Ok(BTreeMap::new());
     };
     let cx = fields.cx().key("looks");
     let mut looks = BTreeMap::new();
-    for pair in table.pairs::<String, String>() {
-        let (kind, look) = pair?;
-        if !valid_name(&kind) || !valid_name(&look) {
-            return Err(cx.key(&kind).fail("use a-z, 0-9, - and _ in looks"));
-        }
-        looks.insert(kind, look);
+    let visited = visit_map(
+        value,
+        || cx.fail("expected string keys"),
+        |kind, val| {
+            let look = String::read(&val, &cx.key(&kind))?;
+            if !valid_name(&kind) || !valid_name(&look) {
+                return Err(cx.key(&kind).fail("use a-z, 0-9, - and _ in looks"));
+            }
+            looks.insert(kind, look);
+            Ok(())
+        },
+    )?;
+    if !visited {
+        return Err(cx.fail("expected a table"));
     }
     Ok(looks)
 }
@@ -84,7 +92,7 @@ impl Stylesheet {
     /// rules can name them.
     pub(crate) fn read(value: &Value) -> Result<Self, Error> {
         let root = Cx::root(&NO_NAMES);
-        if !matches!(value, Value::Table(_)) {
+        if !is_table_like(value) {
             return Err(root.fail("style.luau must return style { ... }"));
         }
         let fields = Fields::read(value, &root, &[SHEET_KEYS])?;
@@ -94,19 +102,26 @@ impl Stylesheet {
             ..Names::NONE
         };
         let mut overrides = Vec::new();
-        if let Some(colors) = fields.get::<Table>("colors")? {
+        if let Some(colors) = fields.raw("colors") {
             let cx = root.key("colors");
-            for pair in colors.pairs::<String, Value>() {
-                let (name, value) = pair?;
-                let cx = cx.key(&name);
-                let shade = Shade::read(&value, &cx)?;
-                match Token::parse(&name) {
-                    Some(token) => overrides.push((token, shade)),
-                    None if valid_name(&name) => {
-                        names.colors.insert(name, shade);
-                    },
-                    None => return Err(cx.fail("use a-z, 0-9, - and _ in color names")),
-                }
+            let visited = visit_map(
+                colors,
+                || cx.fail("expected string keys"),
+                |name, value| {
+                    let cx = cx.key(&name);
+                    let shade = Shade::read(&value, &cx)?;
+                    match Token::parse(&name) {
+                        Some(token) => overrides.push((token, shade)),
+                        None if valid_name(&name) => {
+                            names.colors.insert(name, shade);
+                        },
+                        None => return Err(cx.fail("use a-z, 0-9, - and _ in color names")),
+                    }
+                    Ok(())
+                },
+            )?;
+            if !visited {
+                return Err(cx.fail("expected a table"));
             }
         }
         overrides.sort_by_key(|(token, _)| *token);
@@ -150,40 +165,51 @@ impl Read for MonoFont {
 /// `speeds = { fast = 120, snappy = "90ms" }`: names for durations that
 /// transitions can use instead of numbers.
 fn speeds(fields: &Fields) -> Result<BTreeMap<String, Duration>, Error> {
-    let Some(table) = fields.get::<Table>("speeds")? else {
+    let Some(value) = fields.raw("speeds") else {
         return Ok(BTreeMap::new());
     };
     let cx = fields.cx().key("speeds");
     let mut speeds = BTreeMap::new();
-    for pair in table.pairs::<String, Value>() {
-        let (name, value) = pair?;
-        let cx = cx.key(&name);
-        // A speed is one word in a transition; it must not read as
-        // something else there.
-        let reserved = TransitionKind::parse(&name).is_some() || Curve::named(&name).is_some();
-        if !valid_name(&name) || reserved {
-            return Err(
-                cx.fail("use a-z, 0-9, - and _ in speed names, and not a transition kind or curve")
-            );
-        }
-        speeds.insert(name, Speed::read(&value, &cx)?.0);
+    let visited = visit_map(
+        value,
+        || cx.fail("expected string keys"),
+        |name, value| {
+            let cx = cx.key(&name);
+            // A speed is one word in a transition; it must not read as
+            // something else there.
+            let reserved = TransitionKind::parse(&name).is_some() || Curve::named(&name).is_some();
+            if !valid_name(&name) || reserved {
+                return Err(cx.fail(
+                    "use a-z, 0-9, - and _ in speed names, and not a transition kind or curve",
+                ));
+            }
+            speeds.insert(name, Speed::read(&value, &cx)?.0);
+            Ok(())
+        },
+    )?;
+    if !visited {
+        return Err(cx.fail("expected a table"));
     }
     Ok(speeds)
 }
 
 impl Read for Rules {
     fn read(value: &Value, cx: &Cx) -> Result<Self, Error> {
-        let Value::Table(table) = value else {
-            return Err(cx.fail("expected a table of rules"));
-        };
         let mut rules = BTreeMap::new();
-        for pair in table.pairs::<String, Value>() {
-            let (selector, style) = pair?;
-            let cx = cx.quoted(&selector);
-            let selector = selector
-                .parse()
-                .map_err(|problem: String| cx.fail(problem))?;
-            rules.insert(selector, Style::read(&style, &cx)?);
+        let visited = visit_map(
+            value,
+            || cx.fail("expected string keys"),
+            |selector, style| {
+                let cx = cx.quoted(&selector);
+                let selector = selector
+                    .parse()
+                    .map_err(|problem: String| cx.fail(problem))?;
+                rules.insert(selector, Style::read(&style, &cx)?);
+                Ok(())
+            },
+        )?;
+        if !visited {
+            return Err(cx.fail("expected a table of rules"));
         }
         Ok(Self(rules))
     }
@@ -226,7 +252,7 @@ impl FromStr for Selector {
 
 impl Read for Style {
     fn read(value: &Value, cx: &Cx) -> Result<Self, Error> {
-        if !matches!(value, Value::Table(_)) {
+        if !is_table_like(value) {
             return Err(cx.fail("expected a table of properties"));
         }
         let fields = Fields::read(value, cx, &[STYLE_KEYS])?;
@@ -291,7 +317,7 @@ impl Read for Classes {
                 .split_whitespace()
                 .map(str::to_owned)
                 .collect(),
-            Value::Table(_) => Vec::<String>::read(value, cx)?,
+            value if is_table_like(value) => Vec::<String>::read(value, cx)?,
             _ => return Err(cx.fail("expected class names")),
         };
         match names.iter().find(|name| !valid_name(name)) {
@@ -348,15 +374,43 @@ impl Read for Corners {
             },
             _ => Err(cx.fail("expected a radius in pixels, or a list of 2 or 4")),
         };
-        let Value::Table(table) = value else {
+        if !is_table_like(value) {
             return radius(value, cx).map(Self::all);
-        };
-        let values = (1..=table.raw_len())
-            .map(|index| radius(&table.raw_get::<Value>(index)?, &cx.index(index)))
-            .collect::<Result<Vec<_>, _>>()?;
-        if table.pairs::<Value, Value>().count() != values.len() {
-            return Err(cx.fail("a radius list takes only numbers"));
         }
+        let values = match value {
+            Value::Table(table) => {
+                let values = (1..=table.raw_len())
+                    .map(|index| radius(&table.raw_get::<Value>(index)?, &cx.index(index)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if table.pairs::<Value, Value>().count() != values.len() {
+                    return Err(cx.fail("a radius list takes only numbers"));
+                }
+                values
+            },
+            _ => {
+                let mut values = Vec::new();
+                if is_list_like(value) {
+                    crate::read::visit_sequence(value, |index, item| {
+                        values.push(radius(&item, &cx.index(index))?);
+                        Ok(())
+                    })?;
+                } else {
+                    let mut has_named = false;
+                    visit_map(
+                        value,
+                        || cx.fail("a radius list takes only numbers"),
+                        |_, _| {
+                            has_named = true;
+                            Ok(())
+                        },
+                    )?;
+                    if has_named {
+                        return Err(cx.fail("a radius list takes only numbers"));
+                    }
+                }
+                values
+            },
+        };
         let [top_left, top_right, bottom_right, bottom_left] = match values[..] {
             [all] => [all; 4],
             [a, b] => [a, b, a, b],
@@ -379,11 +433,11 @@ impl Read for Corners {
 /// (`{ x = 12, top = 4 }`, where edge names win over `x` and `y`).
 impl Read for Sides {
     fn read(value: &Value, cx: &Cx) -> Result<Self, Error> {
-        let Value::Table(table) = value else {
+        if !is_table_like(value) {
             return Ok(Self::all(Spacing::read(value, cx)?.0));
-        };
-        if table.raw_len() == 0 {
-            let fields = Fields::table(table, cx, &[EDGE_KEYS])?;
+        }
+        if !is_list_like(value) {
+            let fields = Fields::read(value, cx, &[EDGE_KEYS])?;
             let edge = |name: &str, axis: &str| -> Result<Option<f32>, Error> {
                 let own = fields.get::<Spacing>(name)?;
                 Ok(own
@@ -397,7 +451,9 @@ impl Read for Sides {
                 left: edge("left", "x")?,
             });
         }
-        if table.pairs::<Value, Value>().count() != table.raw_len() {
+        if let Value::Table(table) = value
+            && table.pairs::<Value, Value>().count() != table.raw_len()
+        {
             return Err(cx.fail("use a list or named edges, not both"));
         }
         let values: Vec<f32> = Vec::<Spacing>::read(value, cx)?
@@ -435,8 +491,8 @@ impl Read for Shadow {
                     .map(|(index, layer)| ShadowLayer::css(layer, &cx.index(index + 1)))
                     .collect::<Result<Vec<_>, _>>()?
             },
-            Value::Table(table) if table.raw_len() > 0 => Vec::<ShadowLayer>::read(value, cx)?,
-            Value::Table(_) => vec![ShadowLayer::read(value, cx)?],
+            value if is_list_like(value) => Vec::<ShadowLayer>::read(value, cx)?,
+            value if is_table_like(value) => vec![ShadowLayer::read(value, cx)?],
             _ => {
                 return Err(cx.fail(format!(
                     "expected one of {}, a CSS shadow such as \"0 4px 12px #0003\", or a table",
@@ -483,7 +539,7 @@ impl Read for Gradient {
                     )),
                 }
             },
-            Value::Table(_) => {
+            value if is_table_like(value) => {
                 let fields = Fields::read(value, cx, &[&["from", "to", "angle"]])?;
                 Ok(Self {
                     angle: fields.get::<f32>("angle")?.unwrap_or(180.0).rem_euclid(360.0),
@@ -654,7 +710,7 @@ impl Read for Transition {
                     }
                 }
             },
-            Value::Table(_) => {
+            value if is_table_like(value) => {
                 let fields = Fields::read(value, cx, &[TRANSITION_KEYS])?;
                 if let Some(kind) = fields.get("kind")? {
                     transition.kind = kind;
@@ -820,7 +876,7 @@ impl Color {
 impl Read for Shade {
     fn read(value: &Value, cx: &Cx) -> Result<Self, Error> {
         match value {
-            Value::Table(_) => {
+            value if is_table_like(value) => {
                 let fields = Fields::read(value, cx, &[&["light", "dark"]])?;
                 let Rgba(light) = fields.need("light")?;
                 let Rgba(dark) = fields.need("dark")?;

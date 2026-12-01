@@ -235,7 +235,81 @@ fn list_iter(lua: &Lua, list: SharedList) -> mlua::Result<(Function, Value, Valu
 }
 
 /// Read-only 1-based sequence proxy exposed to Luau for [`Data::VirtualList`].
-struct VirtualList(SharedList);
+pub(super) struct VirtualList(pub(super) SharedList);
+
+impl VirtualList {
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Next non-nil `(key, value)` after `prev` for `pairs` and `next`.
+    pub(super) fn next(&self, lua: &Lua, prev: Value) -> mlua::Result<(Value, Value)> {
+        let mut index = match prev {
+            Value::Nil => 0,
+            other => match lua_index(&other) {
+                Some(n) => match n.checked_add(1) {
+                    Some(next) => next,
+                    None => return Ok((Value::Nil, Value::Nil)),
+                },
+                None => {
+                    return Err(mlua::Error::RuntimeError(
+                        "invalid key to 'next'".to_owned(),
+                    ));
+                },
+            },
+        };
+        let len = self.0.len();
+        while index < len {
+            let value = row_to_lua(lua, &self.0, index)?;
+            if !value.is_nil() {
+                let key = i64::try_from(index + 1)
+                    .map(Value::Integer)
+                    .unwrap_or(Value::Number((index + 1) as f64));
+                return Ok((key, value));
+            }
+            index += 1;
+        }
+        Ok((Value::Nil, Value::Nil))
+    }
+
+    /// `pairs(list)` iterator: lazily yields non-nil `(index, row)` pairs.
+    pub(super) fn pairs(&self, lua: &Lua) -> mlua::Result<(Function, Value, Value)> {
+        let list = Self(self.0.clone());
+        let next =
+            lua.create_function(move |lua, (_state, prev): (Value, Value)| list.next(lua, prev))?;
+        Ok((next, Value::Nil, Value::Nil))
+    }
+
+    /// `ipairs(list)` iterator: lazily yields 1-based `(index, row)` pairs,
+    /// stopping at the first `nil` row.
+    pub(super) fn ipairs(&self, lua: &Lua) -> mlua::Result<(Function, Value, Value)> {
+        let list = self.0.clone();
+        let step = lua.create_function(move |lua, (_state, prev): (Value, Value)| {
+            let index = match prev {
+                Value::Nil | Value::Integer(0) | Value::Number(0.0) => 0,
+                other => match lua_index(&other) {
+                    Some(n) => match n.checked_add(1) {
+                        Some(next) => next,
+                        None => return Ok((Value::Nil, Value::Nil)),
+                    },
+                    None => return Ok((Value::Nil, Value::Nil)),
+                },
+            };
+            if index >= list.len() {
+                return Ok((Value::Nil, Value::Nil));
+            }
+            let value = row_to_lua(lua, &list, index)?;
+            if value.is_nil() {
+                return Ok((Value::Nil, Value::Nil));
+            }
+            let key = i64::try_from(index + 1)
+                .map(Value::Integer)
+                .unwrap_or(Value::Number((index + 1) as f64));
+            Ok((key, value))
+        })?;
+        Ok((step, Value::Nil, Value::Integer(0)))
+    }
+}
 
 impl UserData for VirtualList {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
@@ -273,9 +347,42 @@ impl UserData for VirtualList {
 
 /// Lightweight per-row proxy so `list[i].field` only materializes the accessed
 /// field via [`ListSource::field`] without building the whole row map.
-struct VirtualRow {
+pub(super) struct VirtualRow {
     list: SharedList,
     index: usize,
+}
+
+impl VirtualRow {
+    /// `pairs(row)` iterator over a lazy row's entries.
+    pub(super) fn pairs(&self, lua: &Lua) -> mlua::Result<(Function, Value, Value)> {
+        match self.list.get(self.index) {
+            Some(Data::VirtualList(inner)) => VirtualList(inner).pairs(lua),
+            Some(data @ (Data::Map(_) | Data::List(_))) => {
+                let next = lua.globals().get::<Function>("next")?;
+                Ok((next, to_readonly_lua(&data, lua)?, Value::Nil))
+            },
+            _ => {
+                let next = lua.globals().get::<Function>("next")?;
+                Ok((next, Value::Table(lua.create_table()?), Value::Nil))
+            },
+        }
+    }
+
+    /// `ipairs(row)` iterator over a lazy row when it holds a list or nested
+    /// [`Data::VirtualList`].
+    pub(super) fn ipairs(&self, lua: &Lua) -> mlua::Result<(Function, Value, Value)> {
+        match self.list.get(self.index) {
+            Some(Data::VirtualList(inner)) => VirtualList(inner).ipairs(lua),
+            Some(data @ Data::List(_)) => {
+                let ipairs = lua.globals().get::<Function>("ipairs")?;
+                ipairs.call(to_readonly_lua(&data, lua)?)
+            },
+            _ => {
+                let ipairs = lua.globals().get::<Function>("ipairs")?;
+                ipairs.call(lua.create_table()?)
+            },
+        }
+    }
 }
 
 impl UserData for VirtualRow {

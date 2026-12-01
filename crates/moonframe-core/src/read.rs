@@ -9,16 +9,16 @@ mod fields;
 pub(crate) use fields::Fields;
 
 use {
-    crate::{Error, style::Names},
-    mlua::{Function, Table, Value},
+    crate::{Data, Error, data::proxy::DataProxy, style::Names},
+    mlua::{Function, ObjectLike, Table, Value},
     std::{fmt::Display, ops::RangeInclusive},
 };
 
 /// The most positions a list may have.
-const MAX_ITEMS: usize = 100_000;
+pub(super) const MAX_ITEMS: usize = 100_000;
 
 /// Longer strings are refused; no label or color needs more.
-const MAX_TEXT: usize = 16 * 1024;
+pub(crate) const MAX_TEXT: usize = 16 * 1024;
 
 /// The longest document a view can pass: a `ui.markdown`'s text, or a
 /// multiline `ui.input`'s value. Files past it are not opened as text.
@@ -183,32 +183,59 @@ impl<T: Read> Read for Option<T> {
 /// `cond and ui.text "..."`.
 impl<T: Read> Read for Vec<T> {
     fn read(value: &Value, cx: &Cx) -> Result<Self, Error> {
-        let Value::Table(table) = value else {
-            return Err(cx.fail("expected a list"));
-        };
-        list(table)?
-            .iter()
-            .enumerate()
-            .map(|(index, item)| T::read(item, &cx.index(index + 1)))
-            .collect()
+        match value {
+            Value::Table(table) => list(table)?
+                .iter()
+                .enumerate()
+                .map(|(index, item)| T::read(item, &cx.index(index + 1)))
+                .collect(),
+            Value::UserData(ud) => {
+                let len = {
+                    let Ok(proxy) = ud.borrow::<DataProxy>() else {
+                        return Err(cx.fail("expected a list"));
+                    };
+                    match proxy.data() {
+                        Some(Data::List(items)) => items.len(),
+                        Some(Data::Map(entries))
+                            if entries.values().all(|v| matches!(v, Data::Nil)) =>
+                        {
+                            0
+                        },
+                        _ => return Err(cx.fail("expected a list")),
+                    }
+                };
+                if len > MAX_ITEMS {
+                    return Err(Error::new(format!("more than {MAX_ITEMS} list positions")));
+                }
+                let mut items = Vec::new();
+                for index in 1..=len {
+                    match ud.get::<Value>(index)? {
+                        Value::Nil | Value::Boolean(false) => {},
+                        item => items.push(T::read(&item, &cx.index(items.len() + 1))?),
+                    }
+                }
+                Ok(items)
+            },
+            _ => Err(cx.fail("expected a list")),
+        }
     }
 }
 
 /// A table of string keys, such as a component's `props`.
 impl<T: Read> Read for std::collections::BTreeMap<String, T> {
     fn read(value: &Value, cx: &Cx) -> Result<Self, Error> {
-        let Value::Table(table) = value else {
-            return Err(cx.fail("expected a table of named values"));
-        };
         let mut map = Self::new();
-        for pair in table.pairs::<Value, Value>() {
-            let (key, value) = pair?;
-            let Value::String(key) = key else {
-                return Err(cx.fail("expected string keys"));
-            };
-            let key = key.to_string_lossy();
-            let read = T::read(&value, &cx.key(&key))?;
-            map.insert(key, read);
+        let visited = visit_map(
+            value,
+            || cx.fail("expected string keys"),
+            |key, val| {
+                let read = T::read(&val, &cx.key(&key))?;
+                map.insert(key, read);
+                Ok(())
+            },
+        )?;
+        if !visited {
+            return Err(cx.fail("expected a table of named values"));
         }
         Ok(map)
     }
@@ -314,15 +341,6 @@ impl Read for Function {
     }
 }
 
-impl Read for Table {
-    fn read(value: &Value, cx: &Cx) -> Result<Self, Error> {
-        match value {
-            Value::Table(table) => Ok(table.clone()),
-            _ => Err(cx.fail("expected a table")),
-        }
-    }
-}
-
 /// A number that must fall in `range`.
 pub(crate) fn within(value: f32, range: RangeInclusive<f32>, cx: &Cx) -> Result<f32, Error> {
     if range.contains(&value) {
@@ -374,4 +392,133 @@ pub(crate) fn slotted_to(table: &Table, last: usize) -> Result<(Vec<Value>, Vec<
         }
     }
     Ok((items, slots))
+}
+
+/// Whether `value` is a Lua table or a lazy [`DataProxy`] over a collection.
+pub(crate) fn is_table_like(value: &Value) -> bool {
+    match value {
+        Value::Table(_) => true,
+        Value::UserData(ud) => ud.is::<DataProxy>(),
+        _ => false,
+    }
+}
+
+/// Whether `value` is a non-empty list: a Lua table with `raw_len() > 0`, or a
+/// [`DataProxy`] over a [`Data::List`] whose first item is non-nil.
+pub(crate) fn is_list_like(value: &Value) -> bool {
+    match value {
+        Value::Table(table) => table.raw_len() > 0,
+        Value::UserData(ud) => ud.borrow::<DataProxy>().ok().is_some_and(|proxy| {
+            matches!(
+                proxy.data(),
+                Some(Data::List(items))
+                    if items.first().is_some_and(|item| !matches!(item, Data::Nil))
+            )
+        }),
+        _ => false,
+    }
+}
+
+/// Calls `visit(index, value)` (1-based) for each contiguous non-nil item of a
+/// Lua table or [`DataProxy`], stopping at the first `nil` (matching
+/// `Table::sequence_values`). Returns `Ok(false)` if `value` is neither a table
+/// nor a [`DataProxy`].
+pub(crate) fn visit_sequence(
+    value: &Value,
+    mut visit: impl FnMut(usize, Value) -> Result<(), Error>,
+) -> Result<bool, Error> {
+    match value {
+        Value::Table(table) => {
+            for (offset, item) in table.sequence_values::<Value>().enumerate() {
+                visit(offset + 1, item?)?;
+            }
+            Ok(true)
+        },
+        Value::UserData(ud) if ud.is::<DataProxy>() => {
+            let prefix_len = {
+                let proxy = ud.borrow::<DataProxy>()?;
+                match proxy.data() {
+                    Some(Data::List(items)) => items
+                        .iter()
+                        .take_while(|item| !matches!(item, Data::Nil))
+                        .count(),
+                    _ => 0,
+                }
+            };
+            for index in 1..=prefix_len {
+                let item = ud.get::<Value>(index)?;
+                visit(index, item)?;
+            }
+            Ok(true)
+        },
+        _ => Ok(false),
+    }
+}
+
+/// Calls `visit(key, value)` for each string-keyed entry of a Lua table or
+/// [`DataProxy`] map (skipping `Data::Nil` entries). Returns `Ok(false)` if
+/// `value` is neither a table nor a [`DataProxy`], and calls `non_string_key`
+/// when a table or non-empty list proxy has non-string keys.
+pub(crate) fn visit_map(
+    value: &Value,
+    mut non_string_key: impl FnMut() -> Error,
+    mut visit: impl FnMut(String, Value) -> Result<(), Error>,
+) -> Result<bool, Error> {
+    match value {
+        Value::Table(table) => {
+            for pair in table.pairs::<Value, Value>() {
+                let (key, val) = pair?;
+                let Value::String(key) = key else {
+                    return Err(non_string_key());
+                };
+                visit(key.to_string_lossy(), val)?;
+            }
+            Ok(true)
+        },
+        Value::UserData(ud) if ud.is::<DataProxy>() => {
+            {
+                let proxy = ud.borrow::<DataProxy>()?;
+                match proxy.data() {
+                    Some(Data::Map(_)) => {},
+                    Some(Data::List(items))
+                        if items.iter().all(|item| matches!(item, Data::Nil)) =>
+                    {
+                        return Ok(true);
+                    },
+                    Some(Data::List(_)) => return Err(non_string_key()),
+                    _ => return Ok(true),
+                }
+            }
+            let mut cursor: Option<String> = None;
+            loop {
+                let next_key = {
+                    let proxy = ud.borrow::<DataProxy>()?;
+                    match proxy.data() {
+                        Some(Data::Map(entries)) => match &cursor {
+                            None => entries
+                                .iter()
+                                .find(|(_, v)| !matches!(v, Data::Nil))
+                                .map(|(k, _)| k.clone()),
+                            Some(prev) => entries
+                                .range::<str, _>((
+                                    std::ops::Bound::Excluded(prev.as_str()),
+                                    std::ops::Bound::Unbounded,
+                                ))
+                                .find(|(_, v)| !matches!(v, Data::Nil))
+                                .map(|(k, _)| k.clone()),
+                        },
+                        _ => None,
+                    }
+                };
+                let Some(key) = next_key else {
+                    break;
+                };
+                let val = ud.get::<Value>(key.as_str())?;
+                visit(key.clone(), val)?;
+                cursor = Some(key);
+            }
+            Ok(true)
+        },
+        _ => Ok(false),
+    }
 }

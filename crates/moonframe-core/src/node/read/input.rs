@@ -347,20 +347,24 @@ struct LinkTooltips(BTreeMap<String, String>);
 
 impl Read for LinkTooltips {
     fn read(value: &Value, cx: &Cx) -> Result<Self, Error> {
-        let Value::Table(table) = value else {
-            return Err(cx.fail("expected a table of addresses to their tooltips"));
-        };
         let mut tooltips = BTreeMap::new();
-        for pair in table.pairs::<Value, Value>() {
-            let (url, text) = pair?;
-            let Value::String(name) = &url else {
-                return Err(cx.fail("its keys are link addresses"));
-            };
-            let cx = cx.quoted(&name.to_string_lossy());
-            tooltips.insert(String::read(&url, &cx)?, String::read(&text, &cx)?);
-            if tooltips.len() > MAX_TOOLTIPS {
-                return Err(cx.fail(format!("more than {MAX_TOOLTIPS} addresses")));
-            }
+        let visited = crate::read::visit_map(
+            value,
+            || cx.fail("its keys are link addresses"),
+            |url, text| {
+                let cx = cx.quoted(&url);
+                if url.len() > crate::read::MAX_TEXT {
+                    return Err(cx.fail(format!("longer than {} bytes", crate::read::MAX_TEXT)));
+                }
+                tooltips.insert(url, String::read(&text, &cx)?);
+                if tooltips.len() > MAX_TOOLTIPS {
+                    return Err(cx.fail(format!("more than {MAX_TOOLTIPS} addresses")));
+                }
+                Ok(())
+            },
+        )?;
+        if !visited {
+            return Err(cx.fail("expected a table of addresses to their tooltips"));
         }
         Ok(Self(tooltips))
     }
@@ -428,18 +432,19 @@ struct History(Vec<String>);
 
 impl Read for History {
     fn read(value: &Value, cx: &Cx) -> Result<Self, Error> {
-        let Value::Table(table) = value else {
-            return Err(cx.fail("expected a list of earlier entries, oldest first"));
-        };
         let mut entries = Vec::new();
         let mut bytes = 0usize;
-        for (index, entry) in table.sequence_values::<Value>().enumerate() {
-            let entry = String::read(&entry?, &cx.index(index + 1))?;
+        let visited = crate::read::visit_sequence(value, |index, entry| {
+            let entry = String::read(&entry, &cx.index(index))?;
             bytes = bytes.saturating_add(entry.len());
             if bytes > MAX_DOCUMENT {
                 return Err(cx.fail(format!("more than {MAX_DOCUMENT} bytes of history")));
             }
             entries.push(entry);
+            Ok(())
+        })?;
+        if !visited {
+            return Err(cx.fail("expected a list of earlier entries, oldest first"));
         }
         let older = entries.len().saturating_sub(Input::MAX_HISTORY);
         entries.drain(..older);
@@ -455,27 +460,27 @@ const MAX_KEYS: usize = 32;
 
 impl Read for InputKeys {
     fn read(value: &Value, cx: &Cx) -> Result<Self, Error> {
-        let Value::Table(table) = value else {
+        let mut keys: Vec<(String, KeyChord, Data)> = Vec::new();
+        let visited = crate::read::visit_map(
+            value,
+            || cx.fail("keys are key names such as `up` or `ctrl-n`"),
+            |name, msg| {
+                let cx = cx.quoted(&name);
+                let chord = KeyChord::parse(&name).map_err(|problem| cx.fail(problem))?;
+                if let Some((other, ..)) = keys.iter().find(|(_, other, _)| *other == chord) {
+                    return Err(cx.fail(format!("the same key as `{other}`")));
+                }
+                keys.push((name, chord, <Data as Read>::read(&msg, &cx)?));
+                if keys.len() > MAX_KEYS {
+                    return Err(cx.fail(format!("more than {MAX_KEYS} keys")));
+                }
+                Ok(())
+            },
+        )?;
+        if !visited {
             return Err(
                 cx.fail("expected a table such as { up = \"previous\", escape = \"close\" }")
             );
-        };
-        let mut keys: Vec<(String, KeyChord, Data)> = Vec::new();
-        for pair in table.pairs::<Value, Value>() {
-            let (name, msg) = pair?;
-            let Value::String(name) = name else {
-                return Err(cx.fail("keys are key names such as `up` or `ctrl-n`"));
-            };
-            let name = name.to_string_lossy();
-            let cx = cx.quoted(&name);
-            let chord = KeyChord::parse(&name).map_err(|problem| cx.fail(problem))?;
-            if let Some((other, ..)) = keys.iter().find(|(_, other, _)| *other == chord) {
-                return Err(cx.fail(format!("the same key as `{other}`")));
-            }
-            keys.push((name, chord, <Data as Read>::read(&msg, &cx)?));
-            if keys.len() > MAX_KEYS {
-                return Err(cx.fail(format!("more than {MAX_KEYS} keys")));
-            }
         }
         // Table order is not the script's; sort so a view reads the same each time.
         keys.sort_by(|(a, ..), (b, ..)| a.cmp(b));
