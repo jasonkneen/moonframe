@@ -736,7 +736,9 @@ fn polled(ui: &mut Ui, tx: &mut Tx) -> bool {
         // Bound first: a request may change the workspace again.
         let mut requests = ui.shared.workspace_mut().take_requests();
         // Every start runs `init` again: a relaunch it asked, or a message
-        // it sent asked, would never stop (as in GPUI's `forward`).
+        // it sent asked, would never stop (as in GPUI's `forward`). What was
+        // asked before a reload this poll made is the user's, and goes.
+        let before: Vec<_> = ui.shared.before_load.borrow_mut().drain(..).collect();
         if ui.shared.loaded.take() {
             requests.retain(|(asker, request)| {
                 let relaunch = matches!(request, Request::Command(Command::Relaunch));
@@ -746,7 +748,7 @@ fn polled(ui: &mut Ui, tx: &mut Tx) -> bool {
                 !relaunch
             });
         }
-        for (sender, request) in requests {
+        for (sender, request) in before.into_iter().chain(requests) {
             changed |= ui.request(&sender, request, tx);
         }
     }

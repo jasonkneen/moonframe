@@ -65,6 +65,9 @@ pub(crate) struct Shared {
     /// The mods have just loaded (the app started, or reloaded): what they
     /// ask before the next poll comes from `init`, or what it sent on.
     pub(crate) loaded: Cell<bool>,
+    /// What mods asked before a reload of their files that the same poll
+    /// made: the user's, which the reload's filter leaves alone.
+    pub(crate) before_load: RefCell<Vec<(String, moonframe_core::Request)>>,
 }
 
 impl Shared {
@@ -80,6 +83,7 @@ impl Shared {
             acted: Cell::default(),
             opening: RefCell::default(),
             loaded: Cell::new(true),
+            before_load: RefCell::default(),
         }
     }
 

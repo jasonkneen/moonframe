@@ -126,6 +126,10 @@ impl Ui {
         let modules = watching.modules.swap(false, Ordering::AcqRel);
         let providers = watching.providers.swap(false, Ordering::AcqRel);
         if modules {
+            // What was asked before the reload is the user's, kept apart
+            // from what `init` asks as it runs again.
+            let waiting = self.workspace_mut().take_requests();
+            self.shared.before_load.borrow_mut().extend(waiting);
             self.workspace_mut().reload();
             self.shared.loaded.set(true);
         }
