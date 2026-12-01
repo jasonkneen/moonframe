@@ -85,6 +85,7 @@ impl Writer {
             Data::String(text) => self.string(text),
             Data::List(items) if items.is_empty() => self.out.push_str("{}"),
             Data::Map(entries) if entries.is_empty() => self.out.push_str("{}"),
+            Data::VirtualList(list) if list.is_empty() => self.out.push_str("{}"),
             Data::List(items) => {
                 let entries = items.iter().map(|item| (None, item));
                 self.table(entries, items.len(), depth);
@@ -95,7 +96,35 @@ impl Writer {
                     .map(|(key, value)| (Some(key.as_str()), value));
                 self.table(named, entries.len(), depth);
             },
+            Data::VirtualList(list) => self.virtual_list(list, depth),
         }
+    }
+
+    fn virtual_list(&mut self, list: &crate::SharedList, depth: usize) {
+        let len = list.len();
+        if depth >= DEPTH {
+            let _ = write!(self.out, "{{ --[[ {len} entries ]] }}");
+            return;
+        }
+        self.out.push('{');
+        for index in 0..len {
+            if index >= ENTRIES || self.full() {
+                self.break_line(depth + 1);
+                let more = len - index;
+                let _ = if self.inline {
+                    write!(self.out, "--[[ {more} more ]]")
+                } else {
+                    write!(self.out, "-- {more} more")
+                };
+                break;
+            }
+            self.break_line(depth + 1);
+            let item = list.get(index).unwrap_or(Data::Nil);
+            self.value(&item, depth + 1);
+            self.out.push(',');
+        }
+        self.break_line(depth);
+        self.out.push('}');
     }
 
     fn table<'a>(

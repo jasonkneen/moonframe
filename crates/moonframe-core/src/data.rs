@@ -3,6 +3,9 @@
 //! bounded, so a module cannot hand the host something it cannot keep.
 
 mod luau;
+mod virtual_list;
+
+pub use virtual_list::{ListSource, SharedList};
 
 use {
     crate::{
@@ -31,6 +34,7 @@ pub enum Data {
     String(String),
     List(Vec<Data>),
     Map(BTreeMap<String, Data>),
+    VirtualList(SharedList),
 }
 
 impl Data {
@@ -61,6 +65,7 @@ impl Data {
                 }
                 Value::Table(table)
             },
+            Self::VirtualList(list) => list.to_lua(lua)?,
         })
     }
 }
