@@ -123,18 +123,18 @@ pub(crate) fn read_list_row(
     index: usize,
     row_cx: &SavedCx,
     sheet: &Stylesheet,
+    windows: &BTreeMap<String, ListWindow>,
     strict: bool,
     nodes_used: &mut usize,
 ) -> Result<(Node, usize, Vec<Error>), Error> {
     let value = row
         .call::<Value>(index + 1)
         .map_err(|error| Error::from(error).context(format!("row({})", index + 1)))?;
-    let empty = BTreeMap::new();
     let mut tree = Tree {
         nodes: *nodes_used,
         problems: Vec::new(),
         halted: false,
-        windows: &empty,
+        windows,
         lists: BTreeSet::new(),
         strict: strict.then(|| (sheet, Vec::new())),
         in_list_row: true,

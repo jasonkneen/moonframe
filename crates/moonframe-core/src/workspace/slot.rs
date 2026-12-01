@@ -268,7 +268,8 @@ impl Slot {
         } else {
             app
         };
-        let result = module.update_list_window(id, window, list, app, sheet, strict)?;
+        let result =
+            module.update_list_window(id, window, &self.lists, list, app, sheet, strict)?;
         match result {
             Ok((refresh, reads)) => {
                 if let crate::module::ListRefresh::Updated {

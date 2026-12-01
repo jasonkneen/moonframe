@@ -171,10 +171,12 @@ impl ListRows {
     /// absent from the previous window and bounded cache. Returns `None` when
     /// `id` is not retained or its count no longer matches (caller falls back
     /// to a full `view` render).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn update(
         &mut self,
         id: &str,
         window: ListWindow,
+        windows: &BTreeMap<String, ListWindow>,
         list: &mut List,
         sheet: &Stylesheet,
         strict: bool,
@@ -233,6 +235,7 @@ impl ListRows {
                     index,
                     &retained.row_cx,
                     sheet,
+                    windows,
                     strict,
                     &mut nodes_used,
                 ) {

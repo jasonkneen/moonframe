@@ -511,10 +511,12 @@ impl Module {
     /// splices them into `list` in place, without re-running `view(state, app)`.
     /// Returns `None` when `id` is not retained so the caller can fall back to
     /// a full view render.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn update_list_window(
         &mut self,
         id: &str,
         window: ListWindow,
+        windows: &BTreeMap<String, ListWindow>,
         list: &mut List,
         app: &Rc<AppData>,
         sheet: &Stylesheet,
@@ -527,6 +529,7 @@ impl Module {
         let result = self.lists.update(
             id,
             window,
+            windows,
             list,
             sheet,
             strict,

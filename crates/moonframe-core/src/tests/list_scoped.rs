@@ -879,3 +879,106 @@ return mod {
     assert_eq!(source_v2.field_calls(), 20);
     assert_eq!(source_v2.accessed(), (50_000..50_020).collect::<Vec<_>>());
 }
+
+#[test]
+fn scoped_outer_row_rebuild_preserves_nested_list_saved_window() {
+    let source = r#"
+local view_runs = 0
+local row1_builds = 0
+return mod {
+  view = function()
+    view_runs += 1
+    return ui.column {
+      ui.text(`views {view_runs}`),
+      ui.list {
+        id = "outer",
+        count = 1000,
+        row_height = 24,
+        row = function(i)
+          if i == 1 then
+            row1_builds += 1
+            return ui.column {
+              ui.text(`outer 1 build {row1_builds}`),
+              ui.list {
+                id = "inner",
+                count = 100,
+                row_height = 24,
+                row = function(j)
+                  return ui.text(`inner {j}`)
+                end,
+              },
+            }
+          end
+          return ui.text(`outer {i}`)
+        end,
+      },
+    }
+  end,
+}
+"#;
+    let dir = app(&[("nested", source)]);
+    let mut workspace = Workspace::open(dir.path(), false);
+    assert!(
+        workspace.problems().is_empty(),
+        "{:?}",
+        workspace.problems()
+    );
+
+    let extract_row1 = |ws: &Workspace| -> (String, List) {
+        let (_, outer) = column_list(ws, "nested");
+        assert_eq!(outer.start, 0);
+        let Node::Stack(row1) = &outer.rows[0] else {
+            panic!("expected column in outer row 1");
+        };
+        let label = text_of(&row1.children[0]).to_owned();
+        let Node::List(inner) = &row1.children[1] else {
+            panic!("expected nested inner list in outer row 1");
+        };
+        (label, inner.clone())
+    };
+
+    // Scroll the nested inner list to 40..50 so slot.lists saves that window.
+    assert!(workspace.set_list_window("nested", "inner", ListWindow { start: 40, len: 10 }));
+    let (label_before, inner_before) = extract_row1(&workspace);
+    assert_eq!((inner_before.start, inner_before.rows.len()), (40, 10));
+    assert_eq!(text_of(&inner_before.rows[0]), "inner 41");
+    assert_eq!(text_of(&inner_before.rows[9]), "inner 50");
+
+    // Scroll the outer list past ROW_CACHE_CAP (512) distinct evicted rows so
+    // outer row 1 is evicted from the row cache without re-running view().
+    let views_before = workspace.views_run();
+    for step in 1..=20 {
+        assert!(workspace.set_list_window("nested", "outer", ListWindow {
+            start: step * 32,
+            len: 32,
+        }));
+    }
+    assert_eq!(workspace.views_run(), views_before);
+
+    // Scroll back to outer row 1 via scoped row eval: row 1 must be rebuilt
+    // from scratch (cache miss) and preserve the inner list's saved 40..50 window.
+    assert!(workspace.set_list_window("nested", "outer", ListWindow { start: 0, len: 10 }));
+    assert_eq!(
+        workspace.views_run(),
+        views_before,
+        "returning to outer row 1 must stay scoped"
+    );
+    assert!(
+        workspace.problems().is_empty(),
+        "{:?}",
+        workspace.problems()
+    );
+
+    let (label_after, inner_after) = extract_row1(&workspace);
+    assert_ne!(
+        label_after, label_before,
+        "outer row 1 must have been evicted and rebuilt via read_list_row"
+    );
+    assert_eq!(
+        (inner_after.start, inner_after.rows.len()),
+        (40, 10),
+        "rebuilt nested list must restore its saved window instead of ListWindow::FIRST"
+    );
+    assert_eq!(text_of(&inner_after.rows[0]), "inner 41");
+    assert_eq!(text_of(&inner_after.rows[9]), "inner 50");
+}
