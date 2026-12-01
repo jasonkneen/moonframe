@@ -39,7 +39,7 @@ fn retaining_distinct_snapshots_hits_memory_limit() {
     // Each snapshot is ~2 MiB; an 8 MiB VM must reject before retaining 6 of them.
     let mut hit_memory_error = false;
     for i in 0..8 {
-        let snapshot = Arc::new(multi_megabyte_snapshot(i, 32 * 1024));
+        let snapshot = SharedData::new(multi_megabyte_snapshot(i, 32 * 1024));
         match to_lua(&snapshot, &lua) {
             Ok(value) => kept.raw_push(value).unwrap(),
             Err(mlua::Error::MemoryError(msg)) => {
@@ -68,7 +68,7 @@ fn non_retained_snapshots_reclaim_via_gc_across_many_publishes() {
     // Publish 20 distinct ~2 MiB snapshots (~40 MiB cumulative > 8 MiB limit)
     // without retaining previous ones: GC must reclaim old RootLeases cleanly.
     for i in 0..20 {
-        let snapshot = Arc::new(multi_megabyte_snapshot(i, 32 * 1024));
+        let snapshot = SharedData::new(multi_megabyte_snapshot(i, 32 * 1024));
         let value = to_lua(&snapshot, &lua).unwrap();
         let len: usize = read_len.call(value).unwrap();
         assert_eq!(len, 70);
@@ -83,7 +83,7 @@ fn non_retained_snapshots_reclaim_via_gc_across_many_publishes() {
 fn shared_root_and_child_proxies_are_counted_once() {
     let lua = sandboxed_lua(vm::SMALL_MEMORY);
     let sub_list = Data::List((0..200).map(|_| Data::String("a".repeat(4096))).collect());
-    let root = Arc::new(Data::map([
+    let root = SharedData::new(Data::map([
         ("sub_a", sub_list.clone()),
         ("sub_b", sub_list),
         ("extra", Data::List((0..100).map(Data::Integer).collect())),
@@ -93,10 +93,10 @@ fn shared_root_and_child_proxies_are_counted_once() {
     assert!(expected > 1_000_000, "expected >1 MiB root, got {expected}");
 
     let p1 = lua
-        .create_userdata(DataProxy::new(&lua, Arc::clone(&root)).unwrap())
+        .create_userdata(DataProxy::new(&lua, root.clone()).unwrap())
         .unwrap();
     let p2 = lua
-        .create_userdata(DataProxy::new(&lua, Arc::clone(&root)).unwrap())
+        .create_userdata(DataProxy::new(&lua, root.clone()).unwrap())
         .unwrap();
     let p3 = to_lua(&root, &lua).unwrap();
 
@@ -230,7 +230,7 @@ fn virtual_list_counts_as_inline_data_and_bare_lua_uses_default_budget() {
 
     // Bare `Lua::new()` without `vm::open` falls back to `vm::MEMORY`.
     let bare = Lua::new();
-    let root = Arc::new(Data::List((0..200).map(Data::Integer).collect()));
+    let root = SharedData::new(Data::List((0..200).map(Data::Integer).collect()));
     let val = to_lua(&root, &bare).unwrap();
     assert!(matches!(val, Value::UserData(_)));
     assert_eq!(tracked_root_count(&bare), 1);
@@ -238,4 +238,78 @@ fn virtual_list_counts_as_inline_data_and_bare_lua_uses_default_budget() {
         retained_bytes(&bare),
         estimate_data_bytes(&root, usize::MAX)
     );
+}
+
+#[test]
+fn shared_data_caches_size_estimate_across_vms_and_gc_reacquisition() {
+    let vm1 = sandboxed_lua(vm::MEMORY);
+    let vm2 = sandboxed_lua(vm::SMALL_MEMORY);
+    let vm3 = sandboxed_lua(vm::MEMORY);
+
+    // Small snapshots materialized eagerly never scan at all.
+    let small = SharedData::new(Data::List((0..16).map(Data::Integer).collect()));
+    assert_eq!(small.cached_estimated_bytes(), None);
+    assert_eq!(small.estimate_scans(), 0);
+    let _small_val = to_lua(&small, &vm1).unwrap();
+    assert_eq!(small.cached_estimated_bytes(), None);
+    assert_eq!(small.estimate_scans(), 0);
+
+    // Large snapshot: O(1) construction without scanning.
+    let snapshot = SharedData::new(Data::List(
+        (0..500)
+            .map(|i| {
+                Data::map([
+                    ("id", Data::Integer(i)),
+                    ("text", Data::from(format!("row-payload-{i}"))),
+                ])
+            })
+            .collect(),
+    ));
+    assert_eq!(snapshot.cached_estimated_bytes(), None);
+    assert_eq!(snapshot.estimate_scans(), 0);
+
+    let expected = estimate_data_bytes(snapshot.as_data(), vm::MEMORY.saturating_add(1));
+
+    // First VM scans once and populates the snapshot's cached size.
+    let p1 = to_lua(&snapshot, &vm1).unwrap();
+    assert!(matches!(p1, Value::UserData(_)));
+    assert_eq!(snapshot.cached_estimated_bytes(), Some(expected));
+    assert_eq!(snapshot.estimate_scans(), 1);
+    assert_eq!(retained_bytes(&vm1), expected);
+
+    // Additional subscribing VMs reuse the cached estimate without rescanning.
+    let _p2 = to_lua(&snapshot, &vm2).unwrap();
+    let _p3 = to_lua(&snapshot, &vm3).unwrap();
+    assert_eq!(snapshot.estimate_scans(), 1);
+    assert_eq!(retained_bytes(&vm2), expected);
+    assert_eq!(retained_bytes(&vm3), expected);
+
+    // Collecting vm1's lease and re-acquiring a proxy on a later render still
+    // hits the cached estimate with zero rescans.
+    drop(p1);
+    vm1.gc_collect().unwrap();
+    assert_eq!(tracked_root_count(&vm1), 0);
+    assert_eq!(retained_bytes(&vm1), 0);
+
+    let _p1_again = to_lua(&snapshot, &vm1).unwrap();
+    assert_eq!(tracked_root_count(&vm1), 1);
+    assert_eq!(retained_bytes(&vm1), expected);
+    assert_eq!(snapshot.estimate_scans(), 1);
+
+    // A ~10 MiB snapshot rejected by an 8 MiB component VM still caches its
+    // true >8 MiB footprint (up to vm::MEMORY) so a 64 MiB mod VM accounts
+    // for it accurately without rescanning.
+    let big = SharedData::new(multi_megabyte_snapshot(99, 150 * 1024));
+    let expected_big = estimate_data_bytes(big.as_data(), vm::MEMORY.saturating_add(1));
+    assert!(expected_big > vm::SMALL_MEMORY && expected_big < vm::MEMORY);
+    assert!(matches!(
+        to_lua(&big, &vm2),
+        Err(mlua::Error::MemoryError(_))
+    ));
+    assert_eq!(big.estimate_scans(), 1);
+    assert_eq!(big.cached_estimated_bytes(), Some(expected_big));
+
+    let _big_in_mod = to_lua(&big, &vm3).unwrap();
+    assert_eq!(big.estimate_scans(), 1);
+    assert_eq!(retained_bytes(&vm3), expected + expected_big);
 }

@@ -1,13 +1,13 @@
-//! Retained [`Arc<Data>`] root memory accounting for [`super::DataProxy`].
+//! Retained [`SharedData`] root memory accounting for [`super::DataProxy`].
 //!
-//! Each `DataProxy` keeps an [`Arc<Data>`] alive outside Luau's allocator.
+//! Each `DataProxy` keeps a [`SharedData`] alive outside Luau's allocator.
 //! This module accounts for the estimated Rust heap footprint of every
-//! distinct live `Arc<Data>` root per Luau VM against the VM's memory limit,
+//! distinct live `SharedData` root per Luau VM against the VM's memory limit,
 //! deduplicating shared roots via [`RootLease`] and reclaiming bytes as Luau
 //! garbage-collects unreachable proxies.
 
 use {
-    crate::Data,
+    crate::{Data, data::SharedData},
     mlua::Lua,
     std::{
         collections::HashMap,
@@ -46,14 +46,14 @@ impl RootTracker {
     }
 }
 
-/// Per-`Lua` app-data handle tracking retained [`Arc<Data>`] roots.
+/// Per-`Lua` app-data handle tracking retained [`SharedData`] roots.
 #[derive(Debug)]
 struct RetainedRoots(Arc<RootTracker>);
 
-/// Lease accounting for one distinct [`Arc<Data>`] root retained in a VM.
+/// Lease accounting for one distinct [`SharedData`] root retained in a VM.
 ///
 /// Multiple [`super::DataProxy`] handles (including child proxies) referencing
-/// the same `Arc<Data>` clone the same `Arc<RootLease>`, so a shared root is
+/// the same `SharedData` clone the same `Arc<RootLease>`, so a shared root is
 /// never counted twice. Dropping the last handle subtracts the root's bytes
 /// and queues its per-root child cache for cleanup.
 #[derive(Debug)]
@@ -114,7 +114,7 @@ fn tracker(lua: &Lua) -> Arc<RootTracker> {
     tracker
 }
 
-/// Bytes currently accounted to live [`Arc<Data>`] roots in `lua`.
+/// Bytes currently accounted to live [`SharedData`] roots in `lua`.
 pub(super) fn retained_bytes(lua: &Lua) -> usize {
     let Some(retained) = lua.app_data_ref::<RetainedRoots>() else {
         return 0;
@@ -146,7 +146,7 @@ pub(super) fn take_reaped_roots(lua: &Lua) -> Vec<u64> {
 ///
 /// [`Data::VirtualList`] counts as [`size_of::<Data>()`] since its backing
 /// store is host-owned rather than duplicated per snapshot.
-pub(super) fn estimate_data_bytes(data: &Data, limit: usize) -> usize {
+pub(in crate::data) fn estimate_data_bytes(data: &Data, limit: usize) -> usize {
     const DATA_SIZE: usize = size_of::<Data>();
     const MAP_ENTRY_SIZE: usize = size_of::<String>() + DATA_SIZE + size_of::<usize>();
 
@@ -219,9 +219,9 @@ pub(super) fn estimate_data_bytes(data: &Data, limit: usize) -> usize {
 /// Acquires (or shares) a [`RootLease`] for `root` in `lua`, running a single
 /// GC cycle to reclaim unreachable proxies before rejecting with
 /// [`mlua::Error::MemoryError`] if the VM's memory limit would be exceeded.
-pub(super) fn acquire_root(lua: &Lua, root: &Arc<Data>) -> mlua::Result<Arc<RootLease>> {
+pub(super) fn acquire_root(lua: &Lua, root: &SharedData) -> mlua::Result<Arc<RootLease>> {
     let tracker = tracker(lua);
-    let ptr = Arc::as_ptr(root) as usize;
+    let ptr = root.addr();
 
     {
         let state = tracker
@@ -233,7 +233,7 @@ pub(super) fn acquire_root(lua: &Lua, root: &Arc<Data>) -> mlua::Result<Arc<Root
         }
     }
 
-    let root_bytes = estimate_data_bytes(root.as_ref(), tracker.budget.saturating_add(1));
+    let root_bytes = root.estimated_bytes();
 
     for attempt in 0..2 {
         {

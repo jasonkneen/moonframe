@@ -1,6 +1,6 @@
-//! Lazy read-only Luau proxy over an [`Arc<Data>`] subtree.
+//! Lazy read-only Luau proxy over a [`SharedData`] subtree.
 //!
-//! Large `Data::List` and `Data::Map` values stay in Rust behind `Arc<Data>`
+//! Large `Data::List` and `Data::Map` values stay in Rust behind [`SharedData`]
 //! instead of being eagerly materialized into Luau tables on every render.
 //! Small subtrees within [`EAGER_BUDGET`] materialize directly into plain Luau
 //! tables; larger collections expose a read-only `UserData` proxy supporting
@@ -8,7 +8,7 @@
 //! proxy-aware Luau stdlib wrappers installed via [`install`].
 
 // keep-sorted start
-mod budget;
+pub(super) mod budget;
 mod cache;
 mod stdlib;
 // keep-sorted end
@@ -17,7 +17,7 @@ pub(crate) use stdlib::install;
 
 use {
     self::budget::RootLease,
-    super::virtual_list::VirtualList,
+    super::{SharedData, virtual_list::VirtualList},
     crate::Data,
     mlua::{
         AnyUserData, Function, Lua, LuaString, MetaMethod, MultiValue, Table, UserData,
@@ -55,29 +55,31 @@ enum Segment {
     Key(String),
 }
 
-/// A read-only handle to a `Data::List` or `Data::Map` inside an [`Arc<Data>`].
+/// A read-only handle to a `Data::List` or `Data::Map` inside a [`SharedData`].
 #[derive(Clone, Debug)]
 pub(crate) struct DataProxy {
-    root: Arc<Data>,
+    // Declared before `root` so dropping a proxy removes its lease entry while
+    // `root`'s address is still live and pinned.
     lease: Arc<RootLease>,
+    root: SharedData,
     path: Vec<Segment>,
 }
 
 impl DataProxy {
     /// Wraps `root` directly in a [`DataProxy`] without eager materialization.
     #[cfg(test)]
-    pub(crate) fn new(lua: &Lua, root: Arc<Data>) -> mlua::Result<Self> {
+    pub(crate) fn new(lua: &Lua, root: SharedData) -> mlua::Result<Self> {
         let lease = budget::acquire_root(lua, &root)?;
         Ok(Self {
-            root,
             lease,
+            root,
             path: Vec::new(),
         })
     }
 
     /// Resolves this proxy to the underlying [`Data`] node.
     pub(crate) fn data(&self) -> Option<&Data> {
-        let mut current = self.root.as_ref();
+        let mut current = self.root.as_data();
         for segment in &self.path {
             current = match (current, segment) {
                 (Data::List(items), Segment::Index(index)) => items.get(*index)?,
@@ -93,8 +95,8 @@ impl DataProxy {
         path.extend_from_slice(&self.path);
         path.push(segment);
         Self {
-            root: Arc::clone(&self.root),
             lease: Arc::clone(&self.lease),
+            root: self.root.clone(),
             path,
         }
     }
@@ -104,6 +106,8 @@ impl DataProxy {
     /// that row, while nested huge collections stay lazy proxies. Non-scalar
     /// children are weakly cached per root so repeated reads return the exact
     /// same Luau reference while still letting GC collect unreferenced rows.
+    /// Materialized tables are recursively frozen before caching so no render
+    /// can mutate a shared cached row across renders.
     fn child_to_lua(
         &self,
         lua: &Lua,
@@ -124,6 +128,9 @@ impl DataProxy {
                     lua,
                     EAGER_BUDGET,
                 )?;
+                if let Value::Table(table) = &converted {
+                    freeze_table_recursive(table)?;
+                }
                 cache::put(lua, &self.lease, value, &converted)?;
                 Ok(converted)
             },
@@ -665,6 +672,27 @@ impl DataProxy {
     }
 }
 
+/// Recursively marks `root` and every nested plain Luau table inside it
+/// read-only before caching so no caller can mutate a shared cached row.
+fn freeze_table_recursive(root: &Table) -> mlua::Result<()> {
+    let mut stack = vec![root.clone()];
+    while let Some(table) = stack.pop() {
+        if table.is_readonly() {
+            continue;
+        }
+        for pair in table.pairs::<Value, Value>() {
+            let (_, value) = pair?;
+            if let Value::Table(child) = value
+                && !child.is_readonly()
+            {
+                stack.push(child);
+            }
+        }
+        table.set_readonly(true);
+    }
+    Ok(())
+}
+
 fn index_in_slice(items: &[Data], target: *const Data, from: usize) -> Option<usize> {
     let elem_size = size_of::<Data>();
     let base = items.as_ptr() as usize;
@@ -697,8 +725,8 @@ fn matches_lua(data: &Data, value: &Value) -> bool {
 /// Exposes `data` to Luau, eagerly materializing small subtrees up to
 /// [`EAGER_BUDGET`] entries and wrapping anything larger in a lazy read-only
 /// [`DataProxy`] in O(1).
-pub(crate) fn to_lua(data: &Arc<Data>, lua: &Lua) -> mlua::Result<Value> {
-    to_lua_budgeted(data, None, &[], data.as_ref(), lua, EAGER_BUDGET)
+pub(crate) fn to_lua(data: &SharedData, lua: &Lua) -> mlua::Result<Value> {
+    to_lua_budgeted(data, None, &[], data.as_data(), lua, EAGER_BUDGET)
 }
 
 fn collection_len(data: &Data) -> Option<usize> {
@@ -722,7 +750,7 @@ fn per_child_budget<'a>(children: impl IntoIterator<Item = &'a Data>, remaining:
 }
 
 fn create_proxy_value(
-    root: &Arc<Data>,
+    root: &SharedData,
     lease: Option<&Arc<RootLease>>,
     path: &[Segment],
     lua: &Lua,
@@ -732,14 +760,14 @@ fn create_proxy_value(
         None => budget::acquire_root(lua, root)?,
     };
     Ok(Value::UserData(lua.create_userdata(DataProxy {
-        root: Arc::clone(root),
         lease,
+        root: root.clone(),
         path: path.to_vec(),
     })?))
 }
 
 fn to_lua_budgeted(
-    root: &Arc<Data>,
+    root: &SharedData,
     lease: Option<&Arc<RootLease>>,
     path: &[Segment],
     data: &Data,

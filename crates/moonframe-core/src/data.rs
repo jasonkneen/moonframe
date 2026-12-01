@@ -10,13 +10,19 @@ mod virtual_list;
 
 pub use virtual_list::{ListSource, SharedList};
 
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use {
     crate::{
         Error,
         read::{Cx, NO_NAMES, Read},
     },
     mlua::{Lua, Table, Value},
-    std::collections::BTreeMap,
+    std::{
+        collections::BTreeMap,
+        ops::Deref,
+        sync::{Arc, OnceLock},
+    },
 };
 
 const MAX_DEPTH: usize = 16;
@@ -26,6 +32,84 @@ const MAX_ENTRIES: usize = 10_000;
 const MAX_STRING: usize = crate::read::MAX_DOCUMENT;
 /// All the strings of one value together: a few documents at most.
 const MAX_BYTES: usize = 4 * crate::read::MAX_DOCUMENT;
+
+#[derive(Debug)]
+struct SharedDataInner {
+    data: Data,
+    estimated_bytes: OnceLock<usize>,
+    #[cfg(test)]
+    estimate_scans: AtomicUsize,
+}
+
+/// Shared, reference-counted [`Data`] snapshot whose estimated heap footprint
+/// is computed at most once and reused across all Luau VMs and GC cycles.
+#[derive(Clone, Debug)]
+pub(crate) struct SharedData(Arc<SharedDataInner>);
+
+impl SharedData {
+    /// Wraps `data` in O(1) without scanning its tree; the size estimate is
+    /// computed lazily only if a [`proxy::DataProxy`] is ever created for it.
+    pub(crate) fn new(data: Data) -> Self {
+        Self(Arc::new(SharedDataInner {
+            data,
+            estimated_bytes: OnceLock::new(),
+            #[cfg(test)]
+            estimate_scans: AtomicUsize::new(0),
+        }))
+    }
+
+    pub(crate) fn as_data(&self) -> &Data {
+        &self.0.data
+    }
+
+    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(crate) fn addr(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+
+    /// Returns the cached estimated byte footprint of this snapshot, computing
+    /// it once (bounded just past [`crate::vm::MEMORY`]) on first call.
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        *self.0.estimated_bytes.get_or_init(|| {
+            #[cfg(test)]
+            self.0.estimate_scans.fetch_add(1, Ordering::SeqCst);
+            proxy::budget::estimate_data_bytes(&self.0.data, crate::vm::MEMORY.saturating_add(1))
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_estimated_bytes(&self) -> Option<usize> {
+        self.0.estimated_bytes.get().copied()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn estimate_scans(&self) -> usize {
+        self.0.estimate_scans.load(Ordering::SeqCst)
+    }
+}
+
+impl Deref for SharedData {
+    type Target = Data;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0.data
+    }
+}
+
+impl AsRef<Data> for SharedData {
+    fn as_ref(&self) -> &Data {
+        &self.0.data
+    }
+}
+
+impl PartialEq for SharedData {
+    fn eq(&self, other: &Self) -> bool {
+        self.ptr_eq(other) || self.0.data == other.0.data
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Data {

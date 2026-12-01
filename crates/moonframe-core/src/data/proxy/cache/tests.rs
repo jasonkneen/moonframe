@@ -1,12 +1,17 @@
 use {
     super::*,
     crate::{
+        Workspace,
         component::Library,
-        data::proxy::{DataProxy, to_lua},
+        data::{
+            SharedData,
+            proxy::{DataProxy, to_lua},
+        },
         vm::{self, Meter},
     },
     mlua::Function,
-    std::{collections::BTreeMap, sync::Arc},
+    std::{collections::BTreeMap, fs, sync::Arc},
+    tempfile::TempDir,
 };
 
 fn sandboxed_lua() -> Lua {
@@ -31,7 +36,7 @@ fn small_map_rows(count: usize) -> Data {
 #[test]
 fn large_list_of_small_maps_keeps_stable_references_and_table_find() {
     let lua = sandboxed_lua();
-    let rows = Arc::new(small_map_rows(120));
+    let rows = SharedData::new(small_map_rows(120));
     let val = to_lua(&rows, &lua).unwrap();
     assert!(matches!(&val, Value::UserData(ud) if ud.is::<DataProxy>()));
 
@@ -108,7 +113,7 @@ fn large_map_and_nested_proxies_keep_stable_references() {
     }
     entries.insert("sub".to_owned(), small_map_rows(90));
     entries.insert("other_sub".to_owned(), small_map_rows(90));
-    let root = Arc::new(Data::Map(entries));
+    let root = SharedData::new(Data::Map(entries));
     let val = to_lua(&root, &lua).unwrap();
     assert!(matches!(&val, Value::UserData(ud) if ud.is::<DataProxy>()));
 
@@ -160,7 +165,7 @@ fn large_map_and_nested_proxies_keep_stable_references() {
 #[test]
 fn table_find_on_uncached_table_does_not_materialize_rows() {
     let lua = sandboxed_lua();
-    let rows = Arc::new(small_map_rows(5_000));
+    let rows = SharedData::new(small_map_rows(5_000));
     let val = to_lua(&rows, &lua).unwrap();
 
     lua.gc_collect().unwrap();
@@ -189,7 +194,7 @@ fn table_find_on_uncached_table_does_not_materialize_rows() {
 #[test]
 fn weak_child_cache_allows_gc_to_reclaim_unreferenced_scrolled_rows() {
     let lua = sandboxed_lua();
-    let rows = Arc::new(small_map_rows(4_000));
+    let rows = SharedData::new(small_map_rows(4_000));
     let val = to_lua(&rows, &lua).unwrap();
 
     // Keep row 42 strongly referenced while scanning all 4,000 rows without
@@ -245,4 +250,158 @@ fn weak_child_cache_allows_gc_to_reclaim_unreferenced_scrolled_rows() {
     lua.gc_collect().unwrap();
     assert_eq!(forward.pairs::<Value, Value>().count(), 0);
     assert_eq!(reverse.pairs::<Value, Value>().count(), 0);
+}
+
+#[test]
+fn cached_rows_are_recursively_frozen_while_clones_stay_writable_and_identity_holds() {
+    let lua = sandboxed_lua();
+    let rows = SharedData::new(Data::List(
+        (1..=100)
+            .map(|i| {
+                Data::map([
+                    ("text", Data::from(format!("row-{i}"))),
+                    (
+                        "nested",
+                        Data::map([
+                            ("count", Data::Integer(i)),
+                            ("deep", Data::List(vec![Data::Integer(i)])),
+                        ]),
+                    ),
+                ])
+            })
+            .collect(),
+    ));
+    let val = to_lua(&rows, &lua).unwrap();
+    assert!(matches!(&val, Value::UserData(ud) if ud.is::<DataProxy>()));
+
+    let check: Function = lua
+        .load(
+            r#"
+            return function(rows)
+                local first = rows[1]
+                assert(table.isfrozen(first) == true, "cached row must be frozen")
+                assert(table.isfrozen(first.nested) == true, "nested map must be frozen")
+                assert(table.isfrozen(first.nested.deep) == true, "deep nested list must be frozen")
+
+                -- Direct mutations on top-level and nested cached tables fail as readonly.
+                local ok_top, err_top = pcall(function()
+                    rows[1].mutated = true
+                end)
+                assert(not ok_top, "mutating cached row must fail")
+                assert(string.find(tostring(err_top), "readonly", 1, true), tostring(err_top))
+                assert(rows[1].mutated == nil, "cached row must stay unmodified")
+
+                local ok_raw, err_raw = pcall(function()
+                    rawset(rows[1], "mutated", true)
+                end)
+                assert(not ok_raw, "rawset on cached row must fail")
+                assert(string.find(tostring(err_raw), "readonly", 1, true), tostring(err_raw))
+
+                local ok_nested, err_nested = pcall(function()
+                    rows[1].nested.mutated = true
+                end)
+                assert(not ok_nested, "mutating nested cached table must fail")
+                assert(string.find(tostring(err_nested), "readonly", 1, true), tostring(err_nested))
+                assert(rows[1].nested.mutated == nil, "nested cached table must stay unmodified")
+
+                local ok_deep = pcall(function()
+                    rows[1].nested.deep[2] = 99
+                end)
+                assert(not ok_deep, "mutating deep nested cached list must fail")
+                assert(#rows[1].nested.deep == 1, "deep nested cached list must stay unmodified")
+
+                -- table.clone returns a writable copy without affecting the cached row.
+                local copy = table.clone(rows[1])
+                assert(table.isfrozen(copy) == false, "table.clone must return writable table")
+                copy.mutated = true
+                assert(copy.mutated == true, "cloned row must be writable")
+                assert(rows[1].mutated == nil, "mutating clone must not affect cached row")
+
+                -- Reference identity and table.find still work on frozen cached rows.
+                assert(rows[1] == rows[1], "rows[1] == rows[1]")
+                assert(rawequal(rows[1], rows[1]), "rawequal(rows[1], rows[1])")
+                assert(rows[1].nested == rows[1].nested, "nested identity holds")
+                assert(rawequal(rows[1].nested, rows[1].nested), "nested rawequal holds")
+                assert(table.find(rows, rows[1]) == 1, "table.find(rows, rows[1]) == 1")
+                return true
+            end
+            "#,
+        )
+        .eval()
+        .unwrap();
+    let ok: bool = check.call(val).unwrap();
+    assert!(ok);
+}
+
+#[test]
+fn passing_cached_row_to_ui_text_across_renders_does_not_pollute_row() {
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("main.luau"),
+        r#"
+local saved_row = nil
+local renders = 0
+return mod {
+    view = function(_, app)
+        local _tick = app.tick
+        local rows = app.rows
+        if not rows then
+            return ui.text("empty")
+        end
+        renders += 1
+        local row = rows[1]
+        assert(table.isfrozen(row), "cached row must be frozen")
+        assert(row.type == nil, "row.type must stay nil before ui.text on render " .. tostring(renders))
+        assert(row.__line == nil, "row.__line must stay nil before ui.text on render " .. tostring(renders))
+        if saved_row ~= nil then
+            assert(row == saved_row, "cached row must stay reference-stable across renders")
+            assert(rawequal(row, saved_row), "cached row must stay rawequal across renders")
+            assert(table.find(rows, saved_row) == 1, "table.find must still match cached row")
+        else
+            saved_row = row
+        end
+        local element = ui.text(row)
+        assert(row.type == nil, "ui.text must not add type to cached row")
+        assert(row.__line == nil, "ui.text must not add __line to cached row")
+        assert(element.type == "text", "ui.text must tag its cloned output")
+        assert(element ~= row, "ui.text must return a clone distinct from cached row")
+        return element
+    end,
+}
+"#,
+    )
+    .unwrap();
+
+    let mut workspace = Workspace::open(dir.path(), false);
+    assert!(
+        workspace.problems().is_empty(),
+        "{:?}",
+        workspace.problems()
+    );
+
+    let rows = Data::List(
+        (1..=100)
+            .map(|i| {
+                Data::map([
+                    ("text", Data::from(format!("hello-{i}"))),
+                    ("tone", Data::from("muted")),
+                ])
+            })
+            .collect(),
+    );
+    workspace.set_host("rows", rows);
+    assert!(
+        workspace.problems().is_empty(),
+        "render 1 failed: {:?}",
+        workspace.problems()
+    );
+
+    // Trigger render 2 while `app.rows` stays the exact same cached snapshot.
+    let drawn = workspace.set_host("tick", Data::Integer(2));
+    assert!(drawn >= 1, "render 2 must run");
+    assert!(
+        workspace.problems().is_empty(),
+        "render 2 failed: {:?}",
+        workspace.problems()
+    );
 }

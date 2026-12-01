@@ -107,7 +107,7 @@ impl Workspace {
         let app = match self.mod_windows.get(name) {
             Some(window) => {
                 let mut data = (*self.app).clone();
-                data.insert("window".to_owned(), Arc::new(window.data()));
+                data.insert("window".to_owned(), SharedData::new(window.data()));
                 Rc::new(data)
             },
             None => self.app.clone(),
@@ -135,10 +135,10 @@ impl Workspace {
             );
         }
         let mut app = self.host.clone();
-        app.insert("kinds".to_owned(), Arc::new(self.kinds()));
+        app.insert("kinds".to_owned(), SharedData::new(self.kinds()));
         app.insert(
             "looks".to_owned(),
-            Arc::new(Data::Map(
+            SharedData::new(Data::Map(
                 self.stylesheet
                     .looks
                     .iter()
@@ -147,7 +147,7 @@ impl Workspace {
             )),
         );
         app.extend([
-            ("dark".to_owned(), Arc::new(Data::Bool(self.dark))),
+            ("dark".to_owned(), SharedData::new(Data::Bool(self.dark))),
             ("appearance".to_owned(), {
                 let (mode, fields) = &self.appearance;
                 // Until the app says (and in checks), the stock look in both.
@@ -160,12 +160,12 @@ impl Workspace {
                 appearance.extend(fields.clone());
                 appearance.insert("mode".to_owned(), Data::from(mode.name()));
                 appearance.insert("dark".to_owned(), Data::Bool(self.dark));
-                Arc::new(Data::Map(appearance))
+                SharedData::new(Data::Map(appearance))
             }),
-            ("window".to_owned(), Arc::new(self.window.data())),
+            ("window".to_owned(), SharedData::new(self.window.data())),
             (
                 "capabilities".to_owned(),
-                Arc::new(Data::Map(
+                SharedData::new(Data::Map(
                     self.capabilities
                         .iter()
                         .map(|(name, enabled)| (name.clone(), Data::Bool(*enabled)))
@@ -174,11 +174,11 @@ impl Workspace {
             ),
             (
                 "mods".to_owned(),
-                Arc::new(Data::List(self.mod_names().map(Data::from).collect())),
+                SharedData::new(Data::List(self.mod_names().map(Data::from).collect())),
             ),
             (
                 "regions".to_owned(),
-                Arc::new(Data::Map(
+                SharedData::new(Data::Map(
                     regions
                         .into_iter()
                         .map(|(name, members)| (name, Data::List(members)))

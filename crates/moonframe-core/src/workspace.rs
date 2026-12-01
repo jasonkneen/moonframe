@@ -29,6 +29,7 @@ use {
         Appearance, Chrome, Data, Error, Instance, InstanceOf, ListWindow, Node, Request, Roots,
         Rules, Stylesheet, WindowState,
         component::{Component, Library},
+        data::SharedData,
         module::{AppData, Meta, Module, Reads},
         persist::{Persist, state_key},
     },
@@ -36,7 +37,6 @@ use {
         collections::{BTreeMap, BTreeSet, VecDeque},
         path::{Path, PathBuf},
         rc::Rc,
-        sync::Arc,
         time::Instant,
     },
 };
@@ -112,9 +112,10 @@ pub struct Workspace {
     /// Compile-time host capabilities; separate from provider-published data.
     capabilities: BTreeMap<String, bool>,
     /// What the host shares with every view under `app`, such as
-    /// `app.system`; modules cannot read the machine themselves. Stored behind
-    /// `Arc` so unchanged large slices are cloned and compared in O(1).
-    host: BTreeMap<String, Arc<Data>>,
+    /// `app.system`; modules cannot read the machine themselves. Stored in
+    /// [`SharedData`] so unchanged large slices are cloned, compared, and
+    /// size-cached in O(1).
+    host: BTreeMap<String, SharedData>,
     /// Why a source of shared data, such as a provider, has nothing to share.
     host_problems: BTreeMap<String, Error>,
     /// Messages for providers (`to = "provider:<name>"`), for the app to
@@ -151,15 +152,13 @@ struct Versions {
 
 impl Versions {
     /// Raises the count of every key whose value differs from `old` to `new`.
-    /// Short-circuits in O(1) via [`Arc::ptr_eq`] for unchanged shared slices.
+    /// Short-circuits in O(1) via [`SharedData::ptr_eq`] for unchanged shared
+    /// slices.
     fn compare(&mut self, old: &AppData, new: &AppData) {
         let gone = old.keys().filter(|key| !new.contains_key(*key));
         let changed = new
             .iter()
-            .filter(|(key, value)| {
-                old.get(*key)
-                    .is_none_or(|prev| !Arc::ptr_eq(prev, value) && prev != *value)
-            })
+            .filter(|(key, value)| old.get(*key).is_none_or(|prev| prev != *value))
             .map(|(key, _)| key);
         let keys: Vec<String> = gone.chain(changed).cloned().collect();
         for key in keys {
@@ -448,7 +447,7 @@ impl Workspace {
         // Pushed to whoever subscribes to `provider/<key>`, then drawn.
         let topic = format!("{PROVIDER_TOPIC}{key}");
         let deliveries = self.deliveries(&topic, &value);
-        self.host.insert(key.to_owned(), Arc::new(value));
+        self.host.insert(key.to_owned(), SharedData::new(value));
         self.host_problems.remove(key);
         self.process(deliveries.into());
         self.settle();

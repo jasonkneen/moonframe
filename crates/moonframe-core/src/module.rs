@@ -6,6 +6,7 @@ use {
         About, AppMenu, Chrome, Data, Error, Keys, ListWindow, ModWindowSize, Node, Rules, SHELL,
         Stylesheet, TabKind,
         component::Library,
+        data::SharedData,
         menus::Menus,
         node,
         peaks::Peaks,
@@ -17,13 +18,13 @@ use {
         cell::RefCell,
         collections::{BTreeMap, BTreeSet},
         rc::Rc,
-        sync::Arc,
     },
 };
 
-/// What a view gets as `app`, by key. Each slice lives behind an [`Arc`] so
-/// unchanged host data is cloned and compared in O(1) across renders.
-pub(crate) type AppData = BTreeMap<String, Arc<Data>>;
+/// What a view gets as `app`, by key. Each slice lives in a [`SharedData`] so
+/// unchanged host data is cloned, compared, and size-cached in O(1) across
+/// renders and VMs.
+pub(crate) type AppData = BTreeMap<String, SharedData>;
 
 /// The keys of `app` a view read: it is drawn again only when one of
 /// them changes. Going through all of `app` reads every key.
