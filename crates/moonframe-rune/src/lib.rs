@@ -446,7 +446,12 @@ impl Ui {
                 // Shared only as it changes: a static provider's re-read is no news.
                 Event::State { provider, state } => {
                     let data = state.data();
-                    if self.run_states.get(&provider) != Some(&data) {
+                    // One sent before its folder went comes after the reload
+                    // that forgot it: it stays forgotten.
+                    let found = self.providers.as_ref().is_some_and(|providers| {
+                        providers.discovered().any(|name| name == provider)
+                    });
+                    if found && self.run_states.get(&provider) != Some(&data) {
                         self.run_states.insert(provider, data);
                         self.workspace_mut()
                             .set_host("providers", Data::Map(self.run_states.clone()));

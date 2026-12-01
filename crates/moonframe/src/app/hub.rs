@@ -311,7 +311,10 @@ impl Hub {
             // Shared only as it changes: a static provider's re-read is no news.
             Event::State { provider, state } => {
                 let data = state.data();
-                if self.run_states.get(&provider) == Some(&data) {
+                // One sent before its folder went comes after the reload
+                // that forgot it: it stays forgotten.
+                let found = self.providers.discovered().any(|name| name == provider);
+                if !found || self.run_states.get(&provider) == Some(&data) {
                     return Vec::new();
                 }
                 self.run_states.insert(provider, data);
