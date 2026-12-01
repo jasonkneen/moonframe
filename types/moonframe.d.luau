@@ -496,6 +496,12 @@ export type TextProps = {
 	strike: boolean?,
 	-- Color it as code in this language, a line at a time.
 	syntax: string?,
+	-- Spans drawn marked (the `text-mark` part: the warning color, light, by
+	-- default), such as what a search matched: `{ start, end }` character
+	-- positions, 1-based and inclusive as `string.sub` takes them (and as
+	-- `string.find` gives them for plain ASCII); up to 256, joined where they
+	-- overlap, cut at the text's end.
+	marks: { { number } }?,
 	-- Shown under the pointer; sent on a right-click (to the mod `to`, else
 	-- this one); copied on a click.
 	tooltip: string?,

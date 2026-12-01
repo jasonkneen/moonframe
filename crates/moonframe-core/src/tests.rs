@@ -69,6 +69,7 @@ mod styles;
 mod switchyard;
 mod t3_overview;
 mod task_manager;
+mod text_marks;
 mod topics;
 mod video;
 mod view_access;

@@ -9,13 +9,15 @@ use {
         style::{Ink, looked, pixels, weight},
     },
     moonframe_core::{
-        Action, Badge, Border, Button, Case, DEMO, Data, Direction, Extras, Fit, Icon, Image,
-        Input, Item, Look, Markdown, Part, Sides, States, Text, Token, Variant,
+        Action, Badge, Border, Button, DEMO, Data, Direction, Extras, Fit, Icon, Image, Input,
+        Item, Look, Markdown, Part, Sides, States, Text, Token, Tone, Variant,
     },
     rune::{El, SurfaceFit, Tx, col, edit_access, el, row, text, text_input},
     rune_kit::syntax::SyntaxTheme,
 };
 
+/// A mark's background when the stylesheet sets none, as GPUI's.
+const MARK_ALPHA: f32 = 0.3;
 /// A text field's line height, in sizes of its text.
 const FIELD_LINE: f32 = 1.4;
 /// GPUI's `text_sm` and `text_xs`, in sizes of the app's text.
@@ -71,11 +73,7 @@ impl<'w> Painter<'w> {
         if let Some(chosen) = node.weight {
             ink.weight = weight(chosen);
         }
-        let content = match look.base.case {
-            Some(Case::Upper) => node.text.to_uppercase(),
-            Some(Case::Lower) => node.text.to_lowercase(),
-            _ => node.text.clone(),
-        };
+        let (content, marks) = node.shown(look.base.case);
         let length = content.len();
         // `syntax` colors one line of code, for `code-view` and `diff-view`.
         let colored = node.syntax.as_deref().map(|language| {
@@ -87,6 +85,7 @@ impl<'w> Painter<'w> {
             Some(spans) => element.spans(spans),
             None => element,
         };
+        let element = self.marked(element, marks, place);
         let element = if node.truncate {
             element.truncate()
         } else if let Some(lines) = node.lines {
@@ -110,6 +109,29 @@ impl<'w> Painter<'w> {
         };
         let element = looked(element, &look, None, self.palette);
         self.extras(element, &node.extras, place)
+    }
+
+    /// `marks` drawn in the `text-mark` part's background and color (the
+    /// warning color, light enough to read through, unless it sets one).
+    fn marked(&self, element: El, marks: Vec<std::ops::Range<usize>>, place: &Place<'w>) -> El {
+        if marks.is_empty() {
+            return element;
+        }
+        let mark = self
+            .look(Part::TextMark, &Look::default(), States::default(), place)
+            .base;
+        let background = mark.background.as_ref().map_or_else(
+            || self.palette.tone(Tone::Warning).alpha(MARK_ALPHA),
+            |color| self.palette.color(color),
+        );
+        let color = mark.color.as_ref().map(|color| self.palette.color(color));
+        element.text_highlights(marks.into_iter().map(|range| {
+            let highlight = text::TextHighlight::new(range, background);
+            match color {
+                Some(color) => highlight.color(color),
+                None => highlight,
+            }
+        }))
     }
 
     pub(super) fn button(&self, button: &'w Button, place: &Place<'w>) -> El {
@@ -233,19 +255,13 @@ impl<'w> Painter<'w> {
         ink.size = ink.base * XS;
         ink.color = self.palette.token(Token::MutedForeground);
         let mut pen = ink.under(&look.base, self.palette);
-        if let Some(tone) = badge
-            .tone
-            .filter(|tone| *tone != moonframe_core::Tone::Normal)
-        {
+        if let Some(tone) = badge.tone.filter(|tone| *tone != Tone::Normal) {
             pen.color = self.palette.tone(tone);
         }
         let element = pill(&badge.text, pen, pen.color).key(place.path.clone());
         let element = looked(element, &look, None, self.palette);
         // A tone beats the stylesheet's background, as on GPUI.
-        let element = if badge
-            .tone
-            .is_some_and(|tone| tone != moonframe_core::Tone::Normal)
-        {
+        let element = if badge.tone.is_some_and(|tone| tone != Tone::Normal) {
             element.fill(pen.color.alpha(0.15))
         } else {
             element

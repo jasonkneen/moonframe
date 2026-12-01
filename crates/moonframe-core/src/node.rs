@@ -24,6 +24,7 @@ mod read;
 mod revision_timeline;
 mod rows;
 mod snapshot;
+mod text_marks;
 mod tokens;
 mod video;
 // keep-sorted end
@@ -181,6 +182,11 @@ pub struct Text {
     pub strike: bool,
     /// Colored as code in this language, a line at a time.
     pub syntax: Option<String>,
+    /// Spans drawn marked (the `text-mark` part), such as what a search
+    /// matched: byte ranges into `text`, in order and apart, read from
+    /// `marks`' character positions. [`Text::shown`] gives them with the
+    /// text a letter case shows.
+    pub marks: Vec<std::ops::Range<usize>>,
     pub extras: Extras,
 }
 
@@ -198,6 +204,7 @@ impl Text {
             syntax: None,
             wrap: true,
             strike: false,
+            marks: Vec::new(),
             extras: Extras::default(),
         }
     }

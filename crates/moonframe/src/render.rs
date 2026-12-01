@@ -40,6 +40,7 @@ mod styling;
 mod syntax;
 #[cfg_attr(not(feature = "terminal"), path = "render/terminal_left_out.rs")]
 mod terminal;
+mod text_marks;
 mod video;
 mod view;
 mod viewer;
