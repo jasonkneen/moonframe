@@ -39,15 +39,22 @@ pub(crate) fn run(context: &Context) {
     }
     let mut reporter = Reporter::new(context);
     let mut delay = QUICKEST;
+    let again = context.manifest.restart == Restart::OnFailure && cfg!(feature = "restart");
     while !context.stopped() {
         let started = Instant::now();
-        let result = serve(context, &mut reporter);
+        let mut spawned = false;
+        let result = serve(context, &mut reporter, &mut spawned);
         reporter.connected(false);
         let Err(problem) = result else {
             return;
         };
-        context.fail(problem);
-        if context.manifest.restart != Restart::OnFailure || !cfg!(feature = "restart") {
+        let why = if spawned {
+            crate::RunEnd::Exited
+        } else {
+            crate::RunEnd::Failed
+        };
+        context.ended(problem, why, again);
+        if !again {
             return;
         }
         if started.elapsed() >= SETTLED {
@@ -60,7 +67,8 @@ pub(crate) fn run(context: &Context) {
     }
 }
 
-fn serve(context: &Context, reporter: &mut Reporter) -> Result<(), String> {
+/// Runs its program once; `spawned` says whether it got as far as that.
+fn serve(context: &Context, reporter: &mut Reporter, spawned: &mut bool) -> Result<(), String> {
     let Kind::Process { command } = &context.manifest.kind else {
         return Err("not a process provider".to_owned());
     };
@@ -96,6 +104,8 @@ fn serve(context: &Context, reporter: &mut Reporter) -> Result<(), String> {
         .map_err(|error| format!("cannot start `{program}`: {error}"))?;
     let outbox = Arc::new(Outbox::new(&context.manifest));
     reporter.connected(true);
+    *spawned = true;
+    context.running();
     let (result, waited) = drive(context, &mut child, &outbox, reporter);
     let remaining_grace = context.manifest.stop_grace.saturating_sub(waited);
     finish(&mut child, &outbox, remaining_grace);

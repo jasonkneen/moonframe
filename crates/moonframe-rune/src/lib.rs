@@ -183,6 +183,8 @@ pub struct Ui {
     providers: Option<Providers>,
     events: Option<Receiver<Event>>,
     links: BTreeMap<String, Data>,
+    /// How each provider's run stands: `app.providers`.
+    run_states: BTreeMap<String, Data>,
     /// Decodes `ui.image`'s pictures; set once Rune has a waker.
     pub(crate) images: Option<ImageCache>,
     pub(crate) pictures: RefCell<HashMap<PathBuf, rune::Image>>,
@@ -441,6 +443,20 @@ impl Ui {
                     let problem = Error::new(format!("provider failed: {problem}"));
                     self.workspace_mut().clear_host(&provider, Some(problem));
                 },
+                // Shared only as it changes: a static provider's re-read is no news.
+                Event::State { provider, state } => {
+                    let data = state.data();
+                    // One sent before its folder went comes after the reload
+                    // that forgot it: it stays forgotten.
+                    let found = self.providers.as_ref().is_some_and(|providers| {
+                        providers.discovered().any(|name| name == provider)
+                    });
+                    if found && self.run_states.get(&provider) != Some(&data) {
+                        self.run_states.insert(provider, data);
+                        self.workspace_mut()
+                            .set_host("providers", Data::Map(self.run_states.clone()));
+                    }
+                },
                 // Rune has one main window: a reply goes there, whichever
                 // window's message it answers.
                 Event::Sent {
@@ -559,6 +575,7 @@ impl Ui {
             providers: None,
             events: None,
             links: BTreeMap::new(),
+            run_states: BTreeMap::new(),
             images: None,
             pictures: RefCell::default(),
             gallery: false,

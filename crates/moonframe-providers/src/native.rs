@@ -178,10 +178,11 @@ impl Handle {
 
 pub(crate) fn run(context: &Context, factory: Option<Factory>) {
     let Some(factory) = factory else {
-        context.fail(format!(
+        let problem = format!(
             "this build has no native `{}` provider; enable its feature",
             context.name
-        ));
+        );
+        context.ended(problem, crate::RunEnd::Failed, false);
         return;
     };
     let host = Handle {
@@ -212,7 +213,7 @@ pub(crate) fn run(context: &Context, factory: Option<Factory>) {
     }
     let mut provider = factory();
     if let Err(problem) = guarded(&mut || provider.start(&host)) {
-        context.fail(format!("start: {problem}"));
+        context.ended(format!("start: {problem}"), crate::RunEnd::Failed, false);
         return;
     }
     tracing::info!(provider = %context.name, "running");
@@ -242,7 +243,7 @@ pub(crate) fn run(context: &Context, factory: Option<Factory>) {
             Err(RecvTimeoutError::Disconnected) => return,
         };
         if let Err(problem) = result {
-            context.fail(problem);
+            context.ended(problem, crate::RunEnd::Trapped, false);
             return;
         }
     }

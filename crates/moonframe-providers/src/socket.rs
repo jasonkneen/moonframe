@@ -28,7 +28,7 @@ const SLOWEST: Duration = Duration::from_secs(2);
 
 pub(crate) fn run(context: &Context) {
     let Kind::Socket { path } = &context.manifest.kind else {
-        context.fail("not a socket provider");
+        context.ended("not a socket provider", crate::RunEnd::Failed, false);
         return;
     };
     let path = context.dir.join(expanded(path));
@@ -45,6 +45,7 @@ pub(crate) fn run(context: &Context) {
                 if serve(context, stream, &mut reporter) {
                     return;
                 }
+                context.dropped();
             },
             Err(error) => {
                 tracing::debug!(provider = %context.name, "cannot connect: {error}");
@@ -88,6 +89,7 @@ fn serve(context: &Context, stream: UnixStream, reporter: &mut Reporter) -> bool
     let writing = outbox.clone();
     thread::spawn(move || stream::write_lines(writer, &writing));
     reporter.connected(true);
+    context.running();
     let pumped = stream::pump(context, &outbox, &end, reporter, || false);
     // Wakes the reader and a writer stuck on a full socket.
     let _ = stream.shutdown(Shutdown::Both);

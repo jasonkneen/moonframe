@@ -135,9 +135,19 @@ impl Ui {
                 .into_iter()
                 .filter(|name| !running.names().any(|now| now == name.as_str()))
                 .collect();
+            // Every state of a provider whose folder is gone, one that never
+            // ran (a wrong manifest) too.
+            let found: Vec<String> = running.discovered().map(str::to_owned).collect();
+            let before = self.run_states.len();
+            self.run_states.retain(|name, _| found.contains(name));
+            let forgot = self.run_states.len() != before;
+            let states = moonframe_core::Data::Map(self.run_states.clone());
             let mut workspace = self.workspace_mut();
             for name in &gone {
                 workspace.clear_host(name, None);
+            }
+            if forgot {
+                workspace.set_host("providers", states);
             }
         }
         modules || providers

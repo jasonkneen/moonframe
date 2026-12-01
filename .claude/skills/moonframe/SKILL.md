@@ -2502,6 +2502,16 @@ terminal log. There are four kinds:
   static) keeps only the newest publish; mods hearing the topic then miss
   those in between, so use it for readings. `app.links.<name>` is
   `{ connected?, waiting, dropped }`.
+- **How it runs:** `app.providers.<name>` is `{ state, why?, reason? }` for
+  every provider that has started (of any kind): `state` is `"starting"`,
+  `"running"`, `"restarting"` (it ended and starts again by itself after a
+  wait: `restart = "on-failure"`, a socket's program gone) or `"stopped"`
+  (it stays gone until `app:restart` or a reload); one that ended says
+  `why` (`"exited"`, `"trapped"` for a Wasm trap or a native provider's
+  panic or error while running, `"failed"` when it never ran: a build, a
+  missing program, a bad manifest) and `reason`, what it said. Draw a
+  "stopped" badge from it, with a Retry button sending `app:restart`. A new
+  build that fails while the last good one serves stays `"running"`.
 - **`kind = "native"`:** Rust compiled into the app, registered under the
   folder's name (`crates/moonframe/src/natives.rs`, each behind a cargo
   feature); a build without it shows why in the provider's problem pill. For

@@ -6,6 +6,7 @@ use {crate::Context, std::sync::mpsc::RecvTimeoutError};
 
 pub(crate) fn run(context: &Context) {
     tracing::debug!(provider = %context.name, "wasm providers are left out of this build");
+    context.unavailable("this build leaves out wasm providers; enable the `wasm` feature");
     loop {
         if context.stopped() {
             return;
