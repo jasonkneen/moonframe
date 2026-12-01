@@ -141,6 +141,7 @@ pub(crate) fn short(value: &Value) -> String {
         Value::Boolean(flag) => flag.to_string(),
         Value::Nil => "nil".to_owned(),
         Value::Table(_) => "{…}".to_owned(),
+        Value::UserData(ud) if ud.is::<crate::data::proxy::DataProxy>() => "{…}".to_owned(),
         other => other.type_name().to_owned(),
     }
 }

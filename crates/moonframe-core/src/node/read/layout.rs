@@ -127,11 +127,10 @@ impl Build for Split {
             .map(|(index, item)| {
                 let cx = fields.cx().index(index + 1);
                 tree.count(&cx)?;
-                match item {
-                    Value::Table(table) if kind_of(table) == Some(Element::Pane) => {
-                        tree.build::<Pane>(Element::Pane, table, &cx.key("pane"))
-                    },
-                    _ => Err(cx.fail("the children of a split are ui.pane")),
+                if kind_of(item) == Some(Element::Pane) {
+                    tree.build::<Pane>(Element::Pane, item, &cx.key("pane"))
+                } else {
+                    Err(cx.fail("the children of a split are ui.pane"))
                 }
             })
             .collect::<Result<_, _>>()?;
@@ -157,10 +156,22 @@ impl Build for Split {
     }
 }
 
-/// The element type a table names, if it names a known one.
-fn kind_of(table: &Table) -> Option<Element> {
-    let kind = table.raw_get::<String>("type").ok()?;
-    Element::parse(&kind)
+/// The element type a table or [`DataProxy`] names, if it names a known one.
+fn kind_of(value: &Value) -> Option<Element> {
+    match value {
+        Value::Table(table) => {
+            let kind = table.raw_get::<String>("type").ok()?;
+            Element::parse(&kind)
+        },
+        Value::UserData(ud) => {
+            let proxy = ud.borrow::<DataProxy>().ok()?;
+            match proxy.data().and_then(|data| data.get("type")) {
+                Some(Data::String(kind)) => Element::parse(kind),
+                _ => None,
+            }
+        },
+        _ => None,
+    }
 }
 
 impl Build for Pane {

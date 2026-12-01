@@ -161,7 +161,11 @@ fn the_dark_appearance_follows_the_system_only_when_asked() {
 fn views_read_the_appearance() {
     let (_dir, mut workspace) = workspace();
     workspace.set_appearance(Appearance::Dark, BTreeMap::new());
-    let Some(Data::Map(appearance)) = workspace.app_data().get("appearance").cloned() else {
+    let Some(Data::Map(appearance)) = workspace
+        .app_data()
+        .get("appearance")
+        .map(|value| (**value).clone())
+    else {
         panic!("no app.appearance");
     };
     assert_eq!(appearance.get("mode"), Some(&Data::from("dark")));

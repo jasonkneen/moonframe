@@ -107,6 +107,15 @@ pub(crate) struct ListRows {
 }
 
 impl ListRows {
+    /// Drops all retained list closures and cached rows before a full `view`
+    /// run so any captured [`crate::data::proxy::DataProxy`] roots can be
+    /// reclaimed by GC before the new view acquires fresh roots.
+    pub(crate) fn clear(&mut self) {
+        self.base_problems.clear();
+        self.total_nodes = 0;
+        self.lists.clear();
+    }
+
     /// Replaces all retained lists after a full `view` run and returns the
     /// combined non-fatal problems (with `"view"` context) for the whole view.
     pub(crate) fn replace(

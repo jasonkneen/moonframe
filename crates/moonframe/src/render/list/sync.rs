@@ -385,4 +385,147 @@ return mod {
         let built = list.start..list.start + list.rows.len();
         assert!(shown.start >= built.start && shown.end <= built.end);
     }
+
+    #[derive(Debug)]
+    struct SyncCountingSource {
+        len: usize,
+        accessed: std::sync::Mutex<Vec<usize>>,
+    }
+
+    impl SyncCountingSource {
+        fn new(len: usize) -> std::sync::Arc<Self> {
+            std::sync::Arc::new(Self {
+                len,
+                accessed: std::sync::Mutex::new(Vec::new()),
+            })
+        }
+
+        fn take_accessed(&self) -> Vec<usize> {
+            std::mem::take(&mut *self.accessed.lock().unwrap())
+        }
+    }
+
+    impl moonframe_core::ListSource for SyncCountingSource {
+        fn len(&self) -> usize {
+            self.len
+        }
+
+        fn revision(&self) -> u64 {
+            1
+        }
+
+        fn row_is_lazy(&self, _index: usize) -> bool {
+            true
+        }
+
+        fn get(&self, index: usize) -> Option<moonframe_core::Data> {
+            if index >= self.len {
+                return None;
+            }
+            self.accessed.lock().unwrap().push(index);
+            Some(moonframe_core::Data::Map(std::collections::BTreeMap::from(
+                [(
+                    "subject".to_owned(),
+                    moonframe_core::Data::from(format!("Subject {}", index + 1)),
+                )],
+            )))
+        }
+
+        fn field(&self, index: usize, key: &str) -> Option<moonframe_core::Data> {
+            if index >= self.len {
+                return None;
+            }
+            self.accessed.lock().unwrap().push(index);
+            match key {
+                "subject" => Some(moonframe_core::Data::from(format!("Subject {}", index + 1))),
+                _ => None,
+            }
+        }
+    }
+
+    #[test]
+    fn sync_with_data_proxy_virtual_list_scrollbar_and_range_preserves_props() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("main.luau"),
+            r#"
+return mod {
+  view = function(_state, app)
+    if not app.mail then
+      return ui.text("loading")
+    end
+    return ui.column {
+      ui.list {
+        id = "messages",
+        count = #app.mail.rows,
+        row_height = 24,
+        scrollbar = "always",
+        range = { kind = "visible" },
+        row = function(i)
+          local r = app.mail.rows[i]
+          return ui.text { r.subject }
+        end,
+      },
+    }
+  end,
+}
+"#,
+        )
+        .unwrap();
+
+        let mut workspace = Workspace::open(dir.path(), false);
+        let source = SyncCountingSource::new(100_000);
+        let mut mail = std::collections::BTreeMap::new();
+        for idx in 0..70 {
+            mail.insert(format!("k{idx:02}"), moonframe_core::Data::Integer(idx));
+        }
+        mail.insert(
+            "rows".to_owned(),
+            moonframe_core::Data::VirtualList(moonframe_core::SharedList::new(source.clone())),
+        );
+        workspace.set_host("mail", moonframe_core::Data::Map(mail));
+        assert!(
+            workspace.problems().is_empty(),
+            "{:?}",
+            workspace.problems()
+        );
+
+        let initial = workspace.list("shell", "messages").unwrap();
+        assert_eq!(initial.scrollbar, moonframe_core::ListScrollbar::Always);
+        assert!(initial.range.is_some());
+        assert_eq!(
+            source.take_accessed(),
+            (0..ListWindow::FIRST.len).collect::<Vec<_>>()
+        );
+
+        let mut motion = Motion::default();
+        let path = "shell/data-proxy-sync-test";
+        remember(None, path, "shell", "messages", scroll::Pad::default());
+
+        // Jump scroll handle to row 50,000 (y = 50_000 * 24 = 1_200_000).
+        let handle = motion.scroll(path);
+        handle.set_offset(point(px(0.), px(-1_200_000.)));
+
+        let views_before = workspace.views_run();
+        assert!(sync(&mut workspace, &mut motion, None));
+        assert_eq!(
+            workspace.views_run(),
+            views_before,
+            "pre-paint sync must not re-run view()"
+        );
+
+        let list = workspace.list("shell", "messages").unwrap();
+        assert_eq!(list.scrollbar, moonframe_core::ListScrollbar::Always);
+        assert!(list.range.is_some());
+        assert_eq!(list.count, 100_000);
+        let shown = list.row_height.shown(1_200_000., FIRST_HEIGHT, list.count);
+        let built = list.start..list.start + list.rows.len();
+        assert!(shown.start >= built.start && shown.end <= built.end);
+        assert_eq!(
+            text_of(&list.rows[shown.start - list.start]),
+            "Subject 50001"
+        );
+        let accessed = source.take_accessed();
+        assert_eq!(accessed, built.collect::<Vec<_>>());
+    }
 }

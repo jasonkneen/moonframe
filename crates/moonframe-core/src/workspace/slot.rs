@@ -262,7 +262,7 @@ impl Slot {
         let scoped;
         let app = if let Some(mod_window) = mod_window {
             let mut data = (**app).clone();
-            data.insert("window".to_owned(), mod_window.data());
+            data.insert("window".to_owned(), SharedData::new(mod_window.data()));
             scoped = Rc::new(data);
             &scoped
         } else {
@@ -317,7 +317,7 @@ impl Slot {
         let scoped;
         let app = if let Some(window) = window {
             let mut data = (**app).clone();
-            data.insert("window".to_owned(), window.data());
+            data.insert("window".to_owned(), SharedData::new(window.data()));
             scoped = Rc::new(data);
             &scoped
         } else {

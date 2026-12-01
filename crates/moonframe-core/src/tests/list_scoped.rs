@@ -4,6 +4,7 @@
 use {
     super::*,
     crate::{List, ListWindow, RowHeights},
+    std::collections::BTreeMap,
 };
 
 fn text_of(node: &Node) -> &str {
@@ -652,4 +653,229 @@ return mod {
     let scrolled = workspace.list("siblings", "healthy").unwrap();
     assert_eq!((scrolled.start, scrolled.rows.len()), (200, 20));
     assert_eq!(text_of(&scrolled.rows[0]), "ok 201");
+}
+
+#[derive(Debug)]
+struct CountingVirtualMail {
+    len: usize,
+    revision: u64,
+    get_calls: std::sync::atomic::AtomicUsize,
+    field_calls: std::sync::atomic::AtomicUsize,
+    accessed: std::sync::Mutex<Vec<usize>>,
+}
+
+impl CountingVirtualMail {
+    fn new(len: usize, revision: u64) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            len,
+            revision,
+            get_calls: std::sync::atomic::AtomicUsize::new(0),
+            field_calls: std::sync::atomic::AtomicUsize::new(0),
+            accessed: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+
+    fn reset(&self) {
+        self.get_calls.store(0, std::sync::atomic::Ordering::SeqCst);
+        self.field_calls
+            .store(0, std::sync::atomic::Ordering::SeqCst);
+        self.accessed.lock().unwrap().clear();
+    }
+
+    fn get_calls(&self) -> usize {
+        self.get_calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn field_calls(&self) -> usize {
+        self.field_calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn accessed(&self) -> Vec<usize> {
+        self.accessed.lock().unwrap().clone()
+    }
+}
+
+impl crate::ListSource for CountingVirtualMail {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    fn row_is_lazy(&self, _index: usize) -> bool {
+        true
+    }
+
+    fn get(&self, index: usize) -> Option<Data> {
+        self.get_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if index >= self.len {
+            return None;
+        }
+        self.accessed.lock().unwrap().push(index);
+        Some(Data::Map(BTreeMap::from([(
+            "subject".to_owned(),
+            Data::from(format!("Subject {}", index + 1)),
+        )])))
+    }
+
+    fn field(&self, index: usize, key: &str) -> Option<Data> {
+        self.field_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if index >= self.len {
+            return None;
+        }
+        self.accessed.lock().unwrap().push(index);
+        match key {
+            "subject" => Some(Data::from(format!("Subject {}", index + 1))),
+            _ => None,
+        }
+    }
+}
+
+#[test]
+fn data_proxy_virtual_list_scrollbar_and_scoped_row_eval_work_together() {
+    let source = CountingVirtualMail::new(100_000, 1);
+    let mod_source = r#"
+local view_runs = 0
+return mod {
+  view = function(_state, app)
+    view_runs += 1
+    if not app.mail then
+      return ui.text("loading")
+    end
+    assert(type(app.mail) == "table", "DataProxy presents as table")
+    local wrote, err = pcall(function() app.mail.meta_00 = 999 end)
+    assert(
+      not wrote and string.find(tostring(err), "read-only app data", 1, true),
+      "expected DataProxy for >64-key app.mail"
+    )
+    assert(tostring(app.mail.rows) == "VirtualList(100000 rows)", "expected VirtualList")
+    return ui.column {
+      ui.text(`views {view_runs}`),
+      ui.list {
+        id = "messages",
+        count = #app.mail.rows,
+        row_height = 24,
+        scrollbar = "always",
+        row = function(i)
+          local r = app.mail.rows[i]
+          return ui.text { r.subject }
+        end,
+      },
+    }
+  end,
+}
+"#;
+    let dir = app(&[("mail", mod_source)]);
+    let mut workspace = Workspace::open(dir.path(), false);
+    assert!(
+        workspace.problems().is_empty(),
+        "{:?}",
+        workspace.problems()
+    );
+
+    // Pre-size the list window to 20 rows before publishing the 100k-row snapshot.
+    workspace.set_list_window("mail", "messages", ListWindow { start: 0, len: 20 });
+
+    // Build a >64-key host map so `app.mail` crosses `EAGER_BUDGET` and becomes a `DataProxy`,
+    // containing a 100,000-row `Data::VirtualList(SharedList)` at `app.mail.rows`.
+    let make_mail_snapshot = |src: &std::sync::Arc<CountingVirtualMail>| {
+        let mut map = BTreeMap::new();
+        for idx in 0..70 {
+            map.insert(format!("meta_{idx:02}"), Data::Integer(idx));
+        }
+        map.insert(
+            "rows".to_owned(),
+            Data::VirtualList(crate::SharedList::new(src.clone())),
+        );
+        Data::Map(map)
+    };
+
+    workspace.set_host("mail", make_mail_snapshot(&source));
+    assert!(
+        workspace.problems().is_empty(),
+        "{:?}",
+        workspace.problems()
+    );
+
+    // 1. Initial render with ListWindow { start: 0, len: 20 } only materializes 20 rows
+    //    and preserves scrollbar = "always".
+    let (header, initial) = column_list(&workspace, "mail");
+    assert_eq!(initial.count, 100_000);
+    assert_eq!(initial.row_height, RowHeights::Same(24.0));
+    assert_eq!(initial.scrollbar, crate::ListScrollbar::Always);
+    assert_eq!((initial.start, initial.rows.len()), (0, 20));
+    assert_eq!(text_of(&initial.rows[0]), "Subject 1");
+    assert_eq!(text_of(&initial.rows[19]), "Subject 20");
+    assert_eq!(source.get_calls(), 0);
+    assert_eq!(source.field_calls(), 20);
+    assert_eq!(source.accessed(), (0..20).collect::<Vec<_>>());
+
+    // 2. Scoped scroll to start: 50_000, len: 20 updates rows in place without re-running
+    //    view(), without dropping scrollbar, and fetching only rows 50_000..50_020.
+    source.reset();
+    let views_before = workspace.views_run();
+    assert!(workspace.set_list_window("mail", "messages", ListWindow {
+        start: 50_000,
+        len: 20,
+    }));
+    assert_eq!(
+        workspace.views_run(),
+        views_before,
+        "scoped scroll must not re-run view()"
+    );
+    let (header_after, scrolled) = column_list(&workspace, "mail");
+    assert_eq!(header_after, header);
+    assert_eq!(scrolled.count, 100_000);
+    assert_eq!(scrolled.row_height, RowHeights::Same(24.0));
+    assert_eq!(scrolled.scrollbar, crate::ListScrollbar::Always);
+    assert_eq!((scrolled.start, scrolled.rows.len()), (50_000, 20));
+    assert_eq!(text_of(&scrolled.rows[0]), "Subject 50001");
+    assert_eq!(text_of(&scrolled.rows[19]), "Subject 50020");
+    assert_eq!(source.get_calls(), 0);
+    assert_eq!(source.field_calls(), 20);
+    assert_eq!(source.accessed(), (50_000..50_020).collect::<Vec<_>>());
+
+    // 3. Overlapping scroll only fetches the 10 newly entering rows (50_020..50_030).
+    source.reset();
+    assert!(workspace.set_list_window("mail", "messages", ListWindow {
+        start: 50_010,
+        len: 20,
+    }));
+    assert_eq!(workspace.views_run(), views_before);
+    let (_, overlap) = column_list(&workspace, "mail");
+    assert_eq!(overlap.scrollbar, crate::ListScrollbar::Always);
+    assert_eq!((overlap.start, overlap.rows.len()), (50_010, 20));
+    assert_eq!(text_of(&overlap.rows[0]), "Subject 50011");
+    assert_eq!(text_of(&overlap.rows[19]), "Subject 50030");
+    assert_eq!(source.field_calls(), 10);
+    assert_eq!(source.accessed(), (50_020..50_030).collect::<Vec<_>>());
+
+    // 4. Scroll-back hits the bounded LRU row cache: 0 ListSource reads, 0 view() runs.
+    source.reset();
+    assert!(workspace.set_list_window("mail", "messages", ListWindow {
+        start: 50_000,
+        len: 20,
+    }));
+    assert_eq!(workspace.views_run(), views_before);
+    assert_eq!(source.field_calls(), 0);
+    assert!(source.accessed().is_empty());
+
+    // 5. Replacing the snapshot re-runs view() cleanly and preserves the current window.
+    let source_v2 = CountingVirtualMail::new(100_000, 2);
+    let drawn = workspace.set_host("mail", make_mail_snapshot(&source_v2));
+    assert_eq!(drawn, 1);
+    assert!(
+        workspace.problems().is_empty(),
+        "{:?}",
+        workspace.problems()
+    );
+    let (_, refreshed) = column_list(&workspace, "mail");
+    assert_eq!(refreshed.scrollbar, crate::ListScrollbar::Always);
+    assert_eq!((refreshed.start, refreshed.rows.len()), (50_000, 20));
+    assert_eq!(source_v2.field_calls(), 20);
+    assert_eq!(source_v2.accessed(), (50_000..50_020).collect::<Vec<_>>());
 }
