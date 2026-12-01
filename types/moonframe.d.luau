@@ -1430,6 +1430,10 @@ export type ListProps = {
 	at_end: Data,
 	-- Scrolls to the bottom each time this value changes (e.g. `{ seq = n }`).
 	scroll_end: Data,
+	-- When the vertical scrollbar shows (the GPUI backend; Rune follows
+	-- the system's setting): "scrolling" (default, fades after idle),
+	-- "always", "hover", or "never" (false also hides it).
+	scrollbar: ("always" | "scrolling" | "hover" | "never" | boolean)?,
 	gap: Space?,
 	padding: Space?,
 	grow: boolean?,
