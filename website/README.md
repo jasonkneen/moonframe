@@ -6,6 +6,7 @@ The project's website: static HTML, no build step.
 site/                 what Netlify publishes (netlify.toml at the repo root)
   index.html          moonframe.dev: markup only
   home.css, home.js   its styles and script (the plates, viewer, install pickers, hero demo)
+  app-links.js        the #app-<id> links that open an app in the viewer
   film.js             the tour film's player
   docs/index.html     docs.moonframe.dev (served by a host rewrite in site/_redirects)
   docs/docs.css, docs/docs.js   the docs' styles and script, shared with the guides
@@ -44,6 +45,14 @@ uv run --with pillow website/tools/component-shots.py NAME ...
 ```
 
 A component without a picture shows a pointer to the app instead.
+
+## Linking to an app
+
+Each plate has an anchor, `#app-<id>`, with the id from `APPS` in
+`site/home.js`: <https://moonframe.dev/#app-chorus>, for example.
+`site/app-links.js` opens a link like that on the app's screenshot in the
+viewer, over the plates. The address bar follows the viewer as it steps
+through apps, and its Copy link button copies the current one.
 
 ## Renderer screenshots
 
