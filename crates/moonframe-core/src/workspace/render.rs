@@ -160,6 +160,9 @@ impl Workspace {
                 appearance.extend(fields.clone());
                 appearance.insert("mode".to_owned(), Data::from(mode.name()));
                 appearance.insert("dark".to_owned(), Data::Bool(self.dark));
+                if let Some(system) = self.system_dark {
+                    appearance.insert("system_dark".to_owned(), Data::Bool(system));
+                }
                 SharedData::new(Data::Map(appearance))
             }),
             ("window".to_owned(), SharedData::new(self.window.data())),

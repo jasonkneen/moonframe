@@ -102,6 +102,9 @@ pub struct Workspace {
     /// Why some of the app's messages did not load.
     words_errors: Vec<Error>,
     dark: bool,
+    /// Whether the system is dark, whatever the window is: `None` until the
+    /// app says (and in checks).
+    system_dark: Option<bool>,
     /// The appearance the user chose, and what the app adds about it
     /// (the themes), as views see them in `app.appearance`.
     appearance: (Appearance, BTreeMap<String, Data>),
@@ -355,6 +358,7 @@ impl Workspace {
             words: crate::words::Words::default(),
             words_errors: Vec::new(),
             dark,
+            system_dark: None,
             window: WindowState::default(),
             mod_windows: BTreeMap::new(),
             capabilities,
@@ -581,6 +585,21 @@ impl Workspace {
     pub fn set_dark(&mut self, dark: bool) {
         self.dark = dark;
         self.redraw();
+    }
+
+    /// Shares whether the system is dark as `app.appearance.system_dark`,
+    /// whatever the window is (a mod cycling system, its opposite, its own
+    /// reads it), drawing the views again when it changed.
+    /// Whether the system is dark, as last told; `None` until then.
+    pub fn system_dark(&self) -> Option<bool> {
+        self.system_dark
+    }
+
+    pub fn set_system_dark(&mut self, dark: bool) {
+        if self.system_dark != Some(dark) {
+            self.system_dark = Some(dark);
+            self.redraw();
+        }
     }
 
     /// The menus the shell adds to the menu bar.

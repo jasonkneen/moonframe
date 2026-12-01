@@ -692,6 +692,13 @@ fn polled(ui: &mut Ui, tx: &mut Tx) -> bool {
         ui.workspace_mut().set_dark(dark);
         changed = true;
     }
+    // What mods read of the system whatever the window is, as it changes:
+    // the workspace is every window's, so only a change wakes the others.
+    let system = ui.system_dark.get();
+    if ui.workspace().system_dark() != Some(system) {
+        ui.workspace_mut().set_system_dark(system);
+        changed = true;
+    }
     changed |= ui.reload_changed();
     changed |= ui.settle_browsers();
     changed |= ui.tell_selections();

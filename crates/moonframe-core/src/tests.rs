@@ -67,6 +67,7 @@ mod state;
 mod style_ranges;
 mod styles;
 mod switchyard;
+mod system_dark;
 mod t3_overview;
 mod task_manager;
 mod text_marks;

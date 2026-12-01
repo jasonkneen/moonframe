@@ -895,8 +895,11 @@ end,
   window follows the system's light or dark (and switches live as it
   does) or stays one. It is kept across launches for the app and profile
   (`settings.toml`, as the theme), and changing it keeps the themes picked.
-  Views read it as `app.appearance = { mode, dark }` (`dark` is what the
-  window is now, as `app.dark`). `toggle-theme` sets the other of light and
+  Views read it as `app.appearance = { mode, dark, system_dark }` (`dark`
+  is what the window is now, as `app.dark`; `system_dark` what the system
+  is, whatever `mode` makes the window, kept live: a button cycling system,
+  the system's opposite, then the system's own reads it there; nil where
+  nothing draws, as in `--check`). `toggle-theme` sets the other of light and
   dark; the View menu's Appearance submenu offers all three.
 
 ```lua
