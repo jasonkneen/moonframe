@@ -2490,6 +2490,20 @@ export type CaptureMsg = {
 	reply: Data,
 }
 
+-- What `{ to = "app:pick-block", msg = ... }` asks: the user picks one block
+-- of the main window, whole. The pointer frames the `ui.text` or top-level
+-- `ui.markdown` block under it; ↓ and ↑ step through the parts inside a
+-- markdown block (a list's items, a table's cells, a quote's blocks),
+-- highlighted; Enter or a click takes it, Escape leaves. The mod hears
+-- `reply` back with `picked = true`, `kind` ("text", or "paragraph",
+-- "heading", "list", "list-item", "quote", "table", "table-cell", "code",
+-- "definition", "math", "html", "break", "block"), `level` (a heading's),
+-- `text` (as shown), `markdown` (a markdown block's source) and `mod`; or
+-- with `picked = false`.
+export type PickBlockMsg = {
+	reply: Data,
+}
+
 -- What `{ to = "app:share", msg = ... }` offers to the system's share menu
 -- (macOS), at the pointer. Files must be the app's (its folders, the image
 -- cache `~/.cache/<app>/images` or the share cache `~/.cache/<app>/share`)
@@ -2635,6 +2649,7 @@ export type DevtoolsMsg =
 -- `"app:icon"` (`msg` `"default"` or an image file's path: the app's icon
 -- in the Dock, changed at once until the app quits; macOS only),
 -- `"app:notify"` (`msg` a `NotifyMsg`), `"app:pick"` (`msg` a `PickMsg`),
+-- `"app:pick-block"` (`msg` a `PickBlockMsg`),
 -- `"app:edit"` (`msg` an `EditMsg`), `"app:window"` (`msg` a `WindowMsg`),
 -- `"app:devtools"` (`msg` a `DevtoolsMsg`), `"app:capture"` (`msg` a `CaptureMsg`), `"app:share"` (`msg` a `ShareMsg`), `"app:selection"` (`msg` a `SelectionMsg`), `"app:accessibility"` (`msg` an `AccessibilityMsg`), `"app:status-item"` (`msg` a
 -- `StatusItemMsg`), `"app:hotkey"` (`msg` a `HotkeyMsg`), `"app:corner"` (`msg` a `CornerMsg`), `"app:pdf"` (`msg` a `PdfMsg`), `"app:text"` (`msg` a `TextMsg`) and `"app:open"` (`msg` a web address, opened in the system's browser, or one `mailto:` address without headers, opened in its mail app).

@@ -1,0 +1,140 @@
+//! `app:pick-block`: the user picks a block of the main window for a mod,
+//! and the mod hears it whole (see `inspect::blocks`).
+
+use {
+    super::*,
+    crate::inspect::blocks::{self, BlockPick, Hovered},
+    moonframe_core::{PickBlock, PickedBlock},
+};
+
+impl MoonframeApp {
+    /// Starts a block pick for the mod `from`. Inspect, or a block pick
+    /// another mod started, ends first.
+    pub(super) fn pick_block_request(
+        &mut self,
+        from: &str,
+        request: PickBlock,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A preview starts nothing.
+        if from.starts_with(moonframe_core::DEMO) {
+            return;
+        }
+        self.finish_block_pick(None, cx);
+        if self.inspector.picking || self.inspector.selected.is_some() {
+            self.select(None, cx);
+        }
+        self.inspector.move_to(None);
+        blocks::begin();
+        self.inspector.blocks = Some(BlockPick {
+            asker: from.to_owned(),
+            request,
+            hovered: None,
+            step: 0,
+        });
+        // Once a frame has recorded where things are, frame what is under
+        // the pointer already.
+        let app = cx.entity().downgrade();
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| {
+                let at = window.mouse_position();
+                app.update(cx, |app, cx| app.point_block(at, cx)).ok();
+            });
+        });
+        cx.notify();
+    }
+
+    /// Frames the block under `at`.
+    pub(crate) fn point_block(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let recorded = self.inspector.recorded();
+        let hovered = Hovered::at(&recorded.borrow(), at, cx);
+        let Some(pick) = self.inspector.blocks.as_mut() else {
+            return;
+        };
+        let same = match (&pick.hovered, &hovered) {
+            (Some(before), Some(now)) => before.same(now),
+            (before, now) => before.is_none() && now.is_none(),
+        };
+        if same {
+            // The same block, moved by a scroll or a new layout.
+            if let (Some(before), Some(now)) = (&mut pick.hovered, hovered)
+                && before.bounds != now.bounds
+            {
+                *before = now;
+                cx.notify();
+            }
+            return;
+        }
+        pick.hovered = hovered;
+        pick.step = 0;
+        Hovered::show(pick.hovered.as_ref(), 0, cx);
+        cx.notify();
+    }
+
+    /// Keys while picking a block: ↓ steps into the block, ↑ back out,
+    /// Enter takes it, Escape leaves. Only the main window picks blocks.
+    pub(crate) fn block_pick_keystroke(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.inspector.blocks.is_none() || !self.is_main(window) {
+            return false;
+        }
+        let modifiers = keystroke.modifiers;
+        if modifiers.platform || modifiers.control || modifiers.alt {
+            return false;
+        }
+        match keystroke.key.as_str() {
+            "escape" => self.finish_block_pick(None, cx),
+            "enter" => self.take_block(cx),
+            "down" | "up" => {
+                let Some(pick) = self.inspector.blocks.as_mut() else {
+                    return false;
+                };
+                if let Some(hovered) = &pick.hovered {
+                    let last = hovered.steps().saturating_sub(1);
+                    pick.step = if keystroke.key == "down" {
+                        (pick.step + 1).min(last)
+                    } else {
+                        pick.step.saturating_sub(1)
+                    };
+                    Hovered::show(Some(hovered), pick.step, cx);
+                    cx.notify();
+                }
+            },
+            _ => return false,
+        }
+        true
+    }
+
+    /// Takes what is framed, or the part of it stepped to.
+    pub(crate) fn take_block(&mut self, cx: &mut Context<Self>) {
+        let picked = self.inspector.blocks.as_ref().and_then(|pick| {
+            let hovered = pick.hovered.as_ref()?;
+            hovered.picked(pick.step)
+        });
+        // A click on nothing keeps picking.
+        if picked.is_some() {
+            self.finish_block_pick(picked, cx);
+        }
+    }
+
+    /// Ends the block pick under way, if any, and tells the mod that asked
+    /// what was taken: `picked = false` when nothing was.
+    pub(crate) fn finish_block_pick(
+        &mut self,
+        picked: Option<PickedBlock>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pick) = self.inspector.blocks.take() else {
+            return;
+        };
+        blocks::end(cx);
+        let answer = pick.request.answer(picked);
+        self.deliver(&pick.asker, answer, cx);
+        cx.notify();
+    }
+}

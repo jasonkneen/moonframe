@@ -27,6 +27,8 @@ mod list;
 mod map;
 #[cfg_attr(not(feature = "markdown"), path = "render/markdown_left_out.rs")]
 mod markdown;
+#[cfg(feature = "markdown")]
+pub(crate) use markdown::picking as markdown_blocks;
 mod outside;
 mod place;
 mod plot;

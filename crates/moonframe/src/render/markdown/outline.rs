@@ -35,6 +35,16 @@ impl Heading {
     }
 }
 
+/// How the text view parses a document, so its top-level blocks are the
+/// view's.
+pub(super) fn options() -> ParseOptions {
+    let mut options = ParseOptions::gfm();
+    options.constructs.frontmatter = true;
+    options.constructs.math_flow = true;
+    options.constructs.math_text = true;
+    options
+}
+
 /// A document's headings and footnotes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Outline {
@@ -47,11 +57,7 @@ pub(super) struct Outline {
 
 impl Outline {
     pub(super) fn parse(source: &str) -> Self {
-        let mut options = ParseOptions::gfm();
-        options.constructs.frontmatter = true;
-        options.constructs.math_flow = true;
-        options.constructs.math_text = true;
-        let Ok(Node::Root(root)) = to_mdast(source, &options) else {
+        let Ok(Node::Root(root)) = to_mdast(source, &options()) else {
             return Self::default();
         };
         let mut outline = Self::default();

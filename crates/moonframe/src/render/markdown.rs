@@ -16,6 +16,7 @@ mod holding;
 mod math;
 mod outline;
 mod parts;
+pub(crate) mod picking;
 mod scrolling;
 mod search;
 mod selection;
@@ -70,6 +71,7 @@ impl<'w> Draw<'w> for Markdown {
             Vec::new()
         };
         let shown = selection::Shown::default();
+        picking::note(&place.path, &shown);
         let watch = selection::watch(shown.clone(), place.owner, cx);
         let document = Document {
             shown,
@@ -84,6 +86,7 @@ impl<'w> Draw<'w> for Markdown {
             quote: refinement(&quote, theme),
             alert,
             colors: Colors {
+                pick: theme.selection,
                 find: find
                     .background
                     .map_or(theme.warning.opacity(FIND_ALPHA), |color| color.hsla(theme)),
