@@ -88,6 +88,26 @@ pub(crate) struct Cx<'p> {
     element: Option<std::rc::Rc<(Path, &'static str)>>,
 }
 
+/// The path and depth of a [`Cx`] kept without its stylesheet names, so a
+/// list's rows read later against a stylesheet report the same place.
+#[derive(Clone, Debug)]
+pub(crate) struct SavedCx {
+    at: Path,
+    depth: usize,
+    element: Option<std::rc::Rc<(Path, &'static str)>>,
+}
+
+impl SavedCx {
+    pub(crate) fn with_names<'p>(&self, names: &'p Names) -> Cx<'p> {
+        Cx {
+            at: self.at.clone(),
+            names,
+            depth: self.depth,
+            element: self.element.clone(),
+        }
+    }
+}
+
 impl<'p> Cx<'p> {
     pub(crate) fn root(names: &'p Names) -> Self {
         Self {
@@ -95,6 +115,14 @@ impl<'p> Cx<'p> {
             names,
             depth: 0,
             element: None,
+        }
+    }
+
+    pub(crate) fn save(&self) -> SavedCx {
+        SavedCx {
+            at: self.at.clone(),
+            depth: self.depth,
+            element: self.element.clone(),
         }
     }
 

@@ -192,6 +192,115 @@ impl Slot {
         }
     }
 
+    /// Whether this slot's cached view is still current with `style`,
+    /// `versions` and `window`.
+    pub(super) fn is_current(
+        &self,
+        style: u64,
+        versions: &Versions,
+        window: Option<WindowState>,
+    ) -> bool {
+        !self.dirty
+            && self.drawn.as_ref().is_some_and(|drawn| {
+                drawn.style_generation == style
+                    && versions.current(&drawn.stamp)
+                    && (drawn.window == window || !drawn.stamp.reads("window"))
+            })
+    }
+
+    /// Splits non-fatal view problems into `broken` and filtered `notes`.
+    pub(super) fn apply_problems(&mut self, problems: Vec<Error>) {
+        let (broken, notes): (Vec<Error>, Vec<Error>) =
+            problems.into_iter().partition(Error::is_broken);
+        self.broken = broken;
+        // A class or state the mod's own rules style is styled.
+        let own = &self.rules;
+        self.notes = notes
+            .into_iter()
+            .filter(|note| {
+                let Some(detail) = note.detail() else {
+                    return true;
+                };
+                let value = detail.value.as_deref().unwrap_or_default();
+                match detail.key.as_deref() {
+                    Some("class") if detail.level == crate::ViewLevel::Strict => {
+                        !own.styles_class(value)
+                    },
+                    Some("state") if detail.level == crate::ViewLevel::Strict => {
+                        !own.styles_state(value)
+                    },
+                    _ => true,
+                }
+            })
+            .collect();
+    }
+
+    /// Attempts a scoped in-place refresh of list `id` for `window` without
+    /// re-running `view(state, app)`. Returns `None` when a full view render
+    /// is needed instead.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn update_list_window(
+        &mut self,
+        id: &str,
+        window: ListWindow,
+        app: &Rc<AppData>,
+        versions: &Versions,
+        sheet: &Stylesheet,
+        style: u64,
+        mod_window: Option<WindowState>,
+        strict: bool,
+    ) -> Option<Result<crate::module::ListRefresh, Error>> {
+        if self.view_error.is_some()
+            || self.strict != strict
+            || !self.is_current(style, versions, mod_window)
+        {
+            return None;
+        }
+        let module = self.module.as_mut()?;
+        let view = self.view.as_mut()?;
+        let list = crate::module::find_list_mut(view, id)?;
+        let scoped;
+        let app = if let Some(mod_window) = mod_window {
+            let mut data = (**app).clone();
+            data.insert("window".to_owned(), SharedData::new(mod_window.data()));
+            scoped = Rc::new(data);
+            &scoped
+        } else {
+            app
+        };
+        let result =
+            module.update_list_window(id, window, &self.lists, list, app, sheet, strict)?;
+        match result {
+            Ok((refresh, reads)) => {
+                if let crate::module::ListRefresh::Updated {
+                    problems_changed,
+                    evaluated_lua,
+                    ..
+                } = &refresh
+                {
+                    self.draws += 1;
+                    if *evaluated_lua && reads != self.reads {
+                        self.reads = reads.clone();
+                        if let Some(drawn) = &mut self.drawn {
+                            drawn.stamp = versions.stamp(&reads);
+                        }
+                    }
+                    if *problems_changed {
+                        let problems = module.list_problems();
+                        self.apply_problems(problems);
+                    }
+                }
+                Some(Ok(refresh))
+            },
+            Err(error) => {
+                self.draws += 1;
+                self.view_error = Some(error.clone());
+                self.drawn = None;
+                Some(Err(error))
+            },
+        }
+    }
+
     /// Runs its view, unless nothing it was drawn from has changed;
     /// whether it ran.
     pub(super) fn render(
@@ -202,15 +311,7 @@ impl Slot {
         style: u64,
         window: Option<WindowState>,
     ) -> bool {
-        let Some(module) = &self.module else {
-            return false;
-        };
-        let current = self.drawn.as_ref().is_some_and(|drawn| {
-            drawn.style_generation == style
-                && versions.current(&drawn.stamp)
-                && (drawn.window == window || !drawn.stamp.reads("window"))
-        });
-        if current && !self.dirty {
+        if self.module.is_none() || self.is_current(style, versions, window) {
             return false;
         }
         self.dirty = false;
@@ -223,10 +324,15 @@ impl Slot {
         } else {
             app
         };
-        match module
-            .rules(sheet)
-            .and_then(|rules| Ok((rules, module.view(app, sheet, &self.lists, self.strict)?)))
-        {
+        let Some(module) = &mut self.module else {
+            return false;
+        };
+        match module.rules(sheet).and_then(|rules| {
+            Ok((
+                rules,
+                module.render_view(app, sheet, &self.lists, self.strict)?,
+            ))
+        }) {
             Ok((rules, (view, problems, reads))) => {
                 self.rollback = None;
                 self.draws += 1;
@@ -234,29 +340,7 @@ impl Slot {
                 self.rules = self.scoped.clone();
                 self.rules.layer(&rules);
                 self.view = Some(view);
-                let (broken, notes): (Vec<Error>, Vec<Error>) =
-                    problems.into_iter().partition(Error::is_broken);
-                self.broken = broken;
-                // A class or state the mod's own rules style is styled.
-                let own = &self.rules;
-                self.notes = notes
-                    .into_iter()
-                    .filter(|note| {
-                        let Some(detail) = note.detail() else {
-                            return true;
-                        };
-                        let value = detail.value.as_deref().unwrap_or_default();
-                        match detail.key.as_deref() {
-                            Some("class") if detail.level == crate::ViewLevel::Strict => {
-                                !own.styles_class(value)
-                            },
-                            Some("state") if detail.level == crate::ViewLevel::Strict => {
-                                !own.styles_state(value)
-                            },
-                            _ => true,
-                        }
-                    })
-                    .collect();
+                self.apply_problems(problems);
                 self.view_error = None;
                 self.drawn = Some(Drawn {
                     style_generation: style,

@@ -42,6 +42,15 @@ impl Render for MoonframeApp {
         let last_keyed = self.motion.begin_frame();
         #[cfg(feature = "terminal")]
         self.terminals.begin_frame();
+        let window_id = window.window_handle().window_id();
+        if crate::render::sync_lists(&mut self.workspace, &mut self.motion, Some(window_id))
+            && self.workspace.has_outgoing()
+        {
+            let this = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                this.update(cx, |this, cx| this.flush("list", cx)).ok();
+            });
+        }
         let mut painter = Painter::new(
             &self.workspace,
             &mut self.motion,
@@ -91,6 +100,7 @@ impl Render for MoonframeApp {
         crate::render::dividers_closed(&open, window.window_handle().window_id());
         self.focus_keys.retain(|id, _| open.contains(id));
         crate::render::focus_keys_closed(&open);
+        crate::render::list_sync_closed(&open);
         self.after_frame(frame, window, cx);
         // A terminal that just appeared (a new tab, or one selected) takes
         // the keyboard, once it is drawn.

@@ -40,6 +40,7 @@ mod gestures;
 mod history;
 mod input_caret;
 mod lightbox;
+mod list_scoped;
 mod list_scroll;
 mod maps;
 mod markdown_tooltips;

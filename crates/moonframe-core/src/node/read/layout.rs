@@ -325,12 +325,46 @@ impl Build for List {
         let range = window.range(count);
         let cx = fields.cx().key("row");
         let mut rows = Vec::with_capacity(range.len());
-        for index in range.clone() {
-            // Rows count from 1 in Lua.
-            let value = row
-                .call::<Value>(index + 1)
-                .map_err(|error| Error::from(error).context(format!("row({})", index + 1)))?;
-            rows.push(tree.child(&value, &cx.index(index + 1))?);
+        let capture = !tree.in_list_row;
+        let mut row_nodes = Vec::with_capacity(if capture {
+            range.len()
+        } else {
+            0
+        });
+        let mut row_problems = BTreeMap::new();
+        let prev_in_list_row = tree.in_list_row;
+        tree.in_list_row = true;
+        let result = (|| -> Result<(), Error> {
+            for index in range.clone() {
+                let nodes_before = tree.nodes;
+                let problems_before = tree.problems.len();
+                let used_before = tree.strict.as_ref().map_or(0, |(_, used)| used.len());
+                // Rows count from 1 in Lua.
+                let value = row
+                    .call::<Value>(index + 1)
+                    .map_err(|error| Error::from(error).context(format!("row({})", index + 1)))?;
+                let child = tree.child(&value, &cx.index(index + 1))?;
+                if capture {
+                    row_nodes.push((index, tree.nodes.saturating_sub(nodes_before)));
+                    let problems = tree.drain_row_problems(problems_before, used_before);
+                    if !problems.is_empty() {
+                        row_problems.insert(index, problems);
+                    }
+                }
+                rows.push(child);
+            }
+            Ok(())
+        })();
+        tree.in_list_row = prev_in_list_row;
+        result?;
+        if capture {
+            tree.captured_lists.insert(id.clone(), CapturedList {
+                count,
+                row,
+                row_cx: cx.save(),
+                row_nodes,
+                row_problems,
+            });
         }
         let scrollbar = fields
             .get::<ListScrollbarKey>("scrollbar")?

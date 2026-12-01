@@ -265,18 +265,84 @@ impl Workspace {
     }
 
     /// Has the list `id` drawn by `owner` build the rows in `window`, as the
-    /// window scrolls it, and draws again. Whether that changed anything.
+    /// window scrolls it. When `owner` is current and retains the list's `row`
+    /// closure, only newly entering rows are evaluated and spliced into the
+    /// cached tree without re-running `owner`'s `view(state, app)`; otherwise
+    /// falls back to a full view render. Returns whether anything changed.
     pub fn set_list_window(&mut self, owner: &str, id: &str, window: ListWindow) -> bool {
-        let Some(slot) = self.slot_mut(owner) else {
+        let mod_window = self.slot_window(owner);
+        let app = self.app.clone();
+        let style = self.style_generation;
+        let strict = self.strict;
+        let slot = if owner == SHELL {
+            Some(&mut self.shell)
+        } else if let Some(mounted) = self.instances.get_mut(owner) {
+            Some(&mut mounted.slot)
+        } else if owner.starts_with(DEMO) {
+            self.demos.get_mut(owner)
+        } else {
+            self.mods.get_mut(owner)
+        };
+        let Some(slot) = slot else {
             return false;
         };
         if slot.lists.get(id) == Some(&window) {
             return false;
         }
         slot.lists.insert(id.to_owned(), window);
-        slot.dirty = true;
-        self.settle();
-        true
+        match slot.update_list_window(
+            id,
+            window,
+            &app,
+            &self.versions,
+            &self.stylesheet,
+            style,
+            mod_window,
+            strict,
+        ) {
+            Some(Ok(crate::module::ListRefresh::Unchanged)) => false,
+            Some(Ok(crate::module::ListRefresh::Updated {
+                instances_changed,
+                problems_changed,
+                ..
+            })) => {
+                self.invalidate_entry_snapshot(owner);
+                if instances_changed {
+                    self.settle();
+                } else {
+                    if problems_changed {
+                        self.report_views();
+                    }
+                    self.publish_views();
+                }
+                true
+            },
+            Some(Err(_)) => {
+                self.report_views();
+                self.invalidate_entry_snapshot(owner);
+                self.publish_views();
+                true
+            },
+            None => {
+                slot.dirty = true;
+                self.settle();
+                true
+            },
+        }
+    }
+
+    /// The mod-window state visible to `name`, if it draws in a mod window.
+    fn slot_window(&self, name: &str) -> Option<WindowState> {
+        if name == SHELL {
+            None
+        } else if let Some(mounted) = self.instances.get(name) {
+            mounted
+                .home
+                .as_deref()
+                .and_then(|home| self.mod_windows.get(home).copied())
+        } else {
+            self.mod_windows.get(name).copied()
+        }
     }
 
     /// What every module sent from `init` and is not yet delivered.

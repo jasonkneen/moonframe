@@ -77,46 +77,65 @@ impl Tree<'_> {
         let Some((sheet, used)) = self.strict.take() else {
             return;
         };
-        let rules = [&sheet.rules, &sheet.components];
-        for Used {
-            cx_at,
-            class,
-            state,
-        } in used
-        {
-            let unknown_class = class
-                .iter()
-                .filter(|class| !rules.iter().any(|rules| rules.styles_class(class)))
-                .map(|class| {
-                    (
-                        "class",
-                        class.clone(),
-                        format!("no rule styles the class `{class}`"),
-                    )
-                });
-            let unknown_state = state
-                .filter(|state| !rules.iter().any(|rules| rules.styles_state(state)))
-                .map(|state| {
-                    (
-                        "state",
-                        state.clone(),
-                        format!("no rule styles the state `{state}`"),
-                    )
-                });
-            for (key, value, problem) in unknown_class.chain(unknown_state) {
-                let note = cx_at.clone().with(|detail| {
-                    detail.at = format!("{}.{key}", detail.at);
-                    detail.problem = problem;
-                    detail.key = Some(key.to_owned());
-                    detail.value = Some(value);
-                    detail.level = ViewLevel::Strict;
-                    detail.suggestion = Some(
-                        "add a rule for it in style.luau (or the mod's `styles`), or drop it"
-                            .to_owned(),
-                    );
-                });
-                self.problems.push(note);
-            }
+        collect_unstyled(sheet, used, &mut self.problems);
+    }
+
+    /// Drains problems and strict notes recorded since `problems_start` /
+    /// `used_start`, for one row of a `ui.list`.
+    pub(super) fn drain_row_problems(
+        &mut self,
+        problems_start: usize,
+        used_start: usize,
+    ) -> Vec<Error> {
+        let mut problems: Vec<Error> = self.problems.drain(problems_start..).collect();
+        if let Some((sheet, used)) = &mut self.strict {
+            let drained: Vec<Used> = used.drain(used_start..).collect();
+            collect_unstyled(sheet, drained, &mut problems);
+        }
+        problems
+    }
+}
+
+fn collect_unstyled(sheet: &Stylesheet, used: Vec<Used>, out: &mut Vec<Error>) {
+    let rules = [&sheet.rules, &sheet.components];
+    for Used {
+        cx_at,
+        class,
+        state,
+    } in used
+    {
+        let unknown_class = class
+            .iter()
+            .filter(|class| !rules.iter().any(|rules| rules.styles_class(class)))
+            .map(|class| {
+                (
+                    "class",
+                    class.clone(),
+                    format!("no rule styles the class `{class}`"),
+                )
+            });
+        let unknown_state = state
+            .filter(|state| !rules.iter().any(|rules| rules.styles_state(state)))
+            .map(|state| {
+                (
+                    "state",
+                    state.clone(),
+                    format!("no rule styles the state `{state}`"),
+                )
+            });
+        for (key, value, problem) in unknown_class.chain(unknown_state) {
+            let note = cx_at.clone().with(|detail| {
+                detail.at = format!("{}.{key}", detail.at);
+                detail.problem = problem;
+                detail.key = Some(key.to_owned());
+                detail.value = Some(value);
+                detail.level = ViewLevel::Strict;
+                detail.suggestion = Some(
+                    "add a rule for it in style.luau (or the mod's `styles`), or drop it"
+                        .to_owned(),
+                );
+            });
+            out.push(note);
         }
     }
 }

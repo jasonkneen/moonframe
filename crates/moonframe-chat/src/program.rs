@@ -91,12 +91,15 @@ pub(crate) fn find(setting: Option<&Path>, path: &OsStr, bundled: &[PathBuf]) ->
 
 /// The agents installed here, as the program's `agents` names them.
 pub(crate) fn agents(program: &Path, path: &OsStr) -> Vec<String> {
-    let output = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .arg("agents")
         .env("PATH", path)
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let output = spawn_retrying_busy(&mut command, Instant::now() + HELP_TIMEOUT)
+        .and_then(Child::wait_with_output);
     match output {
         Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout)
             .lines()
@@ -105,6 +108,23 @@ pub(crate) fn agents(program: &Path, path: &OsStr) -> Vec<String> {
             .map(str::to_owned)
             .collect(),
         Ok(_) | Err(_) => Vec::new(),
+    }
+}
+
+/// Spawns `command`, retrying briefly on Linux `ETXTBSY` when a concurrent
+/// `fork` inherits a write descriptor to a freshly written executable.
+fn spawn_retrying_busy(command: &mut Command, deadline: Instant) -> io::Result<Child> {
+    loop {
+        match command.spawn() {
+            Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(error);
+                }
+                thread::sleep(remaining.min(Duration::from_millis(10)));
+            },
+            result => return result,
+        }
     }
 }
 
@@ -126,7 +146,8 @@ fn takes_mcp_servers_within(program: &Path, path: &OsStr, timeout: Duration) -> 
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let Ok(mut child) = command.spawn() else {
+    let deadline = Instant::now() + timeout;
+    let Ok(mut child) = spawn_retrying_busy(&mut command, deadline) else {
         return false;
     };
     let Some(mut stdout) = child.stdout.take() else {
@@ -146,7 +167,6 @@ fn takes_mcp_servers_within(program: &Path, path: &OsStr, timeout: Duration) -> 
         kill_and_reap(&mut child);
         return false;
     };
-    let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -280,8 +300,7 @@ pub(crate) fn spawn(
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let mut child = command
-        .spawn()
+    let mut child = spawn_retrying_busy(&mut command, Instant::now() + LISTEN_TIMEOUT)
         .map_err(|error| format!("cannot start {}: {error}", spawn.program.display()))?;
     let pid = child.id();
     let started = Instant::now();

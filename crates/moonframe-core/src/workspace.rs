@@ -813,4 +813,15 @@ impl Workspace {
     pub fn mod_names(&self) -> impl Iterator<Item = &str> {
         self.mods.keys().map(String::as_str)
     }
+
+    /// The `ui.list` with `id` in `owner`'s current view, if any.
+    pub fn list(&self, owner: &str, id: &str) -> Option<&crate::List> {
+        let view = self.slot(owner)?.view()?;
+        crate::module::find_list(view, id)
+    }
+
+    /// Total full module `view` runs performed by this workspace.
+    pub fn views_run(&self) -> usize {
+        self.views_run
+    }
 }

@@ -84,6 +84,7 @@ pub(crate) use {
         closed as dividers_closed, frame_drawn as dividers_drawn, keystroke as divider_keystroke,
     },
     focus_keys::{FocusKeys, closed as focus_keys_closed, drawn as focus_keys_drawn},
+    list::{sync_closed as list_sync_closed, sync_lists},
     reveal::Pending,
 };
 
