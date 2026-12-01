@@ -859,3 +859,71 @@ fn proxy_rawget_rawlen_rawset_type_typeof_and_metatables_match_tables() {
         assert_eq!((len, first, last), (count as usize, 1, count));
     }
 }
+
+#[test]
+fn proxy_containing_virtual_list_stays_lazy_across_stdlib_and_data_read() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug)]
+    struct ZeroTouchList {
+        len: usize,
+        gets: AtomicUsize,
+    }
+
+    impl crate::ListSource for ZeroTouchList {
+        fn len(&self) -> usize {
+            self.len
+        }
+
+        fn revision(&self) -> u64 {
+            1
+        }
+
+        fn get(&self, index: usize) -> Option<Data> {
+            self.gets.fetch_add(1, Ordering::SeqCst);
+            Some(Data::Integer((index + 1) as i64))
+        }
+    }
+
+    let source = Arc::new(ZeroTouchList {
+        len: 100_000,
+        gets: AtomicUsize::new(0),
+    });
+    let shared = crate::SharedList::new(source.clone());
+
+    // A >64-element list containing a VirtualList at index 1 stays lazy.
+    let mut items = vec![Data::VirtualList(shared.clone())];
+    items.extend((2..=70).map(Data::Integer));
+    let data = Data::List(items);
+
+    let (_lua, (found, cloned_len, unpacked_len, concat_err)): (
+        Lua,
+        (Option<usize>, usize, usize, String),
+    ) = eval_with_lazy_kept(
+        data.clone(),
+        r#"
+        local vl = p[1]
+        local found = table.find(p, vl)
+        local cloned = table.clone(p)
+        local u1 = table.unpack(p, 1, 1)
+        local ok, err = pcall(function() return table.concat(p, ",", 1, 1) end)
+        assert(not ok, "concat on VirtualList must fail")
+        return found, #cloned[1], #u1, tostring(err)
+        "#,
+    )
+    .unwrap();
+    assert_eq!(found, Some(1));
+    assert_eq!(cloned_len, 100_000);
+    assert_eq!(unpacked_len, 100_000);
+    assert!(concat_err.contains("userdata"), "{concat_err}");
+    assert_eq!(source.gets.load(Ordering::SeqCst), 0);
+
+    // Data::read refuses a DataProxy that contains a Data::VirtualList,
+    // matching plain tables containing a VirtualList.
+    let lua = sandboxed_lua();
+    let val = to_lua(&Arc::new(data), &lua).unwrap();
+    assert!(is_proxy(&val));
+    let err = Data::read(&val).unwrap_err();
+    assert!(err.to_string().contains("cannot leave its module"), "{err}");
+    assert_eq!(source.gets.load(Ordering::SeqCst), 0);
+}

@@ -332,9 +332,12 @@ impl Build for List {
                 .map_err(|error| Error::from(error).context(format!("row({})", index + 1)))?;
             rows.push(tree.child(&value, &cx.index(index + 1))?);
         }
+        let scrollbar = fields
+            .get::<ListScrollbarKey>("scrollbar")?
+            .map_or(ListScrollbar::Scrolling, |key| key.0);
         Ok(Self {
             look: Look::from_fields(fields)?,
-            frame: Frame::from_fields(fields)?,
+            frame: Frame::from_fields_with_scrollbar(fields, scrollbar != ListScrollbar::Never)?,
             id,
             count,
             row_height,
@@ -344,8 +347,23 @@ impl Build for List {
                 .get::<Data>("range")?
                 .map(|msg| Action::Send { to, msg }),
             scroll_to: fields.get("scroll_to")?,
+            scrollbar,
             ends: Ends::from_scrolling_fields(fields)?,
         })
+    }
+}
+
+/// `scrollbar` on `ui.list`: `"scrolling"`, `"always"`, `"hover"`, `"never"`,
+/// or a boolean (`true` = `"scrolling"`, `false` = `"never"`).
+struct ListScrollbarKey(ListScrollbar);
+
+impl Read for ListScrollbarKey {
+    fn read(value: &Value, cx: &Cx) -> Result<Self, Error> {
+        match value {
+            Value::Boolean(true) => Ok(Self(ListScrollbar::Scrolling)),
+            Value::Boolean(false) => Ok(Self(ListScrollbar::Never)),
+            _ => ListScrollbar::read(value, cx).map(Self),
+        }
     }
 }
 

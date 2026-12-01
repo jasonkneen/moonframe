@@ -5,7 +5,10 @@
 // keep-sorted start
 mod luau;
 pub(crate) mod proxy;
+mod virtual_list;
 // keep-sorted end
+
+pub use virtual_list::{ListSource, SharedList};
 
 use {
     crate::{
@@ -34,6 +37,7 @@ pub enum Data {
     String(String),
     List(Vec<Data>),
     Map(BTreeMap<String, Data>),
+    VirtualList(SharedList),
 }
 
 impl Data {
@@ -64,6 +68,7 @@ impl Data {
                 }
                 Value::Table(table)
             },
+            Self::VirtualList(list) => list.to_lua(lua)?,
         })
     }
 }
@@ -256,6 +261,7 @@ impl Budget {
                 }
                 Ok(Data::Map(out))
             },
+            Data::VirtualList(_) => Err(cx.fail("a userdata cannot leave its module")),
         }
     }
 

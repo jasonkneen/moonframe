@@ -5,8 +5,9 @@
 //! size stays small.
 
 use {
-    crate::{Error, Order, Vault, digest},
+    crate::{Error, Index, Order, digest, read_note},
     serde_json::{Value, json},
+    std::path::Path,
 };
 
 /// Largest note text sent to a view; bigger notes come without their text.
@@ -45,8 +46,7 @@ fn limit(query: &Value, default: usize) -> usize {
 }
 
 /// The data for `query` now.
-pub(super) fn run(vault: &Vault, query: &Value, today: &str) -> Result<Value, Error> {
-    let index = vault.index();
+pub(super) fn run(root: &Path, index: &Index, query: &Value, today: &str) -> Result<Value, Error> {
     let kind = text(query, "kind");
     let offset = number(query, "offset", 0);
     Ok(match kind.as_str() {
@@ -75,7 +75,7 @@ pub(super) fn run(vault: &Vault, query: &Value, today: &str) -> Result<Value, Er
                 .collect();
             json!({ "rows": rows })
         },
-        "note" => note(vault, &text(query, "path"))?,
+        "note" => note(root, index, &text(query, "path"))?,
         "resolve" => {
             // Where a wikilink written in `from` leads; `path` nil when nowhere
             // yet. `target` is the note's name alone (no `#heading`), the
@@ -113,12 +113,12 @@ pub(super) fn run(vault: &Vault, query: &Value, today: &str) -> Result<Value, Er
             let days = number(query, "days", 3).clamp(1, 31);
             let mut rows = Vec::new();
             let today_path = format!("journal/{today}.md");
-            let mut paths = newest_days(vault, days + 1)?;
+            let mut paths = newest_days(index, days + 1)?;
             if !paths.contains(&today_path) {
                 paths.insert(0, today_path.clone());
             }
             for path in paths.into_iter().take(days) {
-                let mut day = note(vault, &path)?;
+                let mut day = note(root, index, &path)?;
                 if let Some(object) = day.as_object_mut() {
                     object.insert("date".to_string(), json!(crate::stem(&path)));
                     object.insert("today".to_string(), json!(path == today_path));
@@ -142,8 +142,8 @@ fn note_name(target: &str) -> &str {
 /// The paths of the `limit` newest daily notes (`journal/YYYY-MM-DD.md`),
 /// newest first. Picked newest first before the limit, so a long journal
 /// still shows its latest days.
-fn newest_days(vault: &Vault, limit: usize) -> Result<Vec<String>, Error> {
-    let mut statement = vault.index().db().prepare_cached(
+fn newest_days(index: &Index, limit: usize) -> Result<Vec<String>, Error> {
+    let mut statement = index.db().prepare_cached(
         "SELECT path FROM notes
          WHERE path_key GLOB 'journal/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
          ORDER BY path_key DESC, path DESC LIMIT ?1",
@@ -153,8 +153,8 @@ fn newest_days(vault: &Vault, limit: usize) -> Result<Vec<String>, Error> {
 }
 
 /// A note's text and details; `exists = false` when there is no such file.
-fn note(vault: &Vault, path: &str) -> Result<Value, Error> {
-    match vault.read(path) {
+fn note(root: &Path, index: &Index, path: &str) -> Result<Value, Error> {
+    match read_note(root, path) {
         Ok(text) if text.len() > MAX_TEXT => {
             Ok(json!({ "path": path, "exists": true, "too_large": true, "hash": digest(&text) }))
         },
@@ -164,7 +164,7 @@ fn note(vault: &Vault, path: &str) -> Result<Value, Error> {
             "title": crate::stem(path),
             "hash": digest(&text),
             "text": text,
-            "info": vault.index().info(path)?,
+            "info": index.info(path)?,
             "favicons": super::enhance::favicons(&text),
         })),
         Err(Error::NotFound(_)) => {
@@ -182,7 +182,7 @@ pub(super) fn fingerprint(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-    use super::*;
+    use {super::*, crate::Vault};
 
     #[test]
     fn a_resolved_target_is_the_notes_name_alone() {
@@ -194,7 +194,8 @@ mod tests {
         vault.scan().unwrap();
         let resolve = |target: &str| {
             run(
-                &vault,
+                vault.root(),
+                vault.index(),
                 &json!({ "kind": "resolve", "target": target, "from": "notes/A.md" }),
                 "2026-11-28",
             )
@@ -226,7 +227,13 @@ mod tests {
         let mut vault = Vault::open_with_index(temp.path(), &index).unwrap();
         vault.scan().unwrap();
         let dates = |today: &str| -> Vec<String> {
-            let answer = run(&vault, &json!({ "kind": "journal", "days": 3 }), today).unwrap();
+            let answer = run(
+                vault.root(),
+                vault.index(),
+                &json!({ "kind": "journal", "days": 3 }),
+                today,
+            )
+            .unwrap();
             answer["rows"]
                 .as_array()
                 .unwrap()

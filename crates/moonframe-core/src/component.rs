@@ -485,6 +485,12 @@ fn literal(data: &Data) -> String {
             out.push_str(" }");
             out
         },
+        Data::VirtualList(list) => {
+            let items: Vec<String> = (0..list.len())
+                .map(|index| literal(&list.get(index).unwrap_or(Data::Nil)))
+                .collect();
+            format!("{{ {} }}", items.join(", "))
+        },
     }
 }
 

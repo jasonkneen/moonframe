@@ -343,6 +343,11 @@ fn json(data: &Data) -> Json {
                 .map(|(key, value)| (key.clone(), json(value)))
                 .collect(),
         ),
+        Data::VirtualList(list) => Json::Array(
+            (0..list.len())
+                .map(|index| json(&list.get(index).unwrap_or(Data::Nil)))
+                .collect(),
+        ),
     }
 }
 

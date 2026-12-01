@@ -3,7 +3,10 @@
 //! `type`/`typeof`, `getmetatable`/`setmetatable`, and `table.*`).
 
 use {
-    super::{DataProxy, READ_ONLY_ERROR, usize_to_lua},
+    super::{
+        super::virtual_list::{VirtualList, VirtualRow},
+        DataProxy, READ_ONLY_ERROR, usize_to_lua,
+    },
     mlua::{FromLua, Function, Lua, LuaString, MultiValue, Table, Value},
 };
 
@@ -59,10 +62,16 @@ pub(crate) fn install(lua: &Lua, memory_limit: usize) -> mlua::Result<()> {
 fn install_globals(lua: &Lua, globals: &Table) -> mlua::Result<()> {
     let raw_pairs: Function = globals.get("pairs")?;
     let pairs = lua.create_function(move |lua, value: Value| {
-        if let Value::UserData(ud) = &value
-            && let Ok(proxy) = ud.borrow::<DataProxy>()
-        {
-            return proxy.pairs(lua);
+        if let Value::UserData(ud) = &value {
+            if let Ok(proxy) = ud.borrow::<DataProxy>() {
+                return proxy.pairs(lua);
+            }
+            if let Ok(list) = ud.borrow::<VirtualList>() {
+                return list.pairs(lua);
+            }
+            if let Ok(row) = ud.borrow::<VirtualRow>() {
+                return row.pairs(lua);
+            }
         }
         raw_pairs.call::<(Function, Value, Value)>(value)
     })?;
@@ -70,10 +79,16 @@ fn install_globals(lua: &Lua, globals: &Table) -> mlua::Result<()> {
 
     let raw_ipairs: Function = globals.get("ipairs")?;
     let ipairs = lua.create_function(move |lua, value: Value| {
-        if let Value::UserData(ud) = &value
-            && let Ok(proxy) = ud.borrow::<DataProxy>()
-        {
-            return proxy.ipairs(lua);
+        if let Value::UserData(ud) = &value {
+            if let Ok(proxy) = ud.borrow::<DataProxy>() {
+                return proxy.ipairs(lua);
+            }
+            if let Ok(list) = ud.borrow::<VirtualList>() {
+                return list.ipairs(lua);
+            }
+            if let Ok(row) = ud.borrow::<VirtualRow>() {
+                return row.ipairs(lua);
+            }
         }
         raw_ipairs.call::<(Function, Value, Value)>(value)
     })?;
@@ -81,10 +96,13 @@ fn install_globals(lua: &Lua, globals: &Table) -> mlua::Result<()> {
 
     let raw_next: Function = globals.get("next")?;
     let next = lua.create_function(move |lua, (value, key): (Value, Value)| {
-        if let Value::UserData(ud) = &value
-            && let Ok(proxy) = ud.borrow::<DataProxy>()
-        {
-            return proxy.next(lua, key);
+        if let Value::UserData(ud) = &value {
+            if let Ok(proxy) = ud.borrow::<DataProxy>() {
+                return proxy.next(lua, key);
+            }
+            if let Ok(list) = ud.borrow::<VirtualList>() {
+                return list.next(lua, key);
+            }
         }
         raw_next.call::<(Value, Value)>((value, key))
     })?;
@@ -113,10 +131,13 @@ fn install_globals(lua: &Lua, globals: &Table) -> mlua::Result<()> {
 
     if let Some(raw_rawlen) = globals.get::<Option<Function>>("rawlen")? {
         let rawlen = lua.create_function(move |_, args: MultiValue| {
-            if let Some(Value::UserData(ud)) = args.front()
-                && let Ok(proxy) = ud.borrow::<DataProxy>()
-            {
-                return Ok(usize_to_lua(proxy.len()));
+            if let Some(Value::UserData(ud)) = args.front() {
+                if let Ok(proxy) = ud.borrow::<DataProxy>() {
+                    return Ok(usize_to_lua(proxy.len()));
+                }
+                if let Ok(list) = ud.borrow::<VirtualList>() {
+                    return Ok(usize_to_lua(list.len()));
+                }
             }
             raw_rawlen.call::<Value>(args)
         })?;
@@ -298,10 +319,13 @@ fn install_table(lua: &Lua, globals: &Table, memory_limit: usize) -> mlua::Resul
 
     if let Some(raw_getn) = orig_table.get::<Option<Function>>("getn")? {
         let getn = lua.create_function(move |_, args: MultiValue| {
-            if let Some(Value::UserData(ud)) = args.front()
-                && let Ok(proxy) = ud.borrow::<DataProxy>()
-            {
-                return Ok(usize_to_lua(proxy.len()));
+            if let Some(Value::UserData(ud)) = args.front() {
+                if let Ok(proxy) = ud.borrow::<DataProxy>() {
+                    return Ok(usize_to_lua(proxy.len()));
+                }
+                if let Ok(list) = ud.borrow::<VirtualList>() {
+                    return Ok(usize_to_lua(list.len()));
+                }
             }
             raw_getn.call::<Value>(args)
         })?;

@@ -14,6 +14,7 @@ mod stdlib;
 pub(crate) use stdlib::install;
 
 use {
+    super::virtual_list::VirtualList,
     crate::Data,
     mlua::{
         AnyUserData, Function, Lua, LuaString, MetaMethod, MultiValue, Table, UserData,
@@ -105,6 +106,7 @@ impl DataProxy {
                 let child = self.child(segment());
                 to_lua_budgeted(&child.root, &child.path, value, lua, EAGER_BUDGET)
             },
+            Data::VirtualList(list) => list.to_lua(lua),
             scalar => scalar.to_lua(lua),
         }
     }
@@ -345,6 +347,7 @@ impl DataProxy {
                         None | Some(Data::Nil) => "nil",
                         Some(Data::Bool(_)) => "boolean",
                         Some(Data::List(_) | Data::Map(_)) => "table",
+                        Some(Data::VirtualList(_)) => "userdata",
                         _ => "value",
                     };
                     return Err(mlua::Error::RuntimeError(format!(
@@ -604,6 +607,9 @@ fn matches_lua(data: &Data, value: &Value) -> bool {
             .ok()
             .and_then(|proxy| proxy.data().map(|target| std::ptr::eq(data, target)))
             .unwrap_or(false),
+        (Data::VirtualList(list), Value::UserData(ud)) => ud
+            .borrow::<VirtualList>()
+            .is_ok_and(|other| list == &other.0),
         _ => false,
     }
 }
@@ -648,6 +654,7 @@ fn to_lua_budgeted(
         Data::Integer(value) => Ok(Value::Integer(*value)),
         Data::Number(value) => Ok(Value::Number(*value)),
         Data::String(value) => Ok(Value::String(lua.create_string(value)?)),
+        Data::VirtualList(list) => list.to_lua(lua),
         Data::List(items) => {
             if items.len() > budget {
                 return Ok(Value::UserData(lua.create_userdata(DataProxy {

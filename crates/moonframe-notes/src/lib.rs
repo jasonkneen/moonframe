@@ -28,6 +28,7 @@ mod rename;
 mod scan;
 mod text;
 mod write;
+mod writer;
 // keep-sorted end
 
 #[cfg(feature = "provider")]
@@ -37,13 +38,14 @@ pub use {
     import::{ImportReport, Progress, SourceNote},
     index::{
         Backlink, Hit, Index, Listed, MATCH_END, MATCH_START, Mention, NoteInfo, Order, Outgoing,
-        TagCount, TaskRow, Unresolved,
+        TagCount, TaskRow, Unresolved, WalCheckpoint,
     },
     parse::{Block, Heading, Link, LinkKind, Note, Owner, Task, parse},
     rename::Renamed,
     scan::{MAX_FILE, Report, is_note},
     text::{digest, key, stem, ulid},
     write::{Saved, merge},
+    writer::{IndexWriter, IndexWriterHandle},
 };
 
 use {
@@ -115,35 +117,13 @@ impl Vault {
 
     /// Opens the vault at `root` with its index at `index_file`.
     pub fn open_with_index(root: impl AsRef<Path>, index_file: &Path) -> Result<Self, Error> {
-        let root = root.as_ref().to_path_buf();
-        if !root.is_dir() {
-            return Err(Error::Invalid(format!(
-                "no vault folder at {}",
-                root.display()
-            )));
-        }
-        // The real path: file watchers report paths through no symlinks.
-        let root = root.canonicalize().unwrap_or(root);
-        let state = root.join(STATE);
-        fs::create_dir_all(&state)?;
-        let ignore = state.join(".gitignore");
-        if !ignore.exists() {
-            fs::write(&ignore, "*\n")?;
-        }
-        if let Some(folder) = index_file.parent() {
-            fs::create_dir_all(folder)?;
-            // Say which vault this index is of, for whoever looks in the cache.
-            let _ = fs::write(folder.join("vault.txt"), root.display().to_string());
-        }
+        let (root, journal) = prepare_vault_root(root.as_ref(), index_file)?;
         let index = Index::open(index_file)?;
-        let journal = Journal::new(state.join("journal"));
-        let vault = Self {
+        Ok(Self {
             root,
             index,
             journal,
-        };
-        vault.recover()?;
-        Ok(vault)
+        })
     }
 
     /// A vault whose index lives in memory only: for tests and one-off reads.
@@ -177,14 +157,7 @@ impl Vault {
 
     /// The text of the note at `path`.
     pub fn read(&self, path: &str) -> Result<String, Error> {
-        let file = self.file(path)?;
-        match fs::read_to_string(&file) {
-            Ok(text) => Ok(text),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Err(Error::NotFound(path.to_string()))
-            },
-            Err(error) => Err(error.into()),
-        }
+        read_note(&self.root, path)
     }
 
     /// Writes `text` to the note at `path`. `base` is the text the edit
@@ -198,7 +171,7 @@ impl Vault {
         base: Option<&str>,
         stamp: &str,
     ) -> Result<Saved, Error> {
-        self.file(path)?;
+        vault_file(&self.root, path)?;
         let saved = write::save(&self.root, &self.journal, path, text, base, stamp)?;
         scan::refresh(&self.root, &mut self.index, path)?;
         if let Saved::Conflict { copy, .. } = &saved {
@@ -210,12 +183,7 @@ impl Vault {
     /// Creates a note at `path` holding `text`, with a new `id` in its
     /// frontmatter. Refused when the file exists.
     pub fn create(&mut self, path: &str, text: &str) -> Result<String, Error> {
-        let file = self.file(path)?;
-        if file.exists() {
-            return Err(Error::Exists(path.to_string()));
-        }
-        let text = parse::with_id(text, &ulid());
-        write::write_journaled(&self.root, &self.journal, path, &text, None)?;
+        let text = create_note_file(&self.root, &self.journal, path, text)?;
         scan::refresh(&self.root, &mut self.index, path)?;
         Ok(text)
     }
@@ -223,20 +191,7 @@ impl Vault {
     /// Moves a note out of the vault's notes: to the system's trash is the
     /// app's business; here it goes to `.commonplace/trash/`, keeping its path.
     pub fn trash(&mut self, path: &str) -> Result<(), Error> {
-        let file = self.file(path)?;
-        if !file.is_file() {
-            return Err(Error::NotFound(path.to_string()));
-        }
-        let place = self.root.join(STATE).join("trash").join(path);
-        if let Some(folder) = place.parent() {
-            fs::create_dir_all(folder)?;
-        }
-        let place = if place.exists() {
-            place.with_extension(format!("{}.md", &ulid()[16..]))
-        } else {
-            place
-        };
-        fs::rename(&file, &place)?;
+        trash_note_file(&self.root, path)?;
         scan::refresh(&self.root, &mut self.index, path)
     }
 
@@ -293,54 +248,128 @@ impl Vault {
         }
         Ok(report)
     }
+}
 
-    /// `path` checked as a note's place in this vault (no `..`, no hidden
-    /// folders, `.md`), as a file path.
-    fn file(&self, path: &str) -> Result<PathBuf, Error> {
+/// Validates and initializes a vault folder, prepares the index directory,
+/// and replays any unfinished journaled writes.
+pub(crate) fn prepare_vault_root(
+    root: &Path,
+    index_file: &Path,
+) -> Result<(PathBuf, Journal), Error> {
+    let root = root.to_path_buf();
+    if !root.is_dir() {
+        return Err(Error::Invalid(format!(
+            "no vault folder at {}",
+            root.display()
+        )));
+    }
+    // The real path: file watchers report paths through no symlinks.
+    let root = root.canonicalize().unwrap_or(root);
+    let state = root.join(STATE);
+    fs::create_dir_all(&state)?;
+    let ignore = state.join(".gitignore");
+    if !ignore.exists() {
+        fs::write(&ignore, "*\n")?;
+    }
+    if let Some(folder) = index_file.parent() {
+        fs::create_dir_all(folder)?;
+        // Say which vault this index is of, for whoever looks in the cache.
+        let _ = fs::write(folder.join("vault.txt"), root.display().to_string());
+    }
+    let journal = Journal::new(state.join("journal"));
+    recover_journal(&root, &journal)?;
+    Ok((root, journal))
+}
+
+/// `path` checked as a note's place in `root` (no `..`, no hidden folders,
+/// `.md`), as a file path.
+pub(crate) fn vault_file(root: &Path, path: &str) -> Result<PathBuf, Error> {
+    let valid =
+        is_note(path) && !path.split('/').any(|part| part == "..") && !path.starts_with('/');
+    if !valid {
+        return Err(Error::Invalid(format!(
+            "{path} is not a note's place in the vault"
+        )));
+    }
+    Ok(root.join(path))
+}
+
+pub(crate) fn read_note(root: &Path, path: &str) -> Result<String, Error> {
+    let file = vault_file(root, path)?;
+    match fs::read_to_string(&file) {
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(Error::NotFound(path.to_string()))
+        },
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(crate) fn create_note_file(
+    root: &Path,
+    journal: &Journal,
+    path: &str,
+    text: &str,
+) -> Result<String, Error> {
+    let file = vault_file(root, path)?;
+    if file.exists() {
+        return Err(Error::Exists(path.to_string()));
+    }
+    let text = parse::with_id(text, &ulid());
+    write::write_journaled(root, journal, path, &text, None)?;
+    Ok(text)
+}
+
+pub(crate) fn trash_note_file(root: &Path, path: &str) -> Result<(), Error> {
+    let file = vault_file(root, path)?;
+    if !file.is_file() {
+        return Err(Error::NotFound(path.to_string()));
+    }
+    let place = root.join(STATE).join("trash").join(path);
+    if let Some(folder) = place.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let place = if place.exists() {
+        place.with_extension(format!("{}.md", &ulid()[16..]))
+    } else {
+        place
+    };
+    fs::rename(&file, &place)?;
+    Ok(())
+}
+
+/// Finishes writes left in the journal by a run that stopped part way.
+fn recover_journal(root: &Path, journal: &Journal) -> Result<(), Error> {
+    for (entry, batch) in journal.pending_batches() {
         let valid =
-            is_note(path) && !path.split('/').any(|part| part == "..") && !path.starts_with('/');
-        if !valid {
-            return Err(Error::Invalid(format!(
-                "{path} is not a note's place in the vault"
-            )));
-        }
-        Ok(self.root.join(path))
-    }
-
-    /// Finishes writes left in the journal by a run that stopped part way.
-    fn recover(&self) -> Result<(), Error> {
-        for (entry, batch) in self.journal.pending_batches() {
-            let valid = batch.filter(|batch| {
-                batch
-                    .moves
+            batch.filter(|batch| {
+                batch.moves.iter().all(|(from, to)| {
+                    vault_file(root, from).is_ok() && vault_file(root, to).is_ok()
+                }) && batch
+                    .writes
                     .iter()
-                    .all(|(from, to)| self.file(from).is_ok() && self.file(to).is_ok())
-                    && batch
-                        .writes
-                        .iter()
-                        .all(|write| self.file(&write.path).is_ok())
+                    .all(|write| vault_file(root, &write.path).is_ok())
             });
-            if let Some(batch) = valid {
-                write::finish_batch(&self.root, &batch)?;
-            }
-            self.journal.clear_batch(&entry);
+        if let Some(batch) = valid {
+            write::finish_batch(root, &batch)?;
         }
-        for pending in self.journal.pending() {
-            if self.file(&pending.path).is_ok() {
-                let target = self.root.join(&pending.path);
-                let unchanged = match (&pending.base, fs::read_to_string(&target)) {
-                    (Some(expected), Ok(current)) => {
-                        let current_digest = digest(&current);
-                        current_digest == *expected || current_digest == digest(&pending.text)
-                    },
-                    _ => true,
-                };
-                if unchanged {
-                    write::atomic_write(&target, pending.text.as_bytes())?;
-                }
-            }
-            self.journal.clear(&pending.path);
-        }
-        Ok(())
+        journal.clear_batch(&entry);
     }
+    for pending in journal.pending() {
+        if vault_file(root, &pending.path).is_ok() {
+            let target = root.join(&pending.path);
+            let unchanged = match (&pending.base, fs::read_to_string(&target)) {
+                (Some(expected), Ok(current)) => {
+                    let current_digest = digest(&current);
+                    current_digest == *expected || current_digest == digest(&pending.text)
+                },
+                _ => true,
+            };
+            if unchanged {
+                write::atomic_write(&target, pending.text.as_bytes())?;
+            }
+        }
+        journal.clear(&pending.path);
+    }
+    Ok(())
 }
