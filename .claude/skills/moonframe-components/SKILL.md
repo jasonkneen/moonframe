@@ -513,24 +513,30 @@ Call one with `local name = use "name"`, then `name { ... }` wherever an element
 | [`t3-thread`](#t3-thread) | Lists | Use for one thread from app.t3 in a project sidebar or session overview. Set expanded to show its worktree, provider and update time. |
 | [`task-row`](#task-row) | Lists | Rows of tasks, to-dos, habits or events in a planner, an inbox or a day view; stack them in a column under `section` headings. For a plain selectable row use `list`; for pull requests use `pr-row`. |
 | [`tree`](#tree) | Lists | Nested rows: a file tree in a review, worktrees under a repository, agents and their sub-agents. For flat rows use `list`; for a heading over a group of rows use `group-header`; for one foldable block use `collapsible`. |
+| [`call-pip`](#call-pip) | Messaging | Floated in the corner of a 1-to-1 messaging app while a call is active. For multi-participant meeting grids use `call-stage`. Needs the `messaging` Cargo feature (on in the starter app). |
 | [`channel-browser`](#channel-browser) | Messaging | Browsing and joining public or private channels and groups in a team-chat workspace. For the active channel list in the left sidebar use `channel-row`. |
 | [`channel-header`](#channel-header) | Messaging | The top bar above a team-chat message stream in Slack, Discord, or Teams. For email message headers use `message-header`; for window chrome use `title-bar`. |
 | [`channel-row`](#channel-row) | Messaging | Listing channels inside a team-chat sidebar (Slack, Discord, or Teams). For 1-on-1 or group direct messages use `dm-row`; for general sidebar entries use `ui.item`. |
 | [`contact-header`](#contact-header) | Messaging | Over a `message-thread` in a messaging app. The badge or the banner's button opens a `safety-number` view. For an email's sender use `message-header`. Needs the `messaging` Cargo feature (on in the starter app). |
+| [`contact-inspector`](#contact-inspector) | Messaging | Beside a `message-thread` or `rich-thread` in a 1-to-1 messaging app. For a Slack-style channel inspector use `channel-details`; for a compact hover popover use `profile-card`. Needs the `messaging` Cargo feature (on in the starter app). |
 | [`conversation-list`](#conversation-list) | Messaging | The left column of a messaging app, beside a `contact-header`, a `message-thread` and a `composer`. For an inbox of mail use `mail-row`; for chats with agents use `t3-sessions`. Needs the `messaging` Cargo feature (on in the starter app). |
 | [`date-divider`](#date-divider) | Messaging | Separate messages by day in a feed or mark the boundary where unread messages begin (`unread = true`). For a plain line with no label use `ui.divider()`; for a collapsible group header use `group-header`. |
 | [`dm-row`](#dm-row) | Messaging | Direct messages and group DMs in a Slack, Discord, or Teams sidebar. For channels use `channel-row`; for email inbox rows use `mail-row`. |
 | [`invite-card`](#invite-card) | Messaging | Adding someone in a messaging or pairing flow, in a sheet or a page. For comparing keys once added use `safety-number`; for a QR code alone use `qr-code`; for a link alone use `copy-field`. Needs the `messaging` Cargo feature (on in the starter app). |
 | [`jump-to-present`](#jump-to-present) | Messaging | Over a scrolled message feed (`at_end = false` on a `ui.column { scroll = true }`) to jump back to live messages, or pinned to the top of a channel to announce unread messages and mark them read. For an inline unread line inside the feed use `date-divider` with `unread = true`. |
 | [`message-actions`](#message-actions) | Messaging | Floated over a hovered or selected `message-row` (composed automatically via `message-row`'s `actions` prop, or placed standalone). For formatting selected text use `selection-toolbar`; for a standalone reaction list use `reaction-bar`. |
+| [`message-request-bar`](#message-request-bar) | Messaging | At the bottom of an unaccepted 1-to-1 conversation in place of a `composer`. For general confirmation prompts use `confirm`. Needs the `messaging` Cargo feature (on in the starter app). |
 | [`message-row`](#message-row) | Messaging | Messages in a channel, direct message feed, or `thread-panel`. Use `compact = true` for consecutive messages from the same author so they collapse into one visual group. For an AI assistant turn with bubbles use `chat-message`; for a PR review card use `comment-card`. |
 | [`message-thread`](#message-thread) | Messaging | The middle of a conversation with a person, in a scrolling column with `follow = true`, under a `contact-header` and over a `composer`. For a chat with an agent use `chat-message`; for an email use `message-header` and `markdown`. Needs the `messaging` Cargo feature (on in the starter app). |
+| [`pinned-banner`](#pinned-banner) | Messaging | Under a `contact-header` when a conversation has a pinned message (Signal, Telegram, WhatsApp). For warning or status alerts use `banner`. Needs the `messaging` Cargo feature (on in the starter app). |
 | [`reaction-bar`](#reaction-bar) | Messaging | Reactions under a chat message, thread reply, or post. Composed automatically by `message-row` when `reactions` is given, or used standalone under any card or media item. For picking an emoji alone use `emoji-picker`. |
+| [`rich-thread`](#rich-thread) | Messaging | The main feed of a 1-to-1 or small-group messaging app where bubbles carry photos, voice clips, maps, polls, or reactions. For simpler plain-text 1-to-1 threads use `message-thread`. Needs the `messaging` Cargo feature (on in the starter app). |
 | [`safety-number`](#safety-number) | Messaging | A sheet or page opened from a `contact-header`'s badge in an end-to-end encrypted messaging app. For a link someone scans to add you use `invite-card`; for any text as a QR code use `qr-code`. Needs the `messaging` Cargo feature (on in the starter app). |
 | [`system-message`](#system-message) | Messaging | In-feed channel events: someone joined or left, a message was pinned, the topic changed, or a huddle/call started. Aligns with `message-row`'s left gutter. For authored messages use `message-row`; for day breaks use `date-divider`. |
 | [`thread-panel`](#thread-panel) | Messaging | Open beside a channel feed (typically inside a right `ui.pane`) when the user clicks a `thread-summary` or replies in a thread. For the inline summary under the parent message use `thread-summary`. |
 | [`thread-summary`](#thread-summary) | Messaging | Under a parent `message-row` that has thread replies, to open the `thread-panel` on click. Composed automatically by `message-row` when `thread` is given. |
 | [`typing-indicator`](#typing-indicator) | Messaging | Directly above a chat or thread composer while one or more participants are composing a message. For an AI agent's reasoning fold use `thinking`; for general loading use `loading`. |
+| [`voice-recorder`](#voice-recorder) | Messaging | In place of a `composer` while recording a voice note in a messaging app. For playing back a recorded clip use `audio-clip`; for speech-to-text use `dictation`. Needs the `messaging` Cargo feature (on in the starter app). |
 | [`workspace-rail`](#workspace-rail) | Messaging | Switching between team-chat workspaces or servers on the left edge of a Slack, Discord, or Teams layout. For IDE view icons use `activity-bar`; for a collapsed general sidebar use `rail`. |
 | [`activity-bar`](#activity-bar) | Navigation | Switching between the app's main views from a thin strip at the window's edge (terminals, pull requests, issues, agents, settings). For a collapsed list of workspaces use `rail`; for text tabs use `tabs`; for a full list of rows use `sidebar`. |
 | [`breadcrumbs`](#breadcrumbs) | Navigation | Where a detail view sits in a hierarchy (repository › Pull requests › !2), with a way back up and to step through siblings. For a window's top row use `title-bar`; for switching views use `tabs`; for a pane's own header use `pane-frame`. |
@@ -6280,6 +6286,45 @@ A whole mod using it, with state: `app/components/demos/tree.luau`.
 
 ### Messaging
 
+#### `call-pip`
+
+**Call PiP.** Compact floating 1-to-1 audio or video call card with encrypted timer, self-view badge, mute, camera, and hang-up controls.
+
+**When:** Floated in the corner of a 1-to-1 messaging app while a call is active. For multi-participant meeting grids use `call-stage`. Needs the `messaging` Cargo feature (on in the starter app).
+
+| Prop | Meaning |
+| --- | --- |
+| `camera` | true shows the video icon and active self-view |
+| `color` | optional avatar tint color |
+| `encrypted` | show the green lock icon beside the timer (default true) |
+| `hangup` | message sent when hang-up is clicked |
+| `kind` | "audio" or "video" (default "audio") |
+| `muted` | true highlights the mute button and shows mic-off |
+| `name` | remote participant's display name |
+| `seconds` | elapsed call duration in seconds |
+| `src` | optional avatar image path |
+| `to` | mod or provider to send messages to, if not the drawing one |
+| `toggle_camera` | message sent when camera is clicked |
+| `toggle_mute` | message sent when mute is clicked |
+| `width` | card width in pixels (default 256) |
+
+**Styles:** `.call-pip` `.call-pip-bar` `.call-pip-btn` `.call-pip-btn:hover` `.call-pip-btn:selected` `.call-pip-end` `.call-pip-self` `.call-pip-stage`
+
+```lua
+local call_pip = use "call-pip"
+
+ui.row {
+	float = { top = 56, right = 18 },
+	call_pip {
+		name = call.name, kind = call.kind, seconds = call.seconds,
+		muted = call.muted, camera = call.camera,
+		toggle_mute = "mute", toggle_camera = "cam", hangup = "end",
+	},
+}
+```
+
+A whole mod using it, with state: `app/components/demos/call-pip.luau`.
+
 #### `channel-browser`
 
 **Channel Browser.** A searchable, filterable directory for discovering, previewing, and joining or leaving channels in a list or card grid.
@@ -6470,6 +6515,43 @@ contact_header {
 ```
 
 A whole mod using it, with state: `app/components/demos/contact-header.luau`.
+
+#### `contact-inspector`
+
+**Contact Inspector.** Right-hand 1-to-1 contact info drawer: profile, call/mute/pin actions, safety number, disappearing timer, read receipts, shared media summary, groups in common, archive and block.
+
+**When:** Beside a `message-thread` or `rich-thread` in a 1-to-1 messaging app. For a Slack-style channel inspector use `channel-details`; for a compact hover popover use `profile-card`. Needs the `messaging` Cargo feature (on in the starter app).
+
+| Prop | Meaning |
+| --- | --- |
+| `block` | message sent when Block is clicked |
+| `call_audio` | message sent for Audio call |
+| `call_video` | message sent for Video call |
+| `chat` | conversation table: `{ id, name, handle?, phone?, bio?, color?, avatar?, verified?, muted?, pinned?, archived?, is_group?, disappearing?, read_receipts?, groups_in_common?, messages? }` |
+| `close` | message sent when the close button is clicked |
+| `open_safety` | message sent when the Safety Number row is clicked |
+| `set_disappearing` | command name sent with disappearing timer `value` (`{ cmd = ..., value = "24h" }`) |
+| `to` | mod or provider to send messages to, if not the drawing one |
+| `toggle_archive` | message sent for Archive toggle |
+| `toggle_mute` | message sent for Mute toggle |
+| `toggle_pin` | message sent for Pin toggle |
+| `toggle_receipts` | message sent when the Read receipts switch toggles |
+
+**Styles:** `.contact-inspector` `.contact-inspector-head` `.contact-inspector-qbtn` `.contact-inspector-qbtn:hover` `.contact-inspector-row` `.contact-inspector-row:hover` `.contact-inspector-section` `.contact-inspector-thumb`
+
+```lua
+local contact_inspector = use "contact-inspector"
+
+contact_inspector {
+	chat = state.active,
+	close = "close-drawer",
+	open_safety = "open-safety",
+	set_disappearing = "set_disappearing",
+	toggle_receipts = "toggle-receipts",
+}
+```
+
+A whole mod using it, with state: `app/components/demos/contact-inspector.luau`.
 
 #### `conversation-list`
 
@@ -6696,6 +6778,37 @@ message_actions {
 
 A whole mod using it, with state: `app/components/demos/message-actions.luau`.
 
+#### `message-request-bar`
+
+**Message Request Bar.** Bottom action bar replacing the composer for unknown contacts, with Block, Delete, and Accept actions.
+
+**When:** At the bottom of an unaccepted 1-to-1 conversation in place of a `composer`. For general confirmation prompts use `confirm`. Needs the `messaging` Cargo feature (on in the starter app).
+
+| Prop | Meaning |
+| --- | --- |
+| `accept` | message sent when Accept is clicked; omit to hide |
+| `accept_label` | custom label for the primary button (default "Accept Request") |
+| `block` | message sent when Block is clicked; omit to hide |
+| `delete` | message sent when Delete is clicked; omit to hide |
+| `detail` | optional line explaining what accepting shares |
+| `name` | the sender's display name |
+| `to` | mod or provider to send messages to, if not the drawing one |
+
+**Styles:** `.message-request-bar` `.message-request-bar-detail` `.message-request-bar-title`
+
+```lua
+local message_request_bar = use "message-request-bar"
+
+message_request_bar {
+	name = chat.name,
+	accept = "accept",
+	block = "block",
+	delete = "delete",
+}
+```
+
+A whole mod using it, with state: `app/components/demos/message-request-bar.luau`.
+
 #### `message-row`
 
 **Message Row.** A Slack/Discord/Teams-style left-aligned message row with full/compact grouping, reply header, markdown body, inline editing, delivery status, reactions, thread summary, and floating actions.
@@ -6800,6 +6913,36 @@ ui.column { scroll = true, follow = true, grow = true,
 
 A whole mod using it, with state: `app/components/demos/message-thread.luau`.
 
+#### `pinned-banner`
+
+**Pinned Banner.** A slim single-line banner under a contact header showing a pinned message, with click-to-jump and an optional unpin button.
+
+**When:** Under a `contact-header` when a conversation has a pinned message (Signal, Telegram, WhatsApp). For warning or status alerts use `banner`. Needs the `messaging` Cargo feature (on in the starter app).
+
+| Prop | Meaning |
+| --- | --- |
+| `jump` | message sent when the banner is clicked (e.g. to scroll_to the message) |
+| `label` | custom heading instead of "Pinned · SENDER" or "Pinned message" |
+| `sender` | name of the person who sent the pinned message |
+| `text` | pinned message preview text |
+| `to` | mod or provider to send messages to, if not the drawing one |
+| `unpin` | message sent when the unpin button is clicked; omit to hide the button |
+
+**Styles:** `.pinned-banner` `.pinned-banner:hover` `.pinned-banner-accent` `.pinned-banner-text` `.pinned-banner-title`
+
+```lua
+local pinned_banner = use "pinned-banner"
+
+pinned_banner {
+	sender = pinned.sender,
+	text = pinned.text,
+	jump = { jump = pinned.id },
+	unpin = "unpin",
+}
+```
+
+A whole mod using it, with state: `app/components/demos/pinned-banner.luau`.
+
 #### `reaction-bar`
 
 **Reaction Bar.** A wrapping row of emoji reaction pills with counts, reader-selected highlight, and an optional add-reaction button with an emoji picker popover.
@@ -6833,6 +6976,53 @@ reaction_bar {
 ```
 
 A whole mod using it, with state: `app/components/demos/reaction-bar.luau`.
+
+#### `rich-thread`
+
+**Rich Thread.** Rich 1-to-1 and small-group bubble thread supporting inline media grids, voice clips, live map locations, polls, call events, reactions, hover actions, and double-check read receipts.
+
+**When:** The main feed of a 1-to-1 or small-group messaging app where bubbles carry photos, voice clips, maps, polls, or reactions. For simpler plain-text 1-to-1 threads use `message-thread`. Needs the `messaging` Cargo feature (on in the starter app).
+
+| Prop | Meaning |
+| --- | --- |
+| `disappearing` | disappearing timer label shown in the encryption header notice ("24h", "7d", or "off") |
+| `hovered_id` | currently hovered message id (reveals floating `message-actions`) |
+| `is_group` | show sender name and small avatar on incoming bubbles |
+| `map_enabled` | render live `ui.map` inside location cards when true |
+| `messages` | oldest-first list of message tables: `{ id, mine?, sender?, text?, time?, day?, state?, reply?, media?, audio?, location?, poll?, file?, call_event?, reactions?, edited?, forwarded?, deleted? }` |
+| `on_audio_seek` | command name for `audio-clip` scrub (default "audio_seek") |
+| `on_audio_speed` | command name for `audio-clip` speed cycle (default "audio_speed") |
+| `on_audio_toggle` | command name for `audio-clip` play/pause (default "audio_toggle") |
+| `on_audio_transcript` | command name for `audio-clip` transcript toggle (default "audio_transcript") |
+| `on_delete` | command name sent when Delete is clicked |
+| `on_edit` | local message key sent when Edit is clicked |
+| `on_pin` | command name sent when Pin is clicked |
+| `on_react` | command name sent when a reaction pill is clicked |
+| `on_reply` | local message key sent when Reply is clicked |
+| `on_retry` | command name sent when Retry is clicked on a failed message |
+| `on_vote` | command name for `poll-card` voting (default "vote_poll") |
+| `provider` | provider target for data mutations (react, retry, audio, poll, pin, delete) |
+| `revealed` | map of `{ [message_id] = { [tile_index] = true } }` for spoiler veils |
+| `to` | mod target for local UI events (hover, reply, edit, spoiler) |
+
+**Styles:** `.rich-thread` `.rich-thread-bubble` `.rich-thread-call-event` `.rich-thread-call-icon` `.rich-thread-call-icon-missed` `.rich-thread-deleted` `.rich-thread-forwarded` `.rich-thread-forwarded-mine` `.rich-thread-location` `.rich-thread-location-foot` `.rich-thread-location-live` `.rich-thread-meta` `.rich-thread-meta-failed` `.rich-thread-meta-read` `.rich-thread-mine` `.rich-thread-mine-first` `.rich-thread-mine-last` `.rich-thread-mine-middle` `.rich-thread-pending` `.rich-thread-quote` `.rich-thread-quote-mine` `.rich-thread-sender` `.rich-thread-theirs` `.rich-thread-theirs-first` `.rich-thread-theirs-last` `.rich-thread-theirs-middle`
+
+```lua
+local rich_thread = use "rich-thread"
+
+ui.column { scroll = true, follow = true, grow = true,
+	rich_thread {
+		messages = state.messages,
+		disappearing = "24h",
+		map_enabled = app.capabilities.map == true,
+		hovered_id = state.hovered_id,
+		on_reply = "reply",
+		provider = "provider:relay",
+	},
+}
+```
+
+A whole mod using it, with state: `app/components/demos/rich-thread.luau`.
 
 #### `safety-number`
 
@@ -7003,6 +7193,34 @@ typing_indicator { people = state.typing, reserve = true }
 ```
 
 A whole mod using it, with state: `app/components/demos/typing-indicator.luau`.
+
+#### `voice-recorder`
+
+**Voice Recorder.** A compact composer recording strip with elapsed timer, live waveform bars, Cancel, and Send.
+
+**When:** In place of a `composer` while recording a voice note in a messaging app. For playing back a recorded clip use `audio-clip`; for speech-to-text use `dictation`. Needs the `messaging` Cargo feature (on in the starter app).
+
+| Prop | Meaning |
+| --- | --- |
+| `cancel` | message sent when Cancel is clicked |
+| `peaks` | optional list of 0..1 amplitude values for the bars |
+| `seconds` | elapsed recording duration in seconds (default 0) |
+| `send` | message sent when Send is clicked |
+| `to` | mod or provider to send messages to, if not the drawing one |
+
+**Styles:** `.voice-recorder` `.voice-recorder-bar` `.voice-recorder-dot` `.voice-recorder-time`
+
+```lua
+local voice_recorder = use "voice-recorder"
+
+voice_recorder {
+	seconds = state.recording_seconds,
+	cancel = "cancel-recording",
+	send = "send-recording",
+}
+```
+
+A whole mod using it, with state: `app/components/demos/voice-recorder.luau`.
 
 #### `workspace-rail`
 

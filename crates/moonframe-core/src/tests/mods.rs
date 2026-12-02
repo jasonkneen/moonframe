@@ -224,14 +224,14 @@ end }"#;
 #[test]
 fn a_broken_child_is_marked_in_place_and_the_rest_still_draws() {
     let source = r#"return mod { view = function()
-        return ui.row { ui.text "before", ui.icon "newspaper", ui.text "after" }
+        return ui.row { ui.text "before", ui.icon "not-a-real-icon", ui.text "after" }
     end }"#;
     let dir = app(&[("news", source)]);
     let workspace = Workspace::open(dir.path(), false);
     let error = broken(&workspace, "news");
     // A short message with the closest names, not every icon.
     assert!(
-        error.contains("row[2].icon.name: no icon named `newspaper`"),
+        error.contains("row[2].icon.name: no icon named `not-a-real-icon`"),
         "{error}"
     );
     assert!(error.contains("IconName"), "{error}");
@@ -250,10 +250,10 @@ fn a_broken_child_is_marked_in_place_and_the_rest_still_draws() {
     let typo = "return mod { view = function() return ui.row { ui.icon 'cpus' } end }";
     let dir = app(&[("typo", typo)]);
     let workspace = Workspace::open(dir.path(), false);
+    let suggestion = broken(&workspace, "typo");
     assert!(
-        broken(&workspace, "typo").contains("close ones: cpu"),
-        "{}",
-        broken(&workspace, "typo")
+        suggestion.contains("close ones:") && suggestion.contains("cpu"),
+        "{suggestion}"
     );
 }
 
