@@ -552,7 +552,8 @@ ui.input { id = "docs-address", value = state.page.url, browser = "docs" }  -- i
   app, nor its storage, nor any other page. Scripts and stylesheets come
   from the folder only, inline style is allowed, and nothing reaches the
   network: no `fetch`, forms, fonts or module scripts. Dialogs (`alert`,
-  `confirm`) and downloads work. It navigates within the folder only.
+  `confirm`) work; downloads ask the user where to save (Save panel on
+  macOS; refused on Windows). It navigates within the folder only.
   An opaque origin has no `localStorage`, so the host stands one in (keys
   read and set as properties too, as a browser's): what the page stores
   is kept while it is open, across reloads and the folder's other pages,

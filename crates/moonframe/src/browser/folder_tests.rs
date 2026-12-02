@@ -79,3 +79,42 @@ fn a_folder_app_navigates_within_its_folder_only() {
         assert!(!navigable(elsewhere), "{elsewhere}");
     }
 }
+
+#[test]
+fn the_gate_refuses_folder_files_until_the_probe_proves_an_opaque_origin() {
+    let (_dir, root) = app();
+    let keeper = storage::Keeper::new(None);
+    let gate = Gate::new();
+    // Before the probe runs, folder files are refused and verify() is rejected.
+    assert!(!gate.verified());
+    assert_eq!(gate.serve(&root, &keeper, "GET", "/index.html").status, 403);
+    assert!(!gate.verify());
+    assert!(!gate.verified());
+
+    // Serving the probe page transitions to PROBE_SERVED, still refusing folder files.
+    let probe = gate.serve(&root, &keeper, "GET", PROBE_PATH);
+    assert_eq!(probe.status, 200);
+    assert_eq!(probe.mime, "text/html; charset=utf-8");
+    assert_eq!(gate.serve(&root, &keeper, "GET", "/index.html").status, 403);
+    assert!(is_probe(&probe_url()));
+    assert!(!is_probe(&start()));
+
+    // Confirming opaque origin transitions once into VERIFIED and opens folder serving.
+    assert!(gate.verify());
+    assert!(gate.verified());
+    assert!(!gate.verify());
+    let index = gate.serve(&root, &keeper, "GET", "/index.html");
+    assert_eq!(index.status, 200);
+    assert!(
+        String::from_utf8(index.body)
+            .unwrap()
+            .contains("<p>acme</p>")
+    );
+
+    // Refusing permanently locks out every request.
+    gate.refuse();
+    assert!(!gate.verified());
+    assert_eq!(gate.serve(&root, &keeper, "GET", "/index.html").status, 403);
+    assert_eq!(gate.serve(&root, &keeper, "GET", PROBE_PATH).status, 403);
+    assert!(!gate.verify());
+}

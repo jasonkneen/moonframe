@@ -1,8 +1,20 @@
 // A folder app's localStorage, standing in for the one its opaque origin
-// lacks, with an empty sessionStorage beside it. What it holds arrives in
-// the page's first element, a <meta name="moonframe-storage">, read the
-// first time the page uses its storage; each change goes to the host whole.
+// lacks, with an empty sessionStorage beside it. First checks that the
+// document actually runs in an opaque origin ("null"): if not, it stops the
+// load and tells the host so no folder content is served without confinement.
+// What it holds arrives in a <meta name="moonframe-storage">, read the first
+// time the page uses its storage; each change goes to the host whole.
 (() => {
+  if (location.href === 'about:blank') return;
+  if (window.origin !== 'null') {
+    if (window.ipc) {
+      window.ipc.postMessage(JSON.stringify({ unboxed: String(window.origin) }));
+    }
+    try { window.stop(); } catch (_) {}
+    try { location.replace('about:blank'); } catch (_) {}
+    return;
+  }
+  if (window.ipc) window.ipc.postMessage('{"opaque":true}');
   const hasOwn = (items, key) => Object.prototype.hasOwnProperty.call(items, key);
   const seed = () => {
     const items = Object.create(null);

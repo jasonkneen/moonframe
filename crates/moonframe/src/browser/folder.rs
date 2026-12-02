@@ -12,7 +12,12 @@
 //!   nothing connects anywhere (`connect-src 'none'`, `form-action 'none'`,
 //!   no fonts). Requests the page makes in CORS mode (module scripts,
 //!   `fetch`) are refused, as nothing answers them for an opaque origin.
-//! - Its dialogs (`alert`, `confirm`) and downloads work.
+//! - Before any file from the folder is served, the view opens a host-owned
+//!   probe document under the same headers ([`Gate`]) and refuses to serve
+//!   the folder unless the web view proves `window.origin === "null"`.
+//! - Its dialogs (`alert`, `confirm`) work; downloads require explicit user
+//!   confirmation via the host's Save panel (and are refused where none is
+//!   available).
 //! - An opaque origin has no `localStorage`, so the host's script stands
 //!   one in ([`storage`]). The host keeps what the page stores while it is
 //!   open, and with `storage` under that key for the mod, across launches.
@@ -28,6 +33,7 @@ pub(crate) mod storage;
 use std::{
     fs,
     path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicU8, Ordering},
 };
 
 /// The scheme a folder app is served through.
@@ -40,9 +46,116 @@ pub(crate) const ORIGIN: &str = "moonframe-app://app";
 #[cfg(windows)]
 pub(crate) const ORIGIN: &str = "http://moonframe-app.app";
 
-/// The page a folder app opens on.
+/// The host-owned probe path that verifies the web view applies our CSP
+/// `sandbox` (giving the document an opaque `"null"` origin) before any file
+/// from the folder is served.
+const PROBE_PATH: &str = "/.moonframe-probe";
+const PROBE_HTML: &[u8] = b"<!DOCTYPE html><title></title>";
+
+/// The page a folder app opens on once its sandbox is verified.
 pub(crate) fn start() -> String {
     format!("{ORIGIN}/index.html")
+}
+
+/// The probe page a folder app opens on first, before any file from the
+/// folder is served.
+pub(crate) fn probe_url() -> String {
+    format!("{ORIGIN}{PROBE_PATH}")
+}
+
+/// Whether `url` is the internal sandbox probe page.
+pub(crate) fn is_probe(url: &str) -> bool {
+    url == probe_url()
+}
+
+/// The script the host runs on the probe page once it proves its origin is
+/// opaque, replacing the probe entry with the folder's `index.html`.
+#[cfg(not(windows))]
+pub(crate) const ENTER_SCRIPT: &str = "location.replace('moonframe-app://app/index.html')";
+#[cfg(windows)]
+pub(crate) const ENTER_SCRIPT: &str = "location.replace('http://moonframe-app.app/index.html')";
+
+const UNVERIFIED: u8 = 0;
+const PROBE_SERVED: u8 = 1;
+const VERIFIED: u8 = 2;
+const REFUSED: u8 = 3;
+
+/// Fail-closed gate for one folder app view: nothing from the folder is served
+/// until the host-owned probe document has been served through the custom
+/// protocol and confirmed `window.origin === "null"`.
+#[derive(Default)]
+pub(crate) struct Gate {
+    state: AtomicU8,
+}
+
+impl Gate {
+    pub(crate) fn new() -> Self {
+        Self {
+            state: AtomicU8::new(UNVERIFIED),
+        }
+    }
+
+    /// Whether the probe has confirmed an opaque origin and the folder may be
+    /// served.
+    pub(crate) fn verified(&self) -> bool {
+        self.state.load(Ordering::Acquire) == VERIFIED
+    }
+
+    /// Marks the gate verified when the probe has been served and the document
+    /// reported an opaque origin. Returns `true` only on the single transition
+    /// into [`VERIFIED`].
+    pub(crate) fn verify(&self) -> bool {
+        self.state
+            .compare_exchange(PROBE_SERVED, VERIFIED, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// Permanently refuses further folder responses for this view.
+    pub(crate) fn refuse(&self) {
+        self.state.store(REFUSED, Ordering::Release);
+    }
+
+    /// Serves a request under this gate: while unverified, answers only the
+    /// probe page and refuses everything else with 403; once refused, refuses
+    /// every request with 403; once verified, serves from `root`.
+    pub(crate) fn serve(
+        &self,
+        root: &Path,
+        keeper: &storage::Keeper,
+        method: &str,
+        path: &str,
+    ) -> Answer {
+        let forbidden = || Answer {
+            status: 403,
+            mime: "text/plain",
+            body: Vec::new(),
+        };
+        match self.state.load(Ordering::Acquire) {
+            VERIFIED => serve(root, keeper, method, path),
+            REFUSED => forbidden(),
+            _ => {
+                if (method == "GET" || method == "HEAD") && path == PROBE_PATH {
+                    let _ = self.state.compare_exchange(
+                        UNVERIFIED,
+                        PROBE_SERVED,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    );
+                    Answer {
+                        status: 200,
+                        mime: "text/html; charset=utf-8",
+                        body: if method == "HEAD" {
+                            Vec::new()
+                        } else {
+                            PROBE_HTML.to_vec()
+                        },
+                    }
+                } else {
+                    forbidden()
+                }
+            },
+        }
+    }
 }
 
 /// The biggest file served.

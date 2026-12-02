@@ -122,15 +122,16 @@ mod platform {
     }
 
     /// The builder for a folder app ([`folder`]), reporting to `outbox`: its
-    /// pages answered from its folder under the folder policy, a session
-    /// that keeps nothing, the host's storage standing in, and no
-    /// navigation out of the folder.
+    /// pages answered from its folder under the folder policy once the runtime
+    /// opaque-origin probe passes, a session that keeps nothing, the host's
+    /// storage standing in, and no navigation out of the folder.
     fn folder_builder(serve: Serve, outbox: Outbox) -> WebViewBuilder<'static> {
-        let Serve { root, keeper } = serve;
+        let Serve { root, keeper, gate } = serve;
         let reports = keeper.clone();
-        let (title, load) = (outbox.clone(), outbox);
+        let (gate_ipc, gate_title) = (gate.clone(), gate.clone());
+        let (title, load, probe_outbox) = (outbox.clone(), outbox.clone(), outbox);
         WebViewBuilder::new()
-            .with_url(folder::start())
+            .with_url(folder::probe_url())
             .with_visible(false)
             .with_focused(false)
             .with_bounds(Rect::default())
@@ -138,7 +139,7 @@ mod platform {
             .with_initialization_script_for_main_only(folder::storage::script(), true)
             .with_custom_protocol(folder::SCHEME.to_owned(), move |_, request| {
                 let root = root.lock().map(|root| root.clone()).unwrap_or_default();
-                let answer = folder::serve(
+                let answer = gate.serve(
                     &root,
                     &keeper,
                     request.method().as_str(),
@@ -154,19 +155,54 @@ mod platform {
                     .body(Cow::Owned(answer.body))
                     .unwrap_or_else(|_| wry::http::Response::new(Cow::Owned(Vec::new())))
             })
-            // Only the latest report is kept, read and saved off this turn.
-            .with_ipc_handler(move |request| reports.report(request.into_body()))
+            // Probe messages are short-circuited by prefix; storage reports are
+            // only swapped in, read and saved off this turn.
+            .with_ipc_handler(move |request| {
+                let body = request.into_body();
+                match folder::storage::probe(&body) {
+                    Some(folder::storage::Probe::Opaque) => {
+                        if gate_ipc.verify() {
+                            probe_outbox.report(Event::Verified);
+                        }
+                    },
+                    Some(folder::storage::Probe::Unboxed(origin)) => {
+                        gate_ipc.refuse();
+                        probe_outbox.report(Event::Failed(format!(
+                            "folder app did not run in an opaque origin ({origin})"
+                        )));
+                    },
+                    None => reports.report(body),
+                }
+            })
             .with_navigation_handler(|url: String| folder::navigable(&url))
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-            // Downloads go where the system keeps them.
-            .with_download_started_handler(|_, _| true)
-            .with_document_title_changed_handler(move |text| title.report(Event::Title(text)))
+            // Downloads require explicit confirmation via the host's Save panel.
+            .with_download_started_handler(|_, destination| confirm_download(destination))
+            .with_document_title_changed_handler(move |text| {
+                if gate_title.verified() {
+                    title.report(Event::Title(text));
+                }
+            })
             .with_on_page_load_handler(move |event, url| {
+                if folder::is_probe(&url) {
+                    return;
+                }
                 load.report(match event {
                     PageLoadEvent::Started => Event::Started(url),
                     PageLoadEvent::Finished => Event::Finished(url),
                 });
             })
+    }
+
+    fn confirm_download(destination: &mut std::path::PathBuf) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            macos::confirm_download(destination)
+        }
+        #[cfg(windows)]
+        {
+            windows::confirm_download(destination)
+        }
     }
 
     /// Builds `page`'s view on a later turn, outside this frame, and hands it
@@ -379,9 +415,11 @@ mod platform {
             super::Native,
             gpui_kit::{Bounds, Pixels, Window},
             objc2::{MainThreadMarker, MainThreadOnly as _, rc::Retained},
-            objc2_app_kit::{NSApplication, NSAutoresizingMaskOptions, NSView},
-            objc2_foundation::{NSPoint, NSRect, NSSize},
-            std::cell::Cell,
+            objc2_app_kit::{
+                NSApplication, NSAutoresizingMaskOptions, NSModalResponseOK, NSSavePanel, NSView,
+            },
+            objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSURL},
+            std::{cell::Cell, path::PathBuf},
             wry::{WebViewExtMacOS as _, raw_window_handle::HasWindowHandle},
         };
 
@@ -523,6 +561,34 @@ mod platform {
                 .and_then(|window| window.firstResponder())
                 .is_some_and(|responder| std::ptr::addr_eq(&*responder, &*page))
         }
+
+        /// Asks the user where to save a folder app's download: nothing is
+        /// written to disk without an explicit confirmation in the system's
+        /// Save panel, and background instances refuse downloads outright.
+        pub(super) fn confirm_download(destination: &mut PathBuf) -> bool {
+            let Some(mtm) = MainThreadMarker::new() else {
+                return false;
+            };
+            if !NSApplication::sharedApplication(mtm).isActive() {
+                return false;
+            }
+            let panel = NSSavePanel::savePanel(mtm);
+            if let Some(folder) = destination.parent().and_then(|path| path.to_str()) {
+                let dir = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(folder), true);
+                panel.setDirectoryURL(Some(&dir));
+            }
+            if let Some(name) = destination.file_name().and_then(|name| name.to_str()) {
+                panel.setNameFieldStringValue(&NSString::from_str(name));
+            }
+            if panel.runModal() != NSModalResponseOK {
+                return false;
+            }
+            let Some(chosen) = panel.URL().and_then(|url| url.path()) else {
+                return false;
+            };
+            *destination = PathBuf::from(chosen.to_string());
+            true
+        }
     }
 
     #[cfg(windows)]
@@ -531,11 +597,18 @@ mod platform {
         use {
             super::Native,
             gpui_kit::Window,
-            std::cell::Cell,
+            std::{cell::Cell, path::PathBuf},
             wry::raw_window_handle::{
                 HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
             },
         };
+
+        /// Refuses unconfirmed downloads on Windows until a host Save dialog
+        /// is wired, rather than silently dropping page-controlled files into
+        /// Downloads.
+        pub(super) fn confirm_download(_destination: &mut PathBuf) -> bool {
+            false
+        }
 
         impl Native {
             pub(super) fn new(view: wry::WebView) -> Self {

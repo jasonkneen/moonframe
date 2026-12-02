@@ -110,7 +110,11 @@ impl Page {
                 None
             },
             Event::Document(reported) => document.borrow_mut().report(reported),
-            Event::Started(_) | Event::Title(_) | Event::Open(_) => None,
+            Event::Started(_)
+            | Event::Title(_)
+            | Event::Open(_)
+            | Event::Verified
+            | Event::Failed(_) => None,
         }
     }
 }

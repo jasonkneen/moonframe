@@ -34,7 +34,7 @@ use {
         path::PathBuf,
         rc::Rc,
         sync::{
-            Arc, Mutex,
+            Arc, Mutex, Weak,
             atomic::{AtomicBool, Ordering},
             mpsc::{self, Receiver, Sender},
         },
@@ -56,8 +56,8 @@ pub(crate) enum Build {
     Folder(Serve),
 }
 
-/// A folder app's view: the folder it serves, which the mod may change, and
-/// what its storage holds.
+/// A folder app's view: the folder it serves, which the mod may change, what
+/// its storage holds, and the sandbox probe gate.
 #[cfg_attr(
     not(all(feature = "browser", any(target_os = "macos", windows))),
     allow(dead_code)
@@ -65,12 +65,15 @@ pub(crate) enum Build {
 pub(crate) struct Serve {
     pub(crate) root: Arc<Mutex<PathBuf>>,
     pub(crate) keeper: Arc<folder::storage::Keeper>,
+    pub(crate) gate: Arc<folder::Gate>,
 }
 
-/// A folder app's page: its folder, and what its storage holds.
+/// A folder app's page: its folder, what its storage holds, and its sandbox
+/// probe gate.
 struct AppFolder {
     root: Arc<Mutex<PathBuf>>,
     keeper: Arc<folder::storage::Keeper>,
+    gate: Arc<folder::Gate>,
     /// The storage key, as the mod gave it: another one is another page.
     key: Option<String>,
 }
@@ -103,6 +106,10 @@ pub(crate) enum Event {
     Open(String),
     /// A `ui.document`'s script reported something.
     Document(sealed::Reported),
+    /// A folder app's sandbox probe confirmed an opaque origin.
+    Verified,
+    /// The page failed a runtime check and its view must be torn down.
+    Failed(String),
 }
 
 /// Where a page's callbacks queue what it reports, and how they wake the
@@ -207,6 +214,7 @@ impl Page {
             (Some(app), _) => Build::Folder(Serve {
                 root: app.root.clone(),
                 keeper: app.keeper.clone(),
+                gate: app.gate.clone(),
             }),
             (None, Some(_)) => Build::Sealed,
             (None, None) => Build::Web {
@@ -223,10 +231,15 @@ impl Page {
         state.building = false;
         match built {
             Ok(view) => {
+                if state.failed.is_some() {
+                    return;
+                }
                 view.zoom(state.zoom);
-                // Asked for while it was built.
+                // Asked for while it was built (or probe verified while building).
                 if let Some(url) = state.pending.take() {
                     view.load(&url);
+                } else if self.folder.as_ref().is_some_and(|app| app.gate.verified()) {
+                    view.script(folder::ENTER_SCRIPT);
                 }
                 *self.native.borrow_mut() = Some(view);
             },
@@ -259,7 +272,7 @@ impl Page {
                 root.clone_from(folder);
                 moved
             });
-            if moved {
+            if moved && app.gate.verified() {
                 self.go(&mut state, &folder::start());
             }
             return;
@@ -366,6 +379,18 @@ impl Page {
                 return sends;
             },
             Event::Document(_) => return sends,
+            Event::Verified => {
+                if let Some(view) = &*self.native.borrow() {
+                    view.script(folder::ENTER_SCRIPT);
+                }
+                return sends;
+            },
+            Event::Failed(error) => {
+                tracing::warn!("browser {}: {error}", self.outbox.key);
+                state.failed = Some(error);
+                *self.native.borrow_mut() = None;
+                return sends;
+            },
         };
         if let (Some(loading), Some(msg)) = (loading, &state.loading) {
             sends.push(with(msg, [
@@ -434,6 +459,11 @@ pub(crate) struct Browsers {
     /// Where folder apps' storage is kept, by mod and key; none keeps it
     /// while each page is open only.
     storage: Option<PathBuf>,
+    /// Shared storage keepers by file path so two browser IDs with the same
+    /// owner and storage key coordinate through one keeper and save thread.
+    keepers: HashMap<PathBuf, Weak<folder::storage::Keeper>>,
+    /// Workers of recently-replaced folder pages so quit waits for their save.
+    closing: Vec<folder::storage::FlushHandle>,
 }
 
 impl Browsers {
@@ -445,6 +475,8 @@ impl Browsers {
             events,
             wake,
             storage: None,
+            keepers: HashMap::new(),
+            closing: Vec::new(),
         }
     }
 
@@ -453,6 +485,19 @@ impl Browsers {
     pub(crate) fn keeping_storage(mut self, folder: Option<PathBuf>) -> Self {
         self.storage = folder;
         self
+    }
+
+    /// Saves every folder app's pending storage changes and waits for them
+    /// (and any recently-closed folder pages) to reach disk.
+    pub(crate) fn flush(&self) {
+        for page in self.pages.values() {
+            if let Some(app) = &page.folder {
+                app.keeper.flush();
+            }
+        }
+        for handle in &self.closing {
+            handle.flush();
+        }
     }
 
     /// The page `element` of the mod `owner` shows, made now if it is new,
@@ -468,7 +513,12 @@ impl Browsers {
                 page.update(element);
                 return Ok(page.clone());
             }
-            self.pages.remove(&key);
+            if let Some(removed) = self.pages.remove(&key)
+                && let Some(app) = &removed.folder
+            {
+                self.closing.retain(|handle| !handle.exited());
+                self.closing.push(app.keeper.flush_handle());
+            }
         }
         self.room(owner)?;
         let folder = element.folder.as_ref().map(|root| {
@@ -476,9 +526,23 @@ impl Browsers {
                 let folder = self.storage.as_deref()?;
                 Some(folder::storage::storage_file(folder, owner, key))
             });
+            let keeper = match keep {
+                Some(path) => {
+                    self.keepers.retain(|_, keeper| keeper.strong_count() > 0);
+                    if let Some(existing) = self.keepers.get(&path).and_then(Weak::upgrade) {
+                        existing
+                    } else {
+                        let keeper = folder::storage::Keeper::new(Some(path.clone()));
+                        self.keepers.insert(path, Arc::downgrade(&keeper));
+                        keeper
+                    }
+                },
+                None => folder::storage::Keeper::new(None),
+            };
             AppFolder {
                 root: Arc::new(Mutex::new(root.clone())),
-                keeper: folder::storage::Keeper::new(keep),
+                keeper,
+                gate: Arc::new(folder::Gate::new()),
                 key: element.storage.clone(),
             }
         });
@@ -560,27 +624,34 @@ impl Browsers {
     }
 
     /// What the pages reported since the last call, as messages for their
-    /// mods: `(mod, message)`.
-    fn take(&self) -> Vec<(String, Data)> {
+    /// mods: `(mod, message)`, and whether any page failed and needs a redraw.
+    fn take(&self) -> (Vec<(String, Data)>, bool) {
         let mut sends = Vec::new();
+        let mut failed = false;
         for (key, event) in self.events.try_iter().take(BACKLOG) {
+            let is_failed = matches!(event, Event::Failed(_));
             if let Some(page) = self.pages.get(&key) {
                 for msg in page.report(event) {
                     sends.push((page.owner.clone(), msg));
                 }
+                failed |= is_failed;
             }
         }
         // Whatever is left past the backlog is stale by now.
         while self.events.try_recv().is_ok() {}
-        sends
+        (sends, failed)
     }
 }
 
 impl MoonframeApp {
     /// Hands what the pages reported to their mods.
     fn browser_reports(&mut self, cx: &mut Context<Self>) {
-        for (owner, msg) in self.browsers.take() {
+        let (sends, failed) = self.browsers.take();
+        for (owner, msg) in sends {
             self.deliver(&owner, msg, cx);
+        }
+        if failed {
+            cx.notify();
         }
     }
 }
@@ -712,184 +783,4 @@ pub(crate) fn snap(bounds: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
-    use {
-        super::{Browser, Browsers, Data, Event, shows},
-        gpui_kit::{Bounds, point, px, size},
-        moonframe_core::Look,
-        std::{collections::BTreeMap, rc::Rc, sync::Arc},
-    };
-
-    fn element(id: &str, url: Option<&str>) -> Browser {
-        Browser {
-            look: Look::default(),
-            id: id.to_owned(),
-            url: url.map(str::to_owned),
-            zoom: 1.0,
-            navigate: Some(Data::Map(BTreeMap::from([(
-                "go".to_owned(),
-                Data::Bool(true),
-            )]))),
-            loading: Some(Data::String("loading".to_owned())),
-            folder: None,
-            storage: None,
-        }
-    }
-
-    fn browsers() -> Browsers {
-        Browsers::new(Arc::new(|| {}))
-    }
-
-    #[test]
-    fn pages_are_kept_by_mod_and_id_and_bounded() {
-        let mut browsers = browsers();
-        let first = browsers.open("docs", &element("a", None)).unwrap();
-        let again = browsers.open("docs", &element("a", None)).unwrap();
-        assert!(Rc::ptr_eq(&first, &again));
-        assert!(!Rc::ptr_eq(
-            &first,
-            &browsers.open("other", &element("a", None)).unwrap()
-        ));
-        for id in ["b", "c", "d"] {
-            browsers.open("docs", &element(id, None)).unwrap();
-        }
-        let refused = browsers.open("docs", &element("e", None));
-        assert!(refused.is_err_and(|error| error.contains("already has")));
-    }
-
-    #[test]
-    fn a_new_url_from_the_mod_navigates_and_the_same_one_does_not() {
-        let mut browsers = browsers();
-        let page = browsers
-            .open("docs", &element("a", Some("https://a.test/")))
-            .unwrap();
-        // Not built yet: the first address waits for the view.
-        assert_eq!(
-            page.state.borrow().pending.as_deref(),
-            Some("https://a.test/")
-        );
-        page.state.borrow_mut().pending = None;
-        browsers
-            .open("docs", &element("a", Some("https://a.test/")))
-            .unwrap();
-        assert_eq!(page.state.borrow().pending, None);
-        browsers
-            .open("docs", &element("a", Some("https://b.test/")))
-            .unwrap();
-        assert_eq!(
-            page.state.borrow().pending.as_deref(),
-            Some("https://b.test/")
-        );
-    }
-
-    #[test]
-    fn reports_become_the_messages_the_mod_asked_for() {
-        let mut browsers = browsers();
-        let page = browsers.open("docs", &element("a", None)).unwrap();
-        let started = page.report(Event::Started("https://a.test/".to_owned()));
-        let field = |msg: &Data, key: &str| match msg {
-            Data::Map(map) => map.get(key).cloned(),
-            _ => None,
-        };
-        assert_eq!(started.len(), 2);
-        // A string message is wrapped; a table one gets the fields added.
-        assert_eq!(
-            field(&started[0], "msg"),
-            Some(Data::String("loading".to_owned()))
-        );
-        assert_eq!(field(&started[0], "loading"), Some(Data::Bool(true)));
-        assert_eq!(field(&started[1], "go"), Some(Data::Bool(true)));
-        assert_eq!(
-            field(&started[1], "url"),
-            Some(Data::String("https://a.test/".to_owned()))
-        );
-        assert_eq!(field(&started[1], "loading"), Some(Data::Bool(true)));
-        // The load ending is news; the same report again is not.
-        let finished = page.report(Event::Finished("https://a.test/".to_owned()));
-        assert_eq!(finished.len(), 2);
-        assert_eq!(field(&finished[1], "loading"), Some(Data::Bool(false)));
-        assert_eq!(
-            page.report(Event::Finished("https://a.test/".to_owned()))
-                .len(),
-            1
-        );
-        let titled = page.report(Event::Title("A".to_owned()));
-        assert_eq!(
-            field(&titled[0], "title"),
-            Some(Data::String("A".to_owned()))
-        );
-        // A popup's address opens in the page; anything else is ignored.
-        assert!(page.report(Event::Open("vscode://x".to_owned())).is_empty());
-        assert_eq!(page.state.borrow().pending, None);
-        // Nor a file, which a web page must not reach.
-        assert!(
-            page.report(Event::Open("file:///etc/passwd".to_owned()))
-                .is_empty()
-        );
-        assert_eq!(page.state.borrow().pending, None);
-        page.report(Event::Open("https://c.test/".to_owned()));
-        assert_eq!(
-            page.state.borrow().pending.as_deref(),
-            Some("https://c.test/")
-        );
-    }
-
-    #[test]
-    fn typed_addresses_load_even_the_one_shown() {
-        let mut browsers = browsers();
-        let page = browsers
-            .open("docs", &element("a", Some("https://a.test/")))
-            .unwrap();
-        page.state.borrow_mut().pending = None;
-        assert!(browsers.visit("docs", "a", "a.test/"));
-        assert_eq!(
-            page.state.borrow().pending.as_deref(),
-            Some("https://a.test/")
-        );
-        assert!(browsers.visit("docs", "a", "two words"));
-        assert_eq!(
-            page.state.borrow().pending.as_deref(),
-            Some("https://duckduckgo.com/?q=two+words")
-        );
-        assert!(!browsers.visit("docs", "a", "  "));
-        assert!(!browsers.visit("docs", "b", "a.test"));
-        // The mod's address still stands: a new render does not undo it.
-        assert_eq!(page.address().as_deref(), Some("https://a.test/"));
-    }
-
-    #[test]
-    fn a_folder_app_starts_on_its_index_and_another_storage_is_another_page() {
-        let mut browsers = browsers().keeping_storage(Some(std::path::PathBuf::from("/tmp/kept")));
-        let app = |storage: Option<&str>| Browser {
-            folder: Some(std::path::PathBuf::from("/tmp/acme")),
-            storage: storage.map(str::to_owned),
-            ..element("board", None)
-        };
-        let page = browsers.open("notes", &app(Some("board"))).unwrap();
-        assert_eq!(
-            page.state.borrow().pending.as_deref(),
-            Some(super::folder::start().as_str())
-        );
-        let same = browsers.open("notes", &app(Some("board"))).unwrap();
-        assert!(Rc::ptr_eq(&page, &same));
-        let other = browsers.open("notes", &app(None)).unwrap();
-        assert!(!Rc::ptr_eq(&page, &other));
-        let web = browsers
-            .open("notes", &element("board", Some("https://a.test/")))
-            .unwrap();
-        assert!(web.folder.is_none());
-        // A folder app's address is the host's own, never the system's.
-        assert_eq!(other.command(moonframe_core::BrowserCommand::Open), None);
-    }
-
-    #[test]
-    fn covered_or_clipped_pages_hide() {
-        let at =
-            |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
-        let page = at(0., 0., 100., 100.);
-        assert!(shows(page, &[]));
-        assert!(shows(page, &[at(100., 0., 20., 20.)]));
-        assert!(!shows(page, &[at(90., 90., 20., 20.)]));
-        assert!(!shows(at(0., 0., 0., 100.), &[]));
-    }
-}
+mod tests;
