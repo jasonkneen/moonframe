@@ -324,8 +324,8 @@ fn wheel(
             cx.stop_propagation();
             let delta = event.delta.pixel_delta(window.line_height());
             let mut at = travel(scroll_bounds.get(), event.position, event.position);
-            at.dx = f32::from(delta.x);
-            at.dy = f32::from(delta.y);
+            at.dx = crate::zoom::unscaled(delta.x);
+            at.dy = crate::zoom::unscaled(delta.y);
             if at.dx == 0.0 && at.dy == 0.0 {
                 return;
             }
@@ -410,11 +410,11 @@ fn gestures(
 
 /// Where `now` is in `bounds`, and how far it went from `start`.
 pub(super) fn travel(bounds: Bounds<Pixels>, now: Point<Pixels>, start: Point<Pixels>) -> Travel {
-    let width = f32::from(bounds.size.width);
-    let height = f32::from(bounds.size.height);
+    let width = crate::zoom::unscaled(bounds.size.width);
+    let height = crate::zoom::unscaled(bounds.size.height);
     let fraction = |offset: Pixels, size: f32| {
         if size > 0.0 {
-            f32::from(offset) / size
+            crate::zoom::unscaled(offset) / size
         } else {
             0.0
         }
@@ -422,8 +422,8 @@ pub(super) fn travel(bounds: Bounds<Pixels>, now: Point<Pixels>, start: Point<Pi
     Travel {
         x: fraction(now.x - bounds.origin.x, width),
         y: fraction(now.y - bounds.origin.y, height),
-        dx: f32::from(now.x - start.x),
-        dy: f32::from(now.y - start.y),
+        dx: crate::zoom::unscaled(now.x - start.x),
+        dy: crate::zoom::unscaled(now.y - start.y),
         width,
         height,
     }

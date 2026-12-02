@@ -149,7 +149,7 @@ impl RenderOnce for Field {
             frame = frame.font_family(theme.mono_font_family.clone());
         }
         frame = match (self.input.width, self.input.grow) {
-            (Some(width), _) => frame.w(px(width)).flex_shrink_0(),
+            (Some(width), _) => frame.w(crate::zoom::px(width)).flex_shrink_0(),
             (None, true) => frame.flex_1(),
             (None, false) => frame.min_w(px(MIN_WIDTH)),
         };

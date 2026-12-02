@@ -65,7 +65,7 @@ impl<'w> Draw<'w> for List {
             .ends
             .as_deref()
             .and_then(|ends| super::ends::vertical(ends, &handle, painter, place, cx));
-        let height = f32::from(handle.bounds().size.height);
+        let height = crate::zoom::unscaled(handle.bounds().size.height);
         let height = if height > 0.0 {
             height
         } else {
@@ -75,7 +75,7 @@ impl<'w> Draw<'w> for List {
             // `follow` or `scroll_end` may set `-Pixels::MAX`, which GPUI clamps
             // in prepaint; clamp here too so the bottom rows are requested now.
             let max_scroll = (pad.top + rows_of.total(self.count) + pad.bottom - height).max(0.0);
-            scrolled = (-f32::from(handle.offset().y)).clamp(0.0, max_scroll);
+            scrolled = crate::zoom::unscaled(-handle.offset().y).clamp(0.0, max_scroll);
         }
         let shown = rows_of.shown(scrolled, height, self.count);
         let built = self.start..self.start + self.rows.len();
@@ -96,10 +96,10 @@ impl<'w> Draw<'w> for List {
                     let child = node.draw(painter, &place.child(index, Direction::Column), cx);
                     div()
                         .absolute()
-                        .top(px(rows_of.top(index)))
+                        .top(crate::zoom::px(rows_of.top(index)))
                         .left_0()
                         .right_0()
-                        .h(px(rows_of.height(index)))
+                        .h(crate::zoom::px(rows_of.height(index)))
                         .flex()
                         .flex_col()
                         .justify_center()
@@ -138,7 +138,7 @@ impl<'w> Draw<'w> for List {
                     .relative()
                     .flex_shrink_0()
                     .w_full()
-                    .h(px(rows_of.total(self.count)))
+                    .h(crate::zoom::px(rows_of.total(self.count)))
                     .children(rows)
                     .children(measure),
             )

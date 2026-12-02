@@ -17,6 +17,8 @@ pub(crate) struct MainWindow {
     app: Entity<MoonframeApp>,
     /// Keep the window's place for the next launch, while it is open.
     _placement: Option<[Subscription; 2]>,
+    /// The zoom `app.window` was last told at.
+    zoomed: f32,
 }
 
 impl MainWindow {
@@ -31,6 +33,7 @@ impl MainWindow {
         Self {
             app,
             _placement: placement.map(|path| crate::placement::remember(path, window, cx)),
+            zoomed: crate::zoom::scale(),
         }
     }
 
@@ -45,7 +48,12 @@ impl MainWindow {
 }
 
 impl Render for MainWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // At another zoom the window's size reads otherwise.
+        if self.zoomed != crate::zoom::scale() {
+            self.zoomed = crate::zoom::scale();
+            self.app.update(cx, |app, cx| app.sync_window(window, cx));
+        }
         let app = self.app.read(cx);
         let layers = app.views.layers().clone();
         let focus = app.focus.clone();

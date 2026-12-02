@@ -2348,6 +2348,9 @@ export type App = {
 	title: string?,
 	appearance: Appearance,
 	window: WindowState,
+	-- The page zoom of every window, 0.8 to 2 (1 is 100%), kept across
+	-- launches; set with `{ to = "app:zoom", msg = { scale = 1.25 } }`.
+	zoom: number,
 	-- Every screen, the primary one first.
 	displays: { DisplayInfo }?,
 	-- Each process or socket provider that has had something to report.
@@ -2488,6 +2491,15 @@ export type AccessibilityMsg = {
 export type CaptureMsg = {
 	text: boolean?,
 	reply: Data,
+}
+
+-- What `{ to = "app:zoom", msg = ... }` sets: the page zoom of every
+-- window, 0.8 to 2 (1 is 100%), kept across launches and read back as
+-- `app.zoom`. Text, controls and every length a mod gives grow with it;
+-- what the app tells mods about sizes (`measure`, list scrolling, pointer
+-- moves, pane sizes, `app.window`'s size) stays in the mod's own pixels.
+export type ZoomMsg = {
+	scale: number,
 }
 
 -- What `{ to = "app:share", msg = ... }` offers to the system's share menu
@@ -2635,6 +2647,7 @@ export type DevtoolsMsg =
 -- `"app:icon"` (`msg` `"default"` or an image file's path: the app's icon
 -- in the Dock, changed at once until the app quits; macOS only),
 -- `"app:notify"` (`msg` a `NotifyMsg`), `"app:pick"` (`msg` a `PickMsg`),
+-- `"app:zoom"` (`msg` a `ZoomMsg`),
 -- `"app:edit"` (`msg` an `EditMsg`), `"app:window"` (`msg` a `WindowMsg`),
 -- `"app:devtools"` (`msg` a `DevtoolsMsg`), `"app:capture"` (`msg` a `CaptureMsg`), `"app:share"` (`msg` a `ShareMsg`), `"app:selection"` (`msg` a `SelectionMsg`), `"app:accessibility"` (`msg` an `AccessibilityMsg`), `"app:status-item"` (`msg` a
 -- `StatusItemMsg`), `"app:hotkey"` (`msg` a `HotkeyMsg`), `"app:corner"` (`msg` a `CornerMsg`), `"app:pdf"` (`msg` a `PdfMsg`), `"app:text"` (`msg` a `TextMsg`) and `"app:open"` (`msg` a web address, opened in the system's browser, or one `mailto:` address without headers, opened in its mail app).

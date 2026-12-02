@@ -91,11 +91,11 @@ pub(super) fn draw<'w>(
         .look(&look, theme)
         .edges(look.base.border, &look.base, theme);
     element = match image.width {
-        Some(width) => element.w(px(width)),
+        Some(width) => element.w(crate::zoom::px(width)),
         None => element.w_full(),
     };
     element = match image.height {
-        Some(height) => element.h(px(height)),
+        Some(height) => element.h(crate::zoom::px(height)),
         None => element.h_full(),
     };
     element = element.child(measure(image, natural, key, place, cx));
@@ -140,10 +140,11 @@ pub(super) fn draw<'w>(
     with_extras(element, &image.extras, painter, place, cx).into_any_element()
 }
 
-/// The zoom at which the picture fits a box, as `fit` fits it.
+/// The zoom at which the picture fits a box, as `fit` fits it: of the
+/// mod's pixels, whatever the page zoom.
 fn fitting(fit: Fit, natural: (f32, f32), laid: Size<Pixels>) -> f32 {
-    let across = f32::from(laid.width) / natural.0;
-    let down = f32::from(laid.height) / natural.1;
+    let across = crate::zoom::unscaled(laid.width) / natural.0;
+    let down = crate::zoom::unscaled(laid.height) / natural.1;
     match fit {
         Fit::Cover => across.max(down),
         Fit::ScaleDown => across.min(down).min(1.0),
@@ -166,9 +167,12 @@ fn rect(image: &Image, natural: (f32, f32), laid: Size<Pixels>) -> Bounds<Pixels
         Some(_) => image.center.unwrap_or([0.5, 0.5]),
         None => [0.5, 0.5],
     };
-    let left = f32::from(laid.width) / 2.0 - x * width;
-    let top = f32::from(laid.height) / 2.0 - y * height;
-    Bounds::new(point(px(left), px(top)), size(px(width), px(height)))
+    let left = crate::zoom::unscaled(laid.width) / 2.0 - x * width;
+    let top = crate::zoom::unscaled(laid.height) / 2.0 - y * height;
+    Bounds::new(
+        point(crate::zoom::px(left), crate::zoom::px(top)),
+        size(crate::zoom::px(width), crate::zoom::px(height)),
+    )
 }
 
 /// A canvas over the box that keeps its size, draws again when it
@@ -205,8 +209,8 @@ fn measure(
             let reading = [
                 natural.0 as u32,
                 natural.1 as u32,
-                f32::from(laid.width).round() as u32,
-                f32::from(laid.height).round() as u32,
+                crate::zoom::unscaled(laid.width).round() as u32,
+                crate::zoom::unscaled(laid.height).round() as u32,
                 (zoom * 10_000.0).round() as u32,
             ];
             let changed = TOLD.with_borrow_mut(|told| {
@@ -229,8 +233,8 @@ fn measure(
             let fields = [
                 ("width", natural.0),
                 ("height", natural.1),
-                ("box_width", f32::from(laid.width)),
-                ("box_height", f32::from(laid.height)),
+                ("box_width", crate::zoom::unscaled(laid.width)),
+                ("box_height", crate::zoom::unscaled(laid.height)),
                 ("fit", zoom),
             ]
             .into_iter()

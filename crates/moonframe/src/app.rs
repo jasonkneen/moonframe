@@ -84,6 +84,7 @@ mod view;
 mod watch;
 mod window_state;
 mod windows;
+mod zooming;
 #[cfg(all(test, unix, feature = "markdown"))]
 pub(crate) use picking::selection_file;
 pub(crate) use {
@@ -382,6 +383,7 @@ impl MoonframeApp {
             selected: None,
         };
         app.load_measure();
+        app.load_zoom();
         live::ticking(cx);
         app.load_inspect_shortcut(cx);
         app.apply_theme(cx);
@@ -425,17 +427,19 @@ impl MoonframeApp {
         self.terminals.set_palette(scheme.map(Scheme::palette));
         let sheet: &Stylesheet = self.workspace.stylesheet();
         let theme = Theme::global_mut(cx);
-        theme.font_size = sheet.font_size.map_or(self.defaults.font_size, px);
+        // At the page zoom, as every length a mod gives is (`crate::zoom`).
+        let zoom = crate::zoom::scale();
+        theme.font_size = sheet.font_size.map_or(self.defaults.font_size, px) * zoom;
         theme.font_family = sheet
             .font_family
             .clone()
             .map_or_else(|| self.defaults.font_family.clone(), SharedString::from);
-        theme.mono_font_size = sheet.mono.size.map_or(self.defaults.mono_font_size, px);
+        theme.mono_font_size = sheet.mono.size.map_or(self.defaults.mono_font_size, px) * zoom;
         theme.mono_font_family = sheet.mono.family.clone().map_or_else(
             || self.defaults.mono_font_family.clone(),
             SharedString::from,
         );
-        theme.radius = sheet.radius.map_or(self.defaults.radius, px);
+        theme.radius = sheet.radius.map_or(self.defaults.radius, px) * zoom;
         let dark = theme.is_dark();
         let overrides = if scheme.is_some() {
             &[][..]

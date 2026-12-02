@@ -108,13 +108,13 @@ impl<'w> Draw<'w> for Markdown {
             frame = frame.flex_1();
         }
         if let Some(width) = self.width.or(look.base.width) {
-            frame = frame.w(px(width));
+            frame = frame.w(crate::zoom::px(width));
         }
         if let Some(height) = self.height.or(look.base.height) {
-            frame = frame.h(px(height));
+            frame = frame.h(crate::zoom::px(height));
         }
         if let Some(width) = self.max_width {
-            frame = frame.max_w(px(width));
+            frame = frame.max_w(crate::zoom::px(width));
         }
         frame.child(document).child(watch).into_any_element()
     }
