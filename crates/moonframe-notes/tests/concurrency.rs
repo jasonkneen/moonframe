@@ -252,8 +252,16 @@ fn write_high_preempts_write_low_backlog() {
             .unwrap();
         }));
     }
-    // Give the low tasks time to enqueue into queues.low.
-    thread::sleep(Duration::from_millis(25));
+    // Wait until all 20 low tasks are actually queued behind the blocker.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while writer.pending().1 < 20 {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for low tasks to queue: {:?}",
+            writer.pending()
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
 
     // Submit a high-priority task while all 20 low tasks are queued.
     let high_thread = {
@@ -267,7 +275,15 @@ fn write_high_preempts_write_low_backlog() {
             .unwrap();
         })
     };
-    thread::sleep(Duration::from_millis(10));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while writer.pending().0 < 1 {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for high task to queue: {:?}",
+            writer.pending()
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
 
     // Release the blocker and wait for everything to drain.
     gate_release.wait();
