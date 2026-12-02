@@ -37,7 +37,7 @@ impl BlockPick {
 
 /// The mod `from` is, or an instance of: `notes` for `notes`, `notes#2` or
 /// `shell/notes#2`.
-pub(crate) fn mod_of(from: &str) -> &str {
+fn mod_of(from: &str) -> &str {
     let name = from.rsplit('/').next().unwrap_or(from);
     name.split('#').next().unwrap_or(name)
 }

@@ -174,4 +174,14 @@ return mod {
         !other_view.contains("Ship the acme release"),
         "the other mod never receives the picked block: {other_view}"
     );
+    // Right after the pick ends, another mod cannot immediately grab the
+    // window either, so two mods cannot alternate and lock clicks.
+    app.update(window.cx, |app, cx| {
+        app.deliver("other", moonframe_core::Data::from("steal"), cx);
+    });
+    window.settle();
+    assert!(
+        app.read_with(window.cx, |app, _| app.inspector.blocks.is_none()),
+        "the cooldown after a pick applies to every mod"
+    );
 }

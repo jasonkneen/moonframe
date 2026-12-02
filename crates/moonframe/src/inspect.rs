@@ -160,8 +160,8 @@ pub(crate) struct Inspector {
     pub(crate) window: Option<WindowId>,
     /// A block pick a mod asked for (`app:pick-block`), in the main window.
     pub(crate) blocks: Option<blocks::BlockPick>,
-    /// The mod whose block pick the user last left with Escape, and when.
-    pub(crate) block_left: Option<(String, std::time::Instant)>,
+    /// When the last block pick ended, so no mod can lock the window's clicks.
+    pub(crate) block_left: Option<std::time::Instant>,
 }
 
 impl Inspector {

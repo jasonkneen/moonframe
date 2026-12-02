@@ -8,8 +8,9 @@ use {
     std::time::Instant,
 };
 
-/// How long a mod the user left a pick of waits to start another: a mod
-/// starting one again at once would keep the window's clicks forever.
+/// How long after a block pick ends before any mod may start another:
+/// without a pause, mods alternating on timers could keep the window's
+/// clicks forever.
 const AGAIN_AFTER: Duration = Duration::from_secs(2);
 
 impl MoonframeApp {
@@ -34,14 +35,13 @@ impl MoonframeApp {
             );
             return;
         }
-        if let Some((ended, at)) = &self.inspector.block_left
-            && ended == blocks::mod_of(from)
+        if let Some(at) = self.inspector.block_left
             && at.elapsed() < AGAIN_AFTER
         {
             self.workspace.refuse(
                 from,
                 Error::new(
-                    "`app:pick-block`: its last pick just ended; ask again in a moment, as the user acts",
+                    "`app:pick-block`: a block pick just ended; ask again in a moment, as the user acts",
                 ),
             );
             return;
@@ -208,8 +208,8 @@ impl MoonframeApp {
             return;
         };
         blocks::end(pick.window, cx);
-        // However it ended, the mod waits a moment to start another.
-        self.inspector.block_left = Some((pick.asker_mod().to_owned(), Instant::now()));
+        // However it ended, wait a moment before any mod starts another.
+        self.inspector.block_left = Some(Instant::now());
         let answer = pick.request.answer(picked);
         self.deliver(&pick.asker, answer, cx);
         cx.notify();
