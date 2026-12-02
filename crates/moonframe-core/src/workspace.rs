@@ -265,8 +265,7 @@ pub const DEMO: &str = "demo:";
 /// "scratch"`), or something it mounted: what it keeps lasts as long as its
 /// window, and is never saved.
 pub(crate) fn scratch(name: &str) -> bool {
-    name.strip_prefix(crate::entries::SCRATCH)
-        .is_some_and(|rest| rest.starts_with(':'))
+    crate::entries::is_scratch(name)
 }
 
 /// A module and what it last drew. A module that fails to load keeps
@@ -418,8 +417,10 @@ impl Workspace {
             .chain(
                 self.instances
                     .iter_mut()
-                    .filter(|(_, mounted)| {
-                        !mounted.owner.starts_with(DEMO) && !scratch(&mounted.owner)
+                    .filter(|(key, mounted)| {
+                        !mounted.owner.starts_with(DEMO)
+                            && !scratch(&mounted.owner)
+                            && !scratch(key)
                     })
                     .map(|(key, mounted)| (key.as_str(), &mut mounted.slot)),
             );

@@ -81,3 +81,132 @@ fn a_mod_from_a_folder_runs_in_a_scratch_window_thrown_away_as_it_closes(cx: &mu
         app.scratch.is_empty() && app.workspace.slot("scratch:notes").is_none()
     }));
 }
+
+#[gpui_kit::test]
+fn scratch_windows_are_rate_limited_capped_and_cannot_nest(cx: &mut TestAppContext) {
+    let outside = tempfile::tempdir().unwrap();
+    let mut dirs = Vec::new();
+    for i in 0..10 {
+        let dir = outside.path().join(format!("s{i}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let body = if i == 0 {
+            // Tries to open another scratch window on message `nest`.
+            let target = outside.path().join("s1");
+            format!(
+                r#"
+return mod {{
+	update = function(state, msg)
+		if msg == "nest" then
+			return state, {{ {{ to = "app:window", msg = {{ open = "{}", state = "scratch" }} }} }}
+		end
+	end,
+	view = function() return ui.text "nested" end,
+}}
+"#,
+                target.display()
+            )
+        } else {
+            TRIED.to_owned()
+        };
+        std::fs::write(dir.join("main.luau"), body).unwrap();
+        dirs.push(dir);
+    }
+
+    let opener = r#"
+return mod {
+	update = function(state, msg)
+		if type(msg) == "string" then
+			return state, { { to = "app:window", msg = { open = msg, state = "scratch" } } }
+		end
+	end,
+	view = function() return ui.text "opener" end,
+}
+"#;
+    let dir = folder(
+        r#"
+return mod {
+	update = function(state, msg)
+		if type(msg) == "table" and msg.close then
+			return state, { { to = "app:window", msg = { close = msg.close } } }
+		elseif type(msg) == "string" then
+			return state, { { to = "app:window", msg = { open = msg, state = "scratch" } } }
+		end
+	end,
+	view = function(state) return shell(state, ui.text "root") end,
+}
+"#,
+    );
+    for name in ["a", "b", "c"] {
+        let mod_dir = dir.path().join("mods").join(name);
+        std::fs::create_dir_all(&mod_dir).unwrap();
+        std::fs::write(mod_dir.join("main.luau"), opener).unwrap();
+    }
+
+    let mut window = open_in(cx, dir);
+    let app = window.app.clone();
+    let send = |window: &mut Window<'_>, to: &str, msg: &str| {
+        app.update(window.cx, |app, cx| app.deliver(to, msg.into(), cx));
+        window.settle();
+    };
+    let error = |window: &mut Window<'_>, slot: &str| {
+        app.read_with(window.cx, |app, _| {
+            app.workspace
+                .slot(slot)
+                .and_then(|s| s.error())
+                .map(|e| e.to_string())
+                .unwrap_or_default()
+        })
+    };
+    let open_count = |window: &mut Window<'_>| app.read_with(window.cx, |app, _| app.scratch.len());
+
+    // 1. Open s0, then immediately try to open s1: rate-limited.
+    send(&mut window, "a", &dirs[0].display().to_string());
+    assert_eq!(open_count(&mut window), 1);
+    send(&mut window, "a", &dirs[1].display().to_string());
+    assert_eq!(open_count(&mut window), 1);
+    assert!(
+        error(&mut window, "a").contains("once a second"),
+        "{}",
+        error(&mut window, "a")
+    );
+
+    // 2. A scratch window cannot open another scratch window, even past cooldown.
+    app.update(window.cx, |app, _| app.clear_reload_cooldown());
+    send(&mut window, "scratch:s0", "nest");
+    assert_eq!(open_count(&mut window), 1);
+    assert!(
+        error(&mut window, "scratch:s0").contains("cannot open another"),
+        "{}",
+        error(&mut window, "scratch:s0")
+    );
+
+    // 3. Per-mod cap: `a` opens 3 more (4 total), then a 5th is refused.
+    for dir in &dirs[1..4] {
+        app.update(window.cx, |app, _| app.clear_reload_cooldown());
+        send(&mut window, "a", &dir.display().to_string());
+    }
+    assert_eq!(open_count(&mut window), 4);
+    app.update(window.cx, |app, _| app.clear_reload_cooldown());
+    send(&mut window, "a", &dirs[4].display().to_string());
+    assert_eq!(open_count(&mut window), 4);
+    assert!(
+        error(&mut window, "a").contains("already has 4"),
+        "{}",
+        error(&mut window, "a")
+    );
+
+    // 4. Global cap: `b` opens 4 more (8 total), then `c` is refused.
+    for dir in &dirs[4..8] {
+        app.update(window.cx, |app, _| app.clear_reload_cooldown());
+        send(&mut window, "b", &dir.display().to_string());
+    }
+    assert_eq!(open_count(&mut window), 8);
+    app.update(window.cx, |app, _| app.clear_reload_cooldown());
+    send(&mut window, "c", &dirs[8].display().to_string());
+    assert_eq!(open_count(&mut window), 8);
+    assert!(
+        error(&mut window, "c").contains("at most 8"),
+        "{}",
+        error(&mut window, "c")
+    );
+}

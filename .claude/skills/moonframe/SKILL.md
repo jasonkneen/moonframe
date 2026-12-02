@@ -1208,10 +1208,12 @@ end,
   still talk to the app's own providers. `title` titles the window,
   marking it apart (else the mod's own); `closed` is what the asking mod
   hears as it closes. Asked again for the same folder, however its path is
-  written, the open window comes forward. A mod may have 4 open at once.
-  `state = "scratch"` is required with a folder; a folder without
-  `main.luau` is the sender's error. Close it as any mod's window, with
-  `{ close = "scratch:<name>" }`. GPUI only.
+  written, the open window comes forward. A mod may have 4 open at once (8
+  across the app, at most one new window a second), a scratch window cannot
+  open another, and other mods cannot mount a scratch mod. `state =
+  "scratch"` is required with a folder; a folder without `main.luau` is the
+  sender's error. Close it as any mod's window, with `{ close =
+  "scratch:<name>" }`. GPUI only.
 
 ```lua
 -- try a new version of notes, its state thrown away after

@@ -50,6 +50,13 @@ pub struct Entry {
 /// embedder's.
 pub const SCRATCH: &str = "scratch";
 
+/// Whether `name` is a scratch mod's (`scratch:<id>`) or an instance owned
+/// by one (`scratch:<id>/...`).
+pub fn is_scratch(name: &str) -> bool {
+    name.strip_prefix(SCRATCH)
+        .is_some_and(|rest| rest.starts_with(':'))
+}
+
 /// A cloneable, thread-safe handle for host-selected entries. Roots set policy;
 /// discovery/filtering belongs to the host, which calls `add_entry` for each.
 #[derive(Clone, Default)]

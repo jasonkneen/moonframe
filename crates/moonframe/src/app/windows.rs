@@ -150,6 +150,8 @@ impl MoonframeApp {
                         ModWindow::open(app.clone(), name.clone(), title, sizing, cx)
                     {
                         app.update(cx, |app, _| app.mod_windows.insert(name, handle));
+                    } else {
+                        app.update(cx, |app, cx| app.scratch_closed(&name, cx));
                     }
                 },
             }

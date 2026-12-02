@@ -6,13 +6,20 @@
 
 use {
     super::*,
-    moonframe_core::{ScratchWindow, entries::SCRATCH},
+    moonframe_core::{
+        ScratchWindow,
+        entries::{SCRATCH, is_scratch},
+    },
 };
 
 /// Longest id a scratch window's mod takes from its folder's name.
 const LONGEST_ID: usize = 40;
 /// Most scratch windows one mod may have open at once.
 const PER_MOD: usize = 4;
+/// Most scratch windows the whole app may have open at once.
+const TOTAL: usize = 8;
+/// Least time between opening two new scratch windows, shared with `reload`.
+const OPEN_COOLDOWN: Duration = Duration::from_secs(1);
 
 /// A scratch window open, by its mod's name.
 pub(crate) struct Scratch {
@@ -24,6 +31,13 @@ pub(crate) struct Scratch {
 }
 
 impl MoonframeApp {
+    /// Clears the reload/scratch-open cooldown, for end-to-end tests that
+    /// exercise the open-window caps without waiting a second per window.
+    #[cfg(all(test, unix, feature = "markdown"))]
+    pub(crate) fn clear_reload_cooldown(&mut self) {
+        self.requested_reload = None;
+    }
+
     /// Opens the mod in `request.folder` in a scratch window for `from`,
     /// or raises the one open on that folder.
     pub(super) fn scratch_window(
@@ -36,6 +50,13 @@ impl MoonframeApp {
             app.workspace
                 .refuse(from, Error::new(format!("`app:window`: {problem}")));
         };
+        if is_scratch(from) {
+            refuse(
+                self,
+                "a scratch window cannot open another scratch window".to_owned(),
+            );
+            return;
+        }
         let folder = match request.folder.canonicalize() {
             Ok(folder) if folder.join("main.luau").is_file() => folder,
             _ => {
@@ -67,8 +88,31 @@ impl MoonframeApp {
                     );
                     return;
                 }
-                let id = self.scratch_id(&folder);
                 let entries = self.hub.read(cx).entries().clone();
+                let total = entries
+                    .snapshot()
+                    .values()
+                    .filter(|entry| entry.namespace == SCRATCH)
+                    .count();
+                if total >= TOTAL {
+                    refuse(
+                        self,
+                        format!("at most {TOTAL} scratch windows may be open at once"),
+                    );
+                    return;
+                }
+                let now = std::time::Instant::now();
+                if self
+                    .requested_reload
+                    .is_some_and(|at| now.duration_since(at) < OPEN_COOLDOWN)
+                {
+                    refuse(
+                        self,
+                        "scratch windows may open at most once a second".to_owned(),
+                    );
+                    return;
+                }
+                let id = self.scratch_id(&folder);
                 let name = match entries.add_scratch(&id, &folder) {
                     Ok(name) => name,
                     Err(problem) => {
@@ -76,6 +120,7 @@ impl MoonframeApp {
                         return;
                     },
                 };
+                self.requested_reload = Some(now);
                 self.scratch.insert(name.clone(), Scratch {
                     folder,
                     asker: from.to_owned(),

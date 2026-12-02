@@ -108,3 +108,45 @@ fn the_scratch_namespace_is_the_apps_alone() {
     );
     assert!(crate::entries::module_name("scratch:tally"));
 }
+
+#[test]
+fn a_mod_cannot_mount_a_scratch_mod() {
+    let stealer = r#"
+return mod {
+  view = function() return ui.mount { "scratch:tally", id = "main" } end,
+}
+"#;
+    let placer = r#"
+return mod {
+  view = function() return ui.mount { "scratch:tally" } end,
+}
+"#;
+    let dir = app(&[("stealer", stealer), ("placer", placer)]);
+    let outside = tempfile::tempdir().unwrap();
+    write(outside.path(), "tally/main.luau", TALLY);
+    let memory = Memory::default();
+    let mut workspace = Workspace::open_with(dir.path(), false, Some(Box::new(memory.clone())));
+    let entries = crate::entries::Entries::default();
+    entries
+        .add_scratch("tally", outside.path().join("tally"))
+        .unwrap();
+    workspace.set_roots(entries.apply(workspace.roots().clone()));
+    workspace.flush();
+    for mod_name in ["stealer", "placer"] {
+        let error = workspace
+            .slot(mod_name)
+            .and_then(|slot| slot.error())
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(
+            error.contains("cannot be mounted"),
+            "{mod_name} should be refused: {error}"
+        );
+    }
+    assert!(workspace.slot("scratch:tally#main").is_none());
+    let kept = memory.0.borrow().0.clone();
+    assert!(
+        kept.keys().all(|key| !key.contains("scratch:")),
+        "nothing from scratch may reach the store: {kept:?}"
+    );
+}
