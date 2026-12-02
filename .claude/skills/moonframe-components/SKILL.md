@@ -255,6 +255,12 @@ macOS, ctrl elsewhere) then a key, joined by `-`.
   clears it on screen. `region = "main"` reads a region's mods instead;
   neither, only the selection. `max` cuts each (64,000 characters): what
   an assistant sends with a question.
+- **Pick a block:** `{ to = "app:pick-block", msg = { reply = "took" } }`
+  lets the user frame a `ui.text` or a top-level `ui.markdown` block with
+  the pointer, step into a list's items or a table's cells with ↓ and ↑,
+  and take it with Enter or a click; the mod hears `reply` with `picked`,
+  `kind`, `level?`, `text` (whole), `markdown?` (its source) and `mod`.
+  Escape answers `picked = false`.
 - **Page zoom:** `{ to = "app:zoom", msg = { scale = 1.25 } }` zooms
   every window, 0.8 to 2, kept across launches and read as `app.zoom`:
   text, controls and every length a mod gives grow; what the app tells

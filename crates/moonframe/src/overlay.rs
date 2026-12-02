@@ -13,6 +13,7 @@ use {
     },
 };
 
+mod blocks;
 mod highlight;
 mod measure;
 mod trail;
@@ -38,6 +39,9 @@ impl MoonframeApp {
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let inspector = &self.inspector;
+        if inspector.blocks.is_some() {
+            return self.block_pick_layers(cx);
+        }
         if !inspector.picking && inspector.selected.is_none() {
             return Vec::new();
         }
