@@ -10,7 +10,7 @@ import json
 import os
 import time
 
-from irc_client import IrcConfig, IrcConnection
+from irc_client import LOOPBACK_HOSTS, IrcConfig, IrcConnection
 from irc_commands import handle_command
 from irc_events import handle_event
 from irc_protocol import casefold, is_channel
@@ -197,6 +197,8 @@ class IrcBackend:
             return False, "Enter a nickname without spaces that starts with a letter"
         if account and not password:
             return False, "Enter the password for your account, or leave the account empty"
+        if password and not tls and host not in LOOPBACK_HOSTS:
+            return False, "Signing in needs TLS: turn TLS on (usually port 6697), or leave the account and password empty"
         self.disconnect()
         self.config = IrcConfig(
             host=host,
@@ -306,7 +308,12 @@ class IrcBackend:
             changed = True
         if self.conn is not None:
             for kind, payload in self.conn.drain_events():
-                handle_event(self, kind, payload, rt)
+                try:
+                    handle_event(self, kind, payload, rt)
+                except Exception as exc:  # untrusted server input: drop the line, keep running
+                    add_system(self.store, SERVER_BUFFER, "info", [
+                        {"text": f"Ignored a line Chorus could not handle ({type(exc).__name__})", "muted": True},
+                    ])
                 changed = True
         expired = [key for key, at in self.typing_expires.items() if now >= at]
         if expired:

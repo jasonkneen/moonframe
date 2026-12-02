@@ -169,6 +169,9 @@ def default_isupport():
     }
 
 
+_STRING_TOKENS = {"CHANMODES", "CHANTYPES", "NETWORK", "STATUSMSG"}
+
+
 def parse_prefix_token(value):
     match = re.match(r"^\(([^)]*)\)(.*)$", value or "")
     if not match or len(match.group(1)) != len(match.group(2)):
@@ -195,6 +198,10 @@ def apply_isupport(isupport, params):
                 pass
         elif key == "CASEMAPPING":
             isupport[key] = val.lower() or "rfc1459"
+        elif key in _STRING_TOKENS:
+            # Servers are untrusted: a bare or empty token keeps the default.
+            if val:
+                isupport[key] = _unescape_isupport(val)
         else:
             isupport[key] = _unescape_isupport(val) if eq else True
     return isupport

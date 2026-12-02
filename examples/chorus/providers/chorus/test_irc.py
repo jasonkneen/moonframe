@@ -73,6 +73,13 @@ class TestIrcProtocol(unittest.TestCase):
         self.assertEqual(split_names_entry("@+maya!m@host", "~&@%+"), ("@+", "maya"))
         self.assertEqual(split_names_entry("kenji", "@+"), ("", "kenji"))
 
+    def test_malformed_isupport_keeps_defaults(self):
+        isupport = apply_isupport(default_isupport(), ["me", "CHANTYPES", "NETWORK=", "PREFIX", "CHANMODES", "are supported"])
+        self.assertEqual(isupport["CHANTYPES"], "#&")
+        self.assertEqual(isupport["PREFIX"], ("ov", "@+"))
+        self.assertEqual(isupport["NETWORK"], "")
+        self.assertNotIn("CHANMODES", isupport)
+
     def test_formatting_ctcp_and_mentions(self):
         self.assertEqual(irc_to_markdown("\x02bold\x02 \x1ditalic\x1d \x0304,01red\x03 plain"), "**bold** _italic_ red plain")
         self.assertEqual(irc_to_markdown("\x02unclosed"), "**unclosed**")
@@ -348,6 +355,30 @@ class TestIrcRuntime(IrcHarness, unittest.TestCase):
         self.rt.handle_message({"cmd": "open_channel", "channel_id": "*server"})
         self.rt.handle_message({"cmd": "send_message", "text": "hello?"})
         self.assertIn("/join", self.snap()["toast"]["text"])
+
+    def test_credentials_never_cross_a_plain_text_link(self):
+        self.rt.handle_message({"cmd": "connect_irc", "server": "irc.example.org:6667", "tls": False, "nick": "fabien", "account": "chorus", "password": "hunter2"})
+        self.assertEqual(self.rt.active_backend, "demo")
+        self.assertIn("needs TLS", self.snap()["irc"]["error"])
+
+    def test_unprompted_authenticate_gets_no_password(self):
+        self.connect_and_join()
+        conn = self.rt.irc.conn
+        conn.config.sasl_account, conn.config.sasl_password = "chorus", "hunter2"
+        self.state.lines_from_clients.clear()
+        for c in self.state.real_clients():
+            c.send("AUTHENTICATE +")
+        time.sleep(0.5)
+        self.assertFalse(any(ln.startswith("AUTHENTICATE") for ln in self.state.lines_from_clients))
+
+    def test_a_line_that_breaks_a_handler_is_dropped_not_fatal(self):
+        self.connect_and_join()
+        self.rt.irc.conn.isupport["PREFIX"] = None  # a handler now raises on every message
+        self.state.bot_line("maya", "PRIVMSG #chorus :boom")
+        self.assertTrue(pump(self.rt, lambda: "could not handle" in self.server_log()))
+        self.rt.irc.conn.isupport["PREFIX"] = ("ov", "@+")
+        self.state.bot_line("maya", "PRIVMSG #chorus :still alive")
+        self.assertTrue(pump(self.rt, lambda: "still alive" in self.bodies()))
 
     def test_unreachable_server_reports_and_returns_to_demo(self):
         self.rt.handle_message({"cmd": "connect_irc", "server": "127.0.0.1:1", "tls": False, "nick": "fabien"})

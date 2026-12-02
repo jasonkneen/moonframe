@@ -45,6 +45,7 @@ _FATAL_BEFORE_WELCOME = {
     "465": "You are banned from this server",
 }
 _NICK_TAKEN = {"433", "436", "437"}
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _SASL_FAILED = {"902", "904", "905", "906"}
 
 
@@ -83,8 +84,13 @@ class IrcConfig:
         self.sasl_password = sasl_password or None
 
     @property
+    def private_link(self):
+        """TLS, or a server on this machine (a local bouncer): safe for credentials."""
+        return self.tls or self.host in LOOPBACK_HOSTS
+
+    @property
     def wants_sasl(self):
-        return bool(self.sasl_account and self.sasl_password)
+        return bool(self.sasl_account and self.sasl_password and self.private_link)
 
 
 class IrcConnection:
@@ -125,6 +131,7 @@ class IrcConnection:
         self.sasl_ok = False
         self._offered = {}
         self._cap_negotiating = False
+        self._sasl_in_progress = False
         self._nick_attempt = 0
 
     # -- public API ---------------------------------------------------------------------------
@@ -206,7 +213,7 @@ class IrcConnection:
         cfg = self.config
         self._cap_negotiating = True
         self._write_now("CAP LS 302")
-        if cfg.password:
+        if cfg.password and cfg.private_link:
             self._write_now(format_line("PASS", cfg.password))
         self._write_now(format_line("NICK", self.nick))
         self._write_now(format_line("USER", cfg.username, "0", "*", cfg.realname))
@@ -361,7 +368,8 @@ class IrcConnection:
                     self.caps.discard(cap[1:])
                 else:
                     self.caps.add(cap)
-            if "sasl" in acked and not self.registered:
+            if "sasl" in acked and not self.registered and self.config.wants_sasl:
+                self._sasl_in_progress = True
                 self._write_now("AUTHENTICATE PLAIN")
             else:
                 self._end_cap()
@@ -372,8 +380,10 @@ class IrcConnection:
                 self.caps.discard(cap)
 
     def _handle_authenticate(self, msg):
-        if msg.param(0) != "+":
+        # Answer only the exchange we started: an unprompted `AUTHENTICATE +` gets nothing.
+        if msg.param(0) != "+" or not self._sasl_in_progress:
             return
+        self._sasl_in_progress = False
         cfg = self.config
         payload = f"{cfg.sasl_account}\0{cfg.sasl_account}\0{cfg.sasl_password}".encode("utf-8")
         encoded = base64.b64encode(payload).decode("ascii")
