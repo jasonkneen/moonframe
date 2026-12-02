@@ -15,6 +15,11 @@ workspace = true
 name = "commonplace"
 path = "src/bin/commonplace.rs"
 
+[[example]]
+name              = "wal_concurrency"
+path              = "examples/wal_concurrency.rs"
+required-features = ["provider"]
+
 [features]
 default = ["history"]
 # Pure-Rust gitoxide (`gix`) per-node history, diffs, restore, and authorship locks.

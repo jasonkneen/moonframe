@@ -57,6 +57,8 @@ pub(crate) struct Hub {
     providers: Providers,
     /// How each process or socket provider's link stands: `app.links`.
     links: BTreeMap<String, Data>,
+    /// How each provider's run stands: `app.providers`.
+    run_states: BTreeMap<String, Data>,
     /// The last of each `app.<key>` shared app-wide.
     latest: BTreeMap<String, Data>,
     /// The main windows, the one active last first.
@@ -65,6 +67,8 @@ pub(crate) struct Hub {
     next: u64,
     launch: Launch,
     history: Option<Arc<Kept>>,
+    /// Rate-limiting and debounced saving for `app:zoom` across every window.
+    pub(super) zoom: zooming::Zoom,
 }
 
 /// A main window, as the hub knows it.
@@ -94,7 +98,7 @@ pub(super) struct Joined {
 }
 
 /// What a provider event does in one window.
-enum Delivery {
+pub(super) enum Delivery {
     Share(String, Data),
     Failed(String, Error),
     Send { from: String, to: String, msg: Data },
@@ -139,6 +143,7 @@ impl Hub {
             .detach();
             // Processes are told to leave as the app quits, and waited for.
             cx.on_app_quit(|hub, _| {
+                hub.zoom.flush();
                 hub.providers.shutdown();
                 async {}
             })
@@ -161,11 +166,13 @@ impl Hub {
             Self {
                 providers,
                 links: BTreeMap::new(),
+                run_states: BTreeMap::new(),
                 latest: last_crash().into_iter().collect(),
                 windows: Vec::new(),
                 next: 0,
                 launch,
                 history,
+                zoom: zooming::Zoom::default(),
             }
         });
         cx.set_global(Installed(hub.clone()));
@@ -248,8 +255,12 @@ impl Hub {
     }
 
     /// Restarts the providers whose folders changed (from `roots`, if
-    /// given); the names of those that are gone.
-    pub(super) fn reload_providers(&mut self, roots: Option<Roots>) -> Vec<String> {
+    /// given); the names of those that are gone, and `app.providers`
+    /// shared again without them.
+    pub(super) fn reload_providers(
+        &mut self,
+        roots: Option<Roots>,
+    ) -> (Vec<String>, Vec<(WeakEntity<MoonframeApp>, Delivery)>) {
         let before: Vec<String> = self.providers.names().map(str::to_owned).collect();
         match roots {
             Some(roots) => self.providers.set_roots(roots),
@@ -262,7 +273,18 @@ impl Hub {
         for name in &gone {
             self.latest.remove(name);
         }
-        gone
+        // Every state of a provider whose folder is gone, one that never ran
+        // (a wrong manifest) too.
+        let before = self.run_states.len();
+        let found: Vec<String> = self.providers.discovered().map(str::to_owned).collect();
+        self.run_states.retain(|name, _| found.contains(name));
+        let forgot = self.run_states.len() != before;
+        let shared = if forgot {
+            self.share("providers".to_owned(), Data::Map(self.run_states.clone()))
+        } else {
+            Vec::new()
+        };
+        (gone, shared)
     }
 
     /// Starts the provider `name` again (`app:restart`, or Retry).
@@ -289,6 +311,18 @@ impl Hub {
             Event::Link { provider, link } => {
                 self.links.insert(provider, link.data());
                 self.share("links".to_owned(), Data::Map(self.links.clone()))
+            },
+            // Shared only as it changes: a static provider's re-read is no news.
+            Event::State { provider, state } => {
+                let data = state.data();
+                // One sent before its folder went comes after the reload
+                // that forgot it: it stays forgotten.
+                let found = self.providers.discovered().any(|name| name == provider);
+                if !found || self.run_states.get(&provider) == Some(&data) {
+                    return Vec::new();
+                }
+                self.run_states.insert(provider, data);
+                self.share("providers".to_owned(), Data::Map(self.run_states.clone()))
             },
             Event::Failed { provider, problem } => {
                 tracing::warn!("provider {provider}: {problem}");
@@ -343,7 +377,7 @@ impl Hub {
 
 /// Does what provider events do in each window, once the hub is free:
 /// a window hearing one sends providers its mods' messages through it.
-fn deliver(deliveries: Vec<(WeakEntity<MoonframeApp>, Delivery)>, cx: &mut App) {
+pub(super) fn deliver(deliveries: Vec<(WeakEntity<MoonframeApp>, Delivery)>, cx: &mut App) {
     for (app, delivery) in deliveries {
         let _ = app.update(cx, |app, cx| match delivery {
             Delivery::Share(key, data) => app.published(&key, data, cx),

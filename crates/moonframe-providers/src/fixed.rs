@@ -10,7 +10,7 @@ use {
 
 pub(crate) fn run(context: &Context) {
     let Kind::Static { file } = &context.manifest.kind else {
-        context.fail("not a static provider");
+        context.ended("not a static provider", crate::RunEnd::Failed, false);
         return;
     };
     let path = context.dir.join(file);
@@ -24,7 +24,7 @@ pub(crate) fn run(context: &Context) {
                 context.publish(data);
             },
             Err(problem) => {
-                context.fail(problem);
+                context.ended(problem, crate::RunEnd::Failed, false);
                 return;
             },
         }

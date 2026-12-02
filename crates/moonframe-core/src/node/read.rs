@@ -24,17 +24,18 @@ use {
     super::*,
     crate::{
         Error, Stylesheet,
-        read::{Cx, Fields, Read},
+        data::proxy::DataProxy,
+        read::{Cx, Fields, Read, SavedCx},
     },
     common::PIXELS,
     embed::{BrowserId, plain_id},
     layout::{Bare, Mount, PlainId},
-    mlua::{Table, Value},
+    mlua::{ObjectLike, Value},
     std::collections::{BTreeMap, BTreeSet},
 };
 
 const MAX_DEPTH: usize = 48;
-const MAX_NODES: usize = 10_000;
+pub(crate) const MAX_NODES: usize = 10_000;
 
 /// Key groups elements share. `type` is the tag `ui` sets.
 const TYPE: &[&str] = &["type"];
@@ -64,6 +65,89 @@ const EXTRAS: &[&str] = &["tooltip", "context", "copy"];
 /// `to` a `context` message goes to.
 const ATTACHED: &[&str] = &["tooltip", "context", "copy", "to"];
 
+/// A `ui.list`'s row builder captured during a full view read so scrolling
+/// can evaluate only newly entering rows without re-running `view(state, app)`.
+pub(crate) struct CapturedList {
+    pub(crate) count: usize,
+    pub(crate) row: mlua::Function,
+    pub(crate) row_cx: SavedCx,
+    /// Node count read for each initial row `(index, nodes)`.
+    pub(crate) row_nodes: Vec<(usize, usize)>,
+    /// Non-fatal problems recorded for each initial row that had any.
+    pub(crate) row_problems: BTreeMap<usize, Vec<Error>>,
+}
+
+/// The full result of reading a module's view tree.
+pub(crate) struct ReadView {
+    pub(crate) node: Node,
+    /// Non-fatal problems outside any retained `ui.list`.
+    pub(crate) base_problems: Vec<Error>,
+    /// Retained `ui.list` builders keyed by list `id`.
+    pub(crate) lists: BTreeMap<String, CapturedList>,
+    /// Total nodes read across the whole tree (including list rows).
+    pub(crate) total_nodes: usize,
+}
+
+/// Reads a view and captures each `ui.list`'s `row` closure alongside
+/// per-row problems so scrolling can refresh a single list in place.
+pub(crate) fn read_view(
+    value: &Value,
+    sheet: &Stylesheet,
+    windows: &BTreeMap<String, ListWindow>,
+    strict: bool,
+) -> Result<ReadView, Error> {
+    let mut tree = Tree {
+        nodes: 0,
+        problems: Vec::new(),
+        halted: false,
+        windows,
+        lists: BTreeSet::new(),
+        strict: strict.then(|| (sheet, Vec::new())),
+        in_list_row: false,
+        captured_lists: BTreeMap::new(),
+    };
+    let node = tree.node(value, &Cx::root(sheet.names()))?;
+    tree.unstyled();
+    Ok(ReadView {
+        node,
+        base_problems: tree.problems,
+        lists: tree.captured_lists,
+        total_nodes: tree.nodes,
+    })
+}
+
+/// Calls `row(index + 1)` and reads the returned element for one list row,
+/// enforcing the same node-count and depth limits as a full view read.
+pub(crate) fn read_list_row(
+    row: &mlua::Function,
+    index: usize,
+    row_cx: &SavedCx,
+    sheet: &Stylesheet,
+    windows: &BTreeMap<String, ListWindow>,
+    strict: bool,
+    nodes_used: &mut usize,
+) -> Result<(Node, usize, Vec<Error>), Error> {
+    let value = row
+        .call::<Value>(index + 1)
+        .map_err(|error| Error::from(error).context(format!("row({})", index + 1)))?;
+    let mut tree = Tree {
+        nodes: *nodes_used,
+        problems: Vec::new(),
+        halted: false,
+        windows,
+        lists: BTreeSet::new(),
+        strict: strict.then(|| (sheet, Vec::new())),
+        in_list_row: true,
+        captured_lists: BTreeMap::new(),
+    };
+    let cx = row_cx.with_names(sheet.names()).index(index + 1);
+    let node = tree.child(&value, &cx)?;
+    tree.unstyled();
+    let added = tree.nodes.saturating_sub(*nodes_used);
+    *nodes_used = tree.nodes;
+    Ok((node, added, tree.problems))
+}
+
 /// Reads a view; `sheet` resolves the color names in `style` keys. A broken
 /// child becomes a [`Node::Problem`] in its place, so one mistake marks one
 /// spot and the rest of the view still draws; its error is returned
@@ -74,7 +158,7 @@ const ATTACHED: &[&str] = &["tooltip", "context", "copy", "to"];
 /// list not in it builds its first rows.
 ///
 /// With `strict`, the problems also hold [`ViewLevel::Strict`] notes: each
-/// class and state no rule of `sheet` styles. Deprecated keys are always
+/// class and state no rule styles. Deprecated keys are always
 /// noted, as [`ViewLevel::Deprecated`]; neither marks the view.
 pub(crate) fn read(
     value: &Value,
@@ -82,17 +166,14 @@ pub(crate) fn read(
     windows: &BTreeMap<String, ListWindow>,
     strict: bool,
 ) -> Result<(Node, Vec<Error>), Error> {
-    let mut tree = Tree {
-        nodes: 0,
-        problems: Vec::new(),
-        halted: false,
-        windows,
-        lists: BTreeSet::new(),
-        strict: strict.then(|| (sheet, Vec::new())),
-    };
-    let node = tree.node(value, &Cx::root(sheet.names()))?;
-    tree.unstyled();
-    Ok((node, tree.problems))
+    let view = read_view(value, sheet, windows, strict)?;
+    let mut problems = view.base_problems;
+    for list in view.lists.into_values() {
+        for row_problems in list.row_problems.into_values() {
+            problems.extend(row_problems);
+        }
+    }
+    Ok((view.node, problems))
 }
 
 /// Each element type `ui` builds, by name, with the key groups its reader
@@ -164,59 +245,64 @@ struct Tree<'w> {
     lists: BTreeSet<String>,
     /// In a strict read, the stylesheet, and each class and state used.
     strict: Option<(&'w Stylesheet, Vec<strict::Used>)>,
+    /// Currently reading inside a `ui.list`'s row builder.
+    in_list_row: bool,
+    /// Captured `ui.list` row builders for scoped scroll refresh.
+    captured_lists: BTreeMap<String, CapturedList>,
 }
 
 impl Tree<'_> {
     fn node(&mut self, value: &Value, cx: &Cx) -> Result<Node, Error> {
         self.count(cx)?;
-        let table = match value {
-            Value::String(_) => return Ok(Node::Text(Text::plain(String::read(value, cx)?))),
-            Value::Table(table) => table,
-            _ => return Err(cx.fail("expected an element from `ui`, or a string")),
-        };
-        let kind = kind(table, cx)?;
+        if matches!(value, Value::String(_)) {
+            return Ok(Node::Text(Text::plain(String::read(value, cx)?)));
+        }
+        if !crate::read::is_table_like(value) {
+            return Err(cx.fail("expected an element from `ui`, or a string"));
+        }
+        let kind = kind(value, cx)?;
         let cx = cx.element(kind.name());
         Ok(match kind {
-            Element::Row | Element::Column => Node::Stack(self.build(kind, table, &cx)?),
-            Element::Panel => Node::Panel(self.build(kind, table, &cx)?),
-            Element::Hsplit | Element::Vsplit => Node::Split(self.build(kind, table, &cx)?),
+            Element::Row | Element::Column => Node::Stack(self.build(kind, value, &cx)?),
+            Element::Panel => Node::Panel(self.build(kind, value, &cx)?),
+            Element::Hsplit | Element::Vsplit => Node::Split(self.build(kind, value, &cx)?),
             Element::Pane => return Err(cx.fail("a pane goes inside ui.hsplit or ui.vsplit")),
-            Element::Text => Node::Text(self.build(kind, table, &cx)?),
-            Element::Button => Node::Button(self.build(kind, table, &cx)?),
-            Element::Item => Node::Item(self.build(kind, table, &cx)?),
-            Element::Badge => Node::Badge(self.build(kind, table, &cx)?),
-            Element::Icon => Node::Icon(self.build(kind, table, &cx)?),
-            Element::Image => Node::Image(self.build(kind, table, &cx)?),
-            Element::Line => Node::Line(self.build(kind, table, &cx)?),
-            Element::Paths => Node::Paths(self.build(kind, table, &cx)?),
-            Element::RevisionTimeline => Node::RevisionTimeline(self.build(kind, table, &cx)?),
-            Element::Hatch => Node::Hatch(self.build(kind, table, &cx)?),
-            Element::Map => Node::Map(self.build(kind, table, &cx)?),
-            Element::Terminal => Node::Terminal(self.build(kind, table, &cx)?),
-            Element::Browser => Node::Browser(self.build(kind, table, &cx)?),
-            Element::Document => Node::Document(self.build(kind, table, &cx)?),
-            Element::Video => Node::Video(self.build(kind, table, &cx)?),
-            Element::View => Node::View(self.build(kind, table, &cx)?),
-            Element::Input => Node::Input(self.build(kind, table, &cx)?),
-            Element::Markdown => Node::Markdown(self.build(kind, table, &cx)?),
+            Element::Text => Node::Text(self.build(kind, value, &cx)?),
+            Element::Button => Node::Button(self.build(kind, value, &cx)?),
+            Element::Item => Node::Item(self.build(kind, value, &cx)?),
+            Element::Badge => Node::Badge(self.build(kind, value, &cx)?),
+            Element::Icon => Node::Icon(self.build(kind, value, &cx)?),
+            Element::Image => Node::Image(self.build(kind, value, &cx)?),
+            Element::Line => Node::Line(self.build(kind, value, &cx)?),
+            Element::Paths => Node::Paths(self.build(kind, value, &cx)?),
+            Element::RevisionTimeline => Node::RevisionTimeline(self.build(kind, value, &cx)?),
+            Element::Hatch => Node::Hatch(self.build(kind, value, &cx)?),
+            Element::Map => Node::Map(self.build(kind, value, &cx)?),
+            Element::Terminal => Node::Terminal(self.build(kind, value, &cx)?),
+            Element::Browser => Node::Browser(self.build(kind, value, &cx)?),
+            Element::Document => Node::Document(self.build(kind, value, &cx)?),
+            Element::Video => Node::Video(self.build(kind, value, &cx)?),
+            Element::View => Node::View(self.build(kind, value, &cx)?),
+            Element::Input => Node::Input(self.build(kind, value, &cx)?),
+            Element::Markdown => Node::Markdown(self.build(kind, value, &cx)?),
             Element::Divider => self
-                .build::<Bare>(kind, table, &cx)
+                .build::<Bare>(kind, value, &cx)
                 .map(|_| Node::Divider)?,
-            Element::Spacer => self.build::<Bare>(kind, table, &cx).map(|_| Node::Spacer)?,
-            Element::Region => Node::Region(self.build(kind, table, &cx)?),
-            Element::Mount => match self.build::<Mount>(kind, table, &cx)? {
+            Element::Spacer => self.build::<Bare>(kind, value, &cx).map(|_| Node::Spacer)?,
+            Element::Region => Node::Region(self.build(kind, value, &cx)?),
+            Element::Mount => match self.build::<Mount>(kind, value, &cx)? {
                 Mount::Place(name) => Node::Mount(name),
                 Mount::Instance(instance) => Node::Instance(instance),
             },
-            Element::Instance => Node::Instance(self.build(kind, table, &cx)?),
-            Element::Popover => Node::Popover(self.build(kind, table, &cx)?),
-            Element::Overlay => Node::Overlay(self.build(kind, table, &cx)?),
-            Element::List => Node::List(self.build(kind, table, &cx)?),
+            Element::Instance => Node::Instance(self.build(kind, value, &cx)?),
+            Element::Popover => Node::Popover(self.build(kind, value, &cx)?),
+            Element::Overlay => Node::Overlay(self.build(kind, value, &cx)?),
+            Element::List => Node::List(self.build(kind, value, &cx)?),
         })
     }
 
-    fn build<T: Build>(&mut self, kind: Element, table: &Table, cx: &Cx) -> Result<T, Error> {
-        let fields = Fields::table(table, cx, T::KEYS)?;
+    fn build<T: Build>(&mut self, kind: Element, value: &Value, cx: &Cx) -> Result<T, Error> {
+        let fields = Fields::read(value, cx, T::KEYS)?;
         let line = fields.line();
         let stamp = |error: Error| {
             error.with(|detail| {
@@ -294,9 +380,14 @@ impl Tree<'_> {
     }
 }
 
-/// The element type a table's `type` names.
-fn kind(table: &Table, cx: &Cx) -> Result<Element, Error> {
-    match table.raw_get::<Value>("type")? {
+/// The element type a table's or [`DataProxy`]'s `type` names.
+fn kind(value: &Value, cx: &Cx) -> Result<Element, Error> {
+    let raw = match value {
+        Value::Table(table) => table.raw_get::<Value>("type")?,
+        Value::UserData(ud) if ud.is::<DataProxy>() => ud.get::<Value>("type")?,
+        _ => Value::Nil,
+    };
+    match raw {
         Value::Nil => Err(cx.fail("a table without `type`; build elements with `ui`")),
         kind => Element::read(&kind, &cx.key("type")),
     }

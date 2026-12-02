@@ -55,6 +55,7 @@ impl MoonframeApp {
             Request::Sound(sound) => self.play(from, &sound),
             Request::Icon(icon) => self.show_icon(from, &icon),
             Request::Pick(pick) => self.pick(from, pick, cx),
+            Request::PickBlock(request) => self.pick_block_request(from, request, window, cx),
             Request::Edit(edit) => {
                 if let Err(problem) = self.inputs.edit(from, &edit, window, cx) {
                     self.workspace
@@ -76,6 +77,7 @@ impl MoonframeApp {
             Request::Hotkey(request) => self.hotkey_request(from, request, cx),
             Request::Pdf(request) => self.pdf_request(from, request, cx),
             Request::Text(request) => self.text_request(from, request, cx),
+            Request::Zoom(scale) => self.set_zoom(from, scale, cx),
             Request::Open(url) => {
                 if self.alerts.may_open() {
                     cx.open_url(&url);

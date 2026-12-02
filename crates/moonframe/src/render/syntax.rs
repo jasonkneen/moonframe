@@ -23,14 +23,13 @@ thread_local! {
     static LINES: RefCell<HashMap<(String, bool, String), Spans>> = RefCell::new(HashMap::new());
 }
 
-/// `text` colored as `language`, or `None` to draw it plain.
-pub(super) fn styled(language: Option<&str>, text: &str, theme: &Theme) -> Option<StyledText> {
-    let language = language?;
-    let spans = spans(language, text, theme);
-    if spans.is_empty() {
-        return None;
-    }
-    Some(StyledText::new(text.to_owned()).with_highlights(spans.iter().cloned()))
+/// The runs that color `text` as `language`: none to draw it plain.
+pub(super) fn highlights(
+    language: Option<&str>,
+    text: &str,
+    theme: &Theme,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    language.map_or_else(Vec::new, |language| spans(language, text, theme).to_vec())
 }
 
 fn spans(language: &str, text: &str, theme: &Theme) -> Spans {

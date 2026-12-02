@@ -255,7 +255,7 @@ pub(super) fn scrolled_to(
     max: Point<Pixels>,
 ) -> Point<Pixels> {
     let along = |to: Option<f32>, now: Pixels, max: Pixels| {
-        to.map_or(now, |to| -px(to).min(max).max(px(0.)))
+        to.map_or(now, |to| -crate::zoom::px(to).min(max).max(px(0.)))
     };
     point(along(x, offset.x, max.x), along(y, offset.y, max.y))
 }

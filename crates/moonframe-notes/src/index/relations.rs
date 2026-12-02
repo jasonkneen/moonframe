@@ -3,7 +3,11 @@
 
 use {
     super::Index,
-    crate::{Error, index::query::Listed, index::query::Order, text},
+    crate::{
+        Error,
+        index::query::{Listed, Order},
+        text,
+    },
     rusqlite::{OptionalExtension, params},
     serde::Serialize,
     std::collections::{BTreeMap, HashMap, HashSet},

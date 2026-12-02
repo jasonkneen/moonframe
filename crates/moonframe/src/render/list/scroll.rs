@@ -8,7 +8,6 @@
 //! and it moved past them, as far down as there are rows more.
 
 use {
-    super::super::{Painter, Place},
     gpui_kit::*,
     moonframe_core::{List, ListScroll, ListScrollTo, Node, RowHeights},
     std::{
@@ -40,7 +39,20 @@ struct Kept {
     /// for whatever draws it next.
     redrawn: bool,
     anchor: Option<Anchor>,
+    /// Anchor shift already resolved by [`super::sync`] before it replaced
+    /// `list.rows` for this frame, so [`place`] applies the same decision
+    /// instead of re-evaluating [`anchored`] on the replacement rows.
+    synced: Option<SyncedAnchor>,
     seen: Option<Instant>,
+}
+
+/// Anchor shift resolved during pre-paint sync before `list.rows` was replaced.
+#[derive(Clone, Copy, Debug)]
+struct SyncedAnchor {
+    /// Offset shift decided from the pre-replacement rows (`after_anchor - was`).
+    delta: f32,
+    /// `list.count` when `delta` was decided.
+    count: usize,
 }
 
 /// The row a list showed first, while scrolled down.
@@ -105,6 +117,124 @@ pub(super) struct Placed {
     pub jumped: bool,
 }
 
+/// Read-only prediction of where [`place`] will position `list` this frame.
+pub(super) struct Predicted {
+    pub scrolled: f32,
+    /// Anchor shift (`after_anchor - was`) resolved against the current rows.
+    pub anchor_delta: f32,
+    /// True when a new `scroll_to` will move the list this frame.
+    pub jumped: bool,
+}
+
+/// Resolves the anchor-adjusted scroll offset and the applied delta for
+/// `entry`, honoring any shift already decided by [`super::sync`] before
+/// replacing `list.rows` on this frame.
+fn resolve_anchor(
+    entry: Option<&Kept>,
+    synced: Option<SyncedAnchor>,
+    was: f32,
+    built: &Built<'_>,
+    heights: &RowHeights,
+    count: usize,
+) -> (f32, f32) {
+    if was <= SLACK {
+        return (was, 0.0);
+    }
+    let base = match synced {
+        Some(synced) if synced.count == count => {
+            let scrolled = (was + synced.delta).max(0.0);
+            return (scrolled, scrolled - was);
+        },
+        Some(synced) => (was + synced.delta).max(0.0),
+        None => was,
+    };
+    let scrolled = entry
+        .and_then(|entry| entry.anchor.as_ref())
+        .and_then(|anchor| anchored(anchor, base, built, heights, count))
+        .unwrap_or(base);
+    (scrolled, scrolled - was)
+}
+
+/// Read-only prediction of where [`place`] will position `list` this frame,
+/// without mutating [`KEPT`] or `handle`.
+pub(super) fn predict(
+    list: &List,
+    handle: &ScrollHandle,
+    pad: Pad,
+    window: Option<WindowId>,
+    path: &str,
+) -> Predicted {
+    let key = format!("{window:?}/{path}");
+    let heights = &list.row_height;
+    let built = Built::of(list);
+    let height = crate::zoom::unscaled(handle.bounds().size.height);
+    let was = crate::zoom::unscaled(-handle.offset().y).max(0.0);
+    KEPT.with_borrow(|kept| {
+        let entry = kept.get(&key).filter(|entry| entry.id == list.id);
+        let (mut scrolled, anchor_delta) = resolve_anchor(
+            entry,
+            entry.and_then(|entry| entry.synced),
+            was,
+            &built,
+            heights,
+            list.count,
+        );
+        let pending = match entry {
+            Some(entry) if entry.asked == list.scroll_to => entry.pending,
+            _ => list.scroll_to.as_ref().map(|asked| asked.to),
+        };
+        let known = (height > 0.0).then_some(height);
+        let mut jumped = false;
+        if let Some(to) = pending
+            && (known.is_some() || matches!(to, ListScroll::Y(_)))
+        {
+            scrolled = target(to, scrolled, known, pad, heights, list.count);
+            jumped = true;
+        }
+        if let Some(height) = known {
+            let content = pad.top + heights.total(list.count) + pad.bottom;
+            scrolled = scrolled.min((content - height).max(0.0));
+        }
+        Predicted {
+            scrolled,
+            anchor_delta,
+            jumped,
+        }
+    })
+}
+
+/// Records the anchor decision [`predict`] made before [`super::sync`]
+/// replaced `list.rows`, so [`place`] applies the same decision this frame
+/// instead of re-running [`anchored`] against the replacement rows.
+pub(super) fn after_sync(
+    list: &List,
+    pad: Pad,
+    window: Option<WindowId>,
+    path: &str,
+    anchor_delta: f32,
+    scrolled: f32,
+) {
+    let key = format!("{window:?}/{path}");
+    let now = Instant::now();
+    let built = Built::of(list);
+    let heights = &list.row_height;
+    KEPT.with_borrow_mut(|kept| {
+        let entry = kept.entry(key).or_default();
+        if entry.id != list.id {
+            *entry = Kept {
+                id: list.id.clone(),
+                ..Kept::default()
+            };
+        }
+        entry.seen = Some(now);
+        entry.synced = Some(SyncedAnchor {
+            delta: anchor_delta,
+            count: list.count,
+        });
+        entry.anchor = anchor(scrolled, pad, &built, heights, list.count);
+    });
+}
+
 /// How far down `list` shows this frame, its `handle` moved there: last
 /// frame's place, kept on its first row as rows arrive above, then where a
 /// new `scroll_to` asks; and whether to draw again, once, for a row asked
@@ -113,15 +243,15 @@ pub(super) fn place(
     list: &List,
     handle: &ScrollHandle,
     pad: Pad,
-    painter: &Painter<'_, '_>,
-    place: &Place<'_>,
+    window: Option<WindowId>,
+    path: &str,
 ) -> Placed {
-    let key = format!("{:?}/{}", painter.window, place.path);
+    let key = format!("{window:?}/{path}");
     let now = Instant::now();
     let heights = &list.row_height;
     let built = Built::of(list);
-    let height = f32::from(handle.bounds().size.height);
-    let was = (-f32::from(handle.offset().y)).max(0.0);
+    let height = crate::zoom::unscaled(handle.bounds().size.height);
+    let was = crate::zoom::unscaled(-handle.offset().y).max(0.0);
     let placed = KEPT.with_borrow_mut(|kept| {
         kept.retain(|_, entry| {
             entry
@@ -136,12 +266,9 @@ pub(super) fn place(
             };
         }
         entry.seen = Some(now);
-        let mut scrolled = entry
-            .anchor
-            .as_ref()
-            .filter(|_| was > SLACK)
-            .and_then(|anchor| anchored(anchor, was, &built, heights, list.count))
-            .unwrap_or(was);
+        let synced = entry.synced.take();
+        let (mut scrolled, _) =
+            resolve_anchor(Some(entry), synced, was, &built, heights, list.count);
         if entry.asked != list.scroll_to {
             entry.pending = list.scroll_to.as_ref().map(|asked| asked.to);
             entry.asked = list.scroll_to.clone();
@@ -170,7 +297,7 @@ pub(super) fn place(
         }
     });
     if (placed.scrolled - was).abs() > SLACK {
-        handle.set_offset(point(handle.offset().x, px(-placed.scrolled)));
+        handle.set_offset(point(handle.offset().x, crate::zoom::px(-placed.scrolled)));
     }
     placed
 }

@@ -27,6 +27,8 @@ mod list;
 mod map;
 #[cfg_attr(not(feature = "markdown"), path = "render/markdown_left_out.rs")]
 mod markdown;
+#[cfg(feature = "markdown")]
+pub(crate) use markdown::picking as markdown_blocks;
 mod outside;
 mod place;
 mod plot;
@@ -40,6 +42,7 @@ mod styling;
 mod syntax;
 #[cfg_attr(not(feature = "terminal"), path = "render/terminal_left_out.rs")]
 mod terminal;
+mod text_marks;
 mod video;
 mod view;
 mod viewer;
@@ -83,6 +86,7 @@ pub(crate) use {
         closed as dividers_closed, frame_drawn as dividers_drawn, keystroke as divider_keystroke,
     },
     focus_keys::{FocusKeys, closed as focus_keys_closed, drawn as focus_keys_drawn},
+    list::{sync_closed as list_sync_closed, sync_lists},
     reveal::Pending,
 };
 

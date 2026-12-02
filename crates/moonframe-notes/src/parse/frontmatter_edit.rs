@@ -353,8 +353,7 @@ fn newline_of(source: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-    use super::*;
-    use serde_json::json;
+    use {super::*, serde_json::json};
 
     #[test]
     fn lossless_property_edits_preserve_comments_and_other_keys() {
@@ -407,9 +406,10 @@ mod tests {
             .iter()
             .map(|(k, w)| (k.as_str(), w.target.as_str()))
             .collect();
-        assert_eq!(
-            pairs,
-            vec![("author", "Alice"), ("related", "One"), ("related", "Two")]
-        );
+        assert_eq!(pairs, vec![
+            ("author", "Alice"),
+            ("related", "One"),
+            ("related", "Two")
+        ]);
     }
 }

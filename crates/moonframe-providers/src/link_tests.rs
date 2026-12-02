@@ -25,7 +25,10 @@ fn events() -> (crate::Events, mpsc::Receiver<Event>) {
     let sender = Mutex::new(sender);
     (
         Arc::new(move |event| {
-            let _ = sender.lock().unwrap().send(event);
+            // How a run stands is `run_state_tests`' to check.
+            if !matches!(event, Event::State { .. }) {
+                let _ = sender.lock().unwrap().send(event);
+            }
         }),
         receiver,
     )

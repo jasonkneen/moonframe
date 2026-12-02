@@ -82,6 +82,9 @@ tokens! {
         PanelHeader = "panel-header",
         Pane = "pane",
         Text = "text",
+        /// The marked spans of a `ui.text` (`marks`): `background`, `color`,
+        /// `weight`.
+        TextMark = "text-mark",
         Button = "button",
         Item = "item",
         Badge = "badge",

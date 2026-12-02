@@ -83,5 +83,10 @@ pub(crate) fn json(data: &Data) -> Value {
                 .map(|(key, value)| (key.clone(), json(value)))
                 .collect::<Map<_, _>>(),
         ),
+        Data::VirtualList(list) => Value::Array(
+            (0..list.len())
+                .map(|index| json(&list.get(index).unwrap_or(Data::Nil)))
+                .collect(),
+        ),
     }
 }

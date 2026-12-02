@@ -1,6 +1,6 @@
 -- The inside of a menu: rows with an icon (or a person's avatar, or a
--- colour dot), a label, a check on the current one, a detail and a
--- shortcut, separated by lines and headings. Dropdowns
+-- colour dot), a label (and a muted line under it), a check on the current
+-- one, a detail and a shortcut, separated by lines and headings. Dropdowns
 -- and context menus put it in a popover; it draws no popover itself, except
 -- the submenu of the row named by `expanded`, beside that row.
 
@@ -18,6 +18,8 @@ type Item = {
 	danger: boolean?,
 	disabled: boolean?,
 	detail: string?,
+	subtitle: string?,
+	tooltip: string?,
 	heading: string?,
 	items: { any }?,
 	msg: any,
@@ -126,6 +128,7 @@ local function draw(props: Props)
 			grow = not scrolling,
 			shrink = not scrolling,
 			selected = (highlighted or open) and not item.disabled,
+			tooltip = item.tooltip,
 			msg = if item.disabled then nil else (item.msg or default),
 			to = props.to,
 			checks and ui.row {
@@ -134,7 +137,14 @@ local function draw(props: Props)
 				item.checked and ui.icon { name = "check", class = "menu-check" },
 			},
 			lead(item),
-			ui.row { grow = true, ui.text { item.label or id or "", truncate = true } },
+			if item.subtitle
+				then ui.column {
+					grow = true,
+					gap = "none",
+					ui.text { item.label or id or "", truncate = true },
+					ui.text { item.subtitle, class = "menu-subtitle", truncate = true },
+				}
+				else ui.row { grow = true, ui.text { item.label or id or "", truncate = true } },
 			item.detail and ui.text { item.detail, class = "menu-detail" },
 			item.shortcut and kbd { keys = item.shortcut, small = true, plain = true },
 			submenu and ui.icon { name = "chevron-right", size = "small", class = "menu-chevron" },
@@ -176,7 +186,7 @@ return component<<Props>> {
 	description = "Menu rows (icon, avatar or colour dot, label, check, detail, shortcut, danger) with separators and headings; a click sends { pick = id }.",
 	when = "The content of any menu: put it in a `ui.popover` or `ui.overlay` yourself, or use `dropdown` (a button that opens one) or `context-menu` (opens on right-click), which already do. For a selectable sidebar list use `list`; for a command palette with a search field use `command-palette`.",
 	props = {
-		["items"] = "list of { id, label, icon?, avatar? (a name: a small round `avatar` instead of the icon), dot? (a colour: a small round dot instead of the icon), shortcut? (kbd keys, \"cmd-s\"), checked? (true/false shows the check column), danger?, disabled?, detail? (muted text on the right), items? (a submenu: the same kinds of entries, one level deep), msg? (sent instead of the default) }, the string \"separator\", or { heading = \"Text\" }",
+		["items"] = "list of { id, label, icon?, avatar? (a name: a small round `avatar` instead of the icon), dot? (a colour: a small round dot instead of the icon), shortcut? (kbd keys, \"cmd-s\"), checked? (true/false shows the check column), danger?, disabled?, detail? (muted text on the right), subtitle? (a muted line under the label, cut to the row's width like it), tooltip? (the row's, under the pointer), items? (a submenu: the same kinds of entries, one level deep), msg? (sent instead of the default) }, the string \"separator\", or { heading = \"Text\" }",
 		["expanded"] = "id of the item whose submenu shows beside it (on the right, or the left near the window's edge); a click on an item with `items` sends { expand = id } (the mod sets this, or clears it on a second click)",
 		["expand"] = "key of the message an item with a submenu sends, default \"expand\": { expand = id }",
 		["submenu_highlighted"] = "the keyboard-highlighted row of the open submenu: an id or an index",
@@ -201,6 +211,7 @@ return component<<Props>> {
 		[".menu-chevron"] = { color = "muted-foreground" },
 		[".menu-submenu"] = { padding = 0, radius = 10 },
 		[".menu-detail"] = { color = "muted-foreground", size = "small" },
+		[".menu-subtitle"] = { color = "muted-foreground", size = "small" },
 		[".menu-separator"] = { padding = { 4, 2 } },
 		[".menu-heading"] = { padding = { 6, 8, 2, 8 }, color = "muted-foreground", size = "small", weight = "medium" },
 	},

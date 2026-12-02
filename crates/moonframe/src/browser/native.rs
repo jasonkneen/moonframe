@@ -19,19 +19,21 @@ pub(crate) use unsupported::*;
 #[cfg(all(feature = "browser", any(target_os = "macos", windows)))]
 mod platform {
     use {
-        super::super::{Event, Outbox, Page, sealed},
+        super::super::{Build, Control, Event, Outbox, Page, Serve, folder, sealed},
         gpui_kit::{App, Bounds, Pixels, Window},
         moonframe_core::is_web_url,
         std::{
+            borrow::Cow,
             cell::Cell,
             rc::Rc,
             sync::{
                 Arc,
-                atomic::{AtomicBool, Ordering},
+                atomic::{AtomicBool, AtomicUsize, Ordering},
+                mpsc::{self, TrySendError},
             },
         },
         wry::{
-            NewWindowResponse, PageLoadEvent, Rect, WebViewBuilder,
+            NewWindowResponse, PageLoadEvent, Rect, RequestAsyncResponder, WebViewBuilder,
             dpi::{LogicalPosition, LogicalSize},
         },
     };
@@ -120,22 +122,197 @@ mod platform {
             })
     }
 
+    /// Maximum queued custom-protocol requests per folder view before excess
+    /// requests are shed with `429 Too Many Requests`.
+    const MAX_PENDING_REQUESTS: usize = 32;
+    /// Maximum response bytes in flight waiting to be delivered to the web view
+    /// per folder app.
+    const MAX_IN_FLIGHT_BYTES: usize = 64 * 1024 * 1024;
+
+    /// Releases reserved in-flight response bytes once delivery completes or is
+    /// dropped.
+    struct ByteBudget {
+        bytes: usize,
+        in_flight: Arc<AtomicUsize>,
+    }
+
+    impl Drop for ByteBudget {
+        fn drop(&mut self) {
+            self.in_flight.fetch_sub(self.bytes, Ordering::AcqRel);
+        }
+    }
+
+    fn folder_response(answer: folder::Answer) -> wry::http::Response<Cow<'static, [u8]>> {
+        let mut response = wry::http::Response::builder()
+            .status(answer.status)
+            .header("Content-Type", answer.mime);
+        for (name, value) in folder::headers() {
+            response = response.header(name, value);
+        }
+        response
+            .body(Cow::Owned(answer.body))
+            .unwrap_or_else(|_| wry::http::Response::new(Cow::Owned(Vec::new())))
+    }
+
+    fn deliver_folder_response(
+        responder: RequestAsyncResponder,
+        answer: folder::Answer,
+        in_flight: &Arc<AtomicUsize>,
+    ) {
+        let bytes = answer.body.len();
+        in_flight.fetch_add(bytes, Ordering::AcqRel);
+        let budget = ByteBudget {
+            bytes,
+            in_flight: in_flight.clone(),
+        };
+        let response = folder_response(answer);
+        #[cfg(target_os = "macos")]
+        dispatch2::DispatchQueue::main().exec_async(move || {
+            responder.respond(response);
+            drop(budget);
+        });
+        #[cfg(windows)]
+        {
+            responder.respond(response);
+            drop(budget);
+        }
+    }
+
+    /// The builder for a folder app ([`folder`]), reporting to `outbox`: its
+    /// pages answered from its folder off the main thread under the folder
+    /// policy once the runtime opaque-origin probe passes, a session that keeps
+    /// nothing, the host's storage standing in, and no navigation out of the
+    /// folder.
+    fn folder_builder(serve: Serve, outbox: Outbox) -> WebViewBuilder<'static> {
+        let Serve { root, keeper, gate } = serve;
+        let reports = keeper.clone();
+        let (gate_ipc, gate_title) = (gate.clone(), gate.clone());
+        let (title, load, probe_outbox) = (outbox.clone(), outbox.clone(), outbox);
+        let (requests_tx, requests_rx) =
+            mpsc::sync_channel::<(String, String, RequestAsyncResponder)>(MAX_PENDING_REQUESTS);
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let requests = std::thread::Builder::new()
+            .name("folder-app-files".to_owned())
+            .spawn(move || {
+                while let Ok((method, path, responder)) = requests_rx.recv() {
+                    if in_flight.load(Ordering::Acquire) >= MAX_IN_FLIGHT_BYTES {
+                        deliver_folder_response(
+                            responder,
+                            folder::Answer {
+                                status: 429,
+                                mime: "text/plain",
+                                body: Vec::new(),
+                            },
+                            &in_flight,
+                        );
+                        continue;
+                    }
+                    let root = root.lock().map(|root| root.clone()).unwrap_or_default();
+                    let answer = gate.serve(&root, &keeper, &method, &path);
+                    deliver_folder_response(responder, answer, &in_flight);
+                }
+            })
+            .map(|_| requests_tx)
+            .map_err(|error| tracing::warn!("folder app files: {error}"))
+            .ok();
+        WebViewBuilder::new()
+            .with_url(folder::probe_url())
+            .with_visible(false)
+            .with_focused(false)
+            .with_bounds(Rect::default())
+            .with_incognito(true)
+            .with_initialization_script_for_main_only(folder::storage::script(), true)
+            .with_asynchronous_custom_protocol(
+                folder::SCHEME.to_owned(),
+                move |_, request, responder| {
+                    let method = request.method().as_str().to_owned();
+                    let path = request.uri().path().to_owned();
+                    let Some(tx) = &requests else {
+                        responder.respond(folder_response(folder::Answer {
+                            status: 503,
+                            mime: "text/plain",
+                            body: Vec::new(),
+                        }));
+                        return;
+                    };
+                    if let Err(
+                        TrySendError::Full((_, _, responder))
+                        | TrySendError::Disconnected((_, _, responder)),
+                    ) = tx.try_send((method, path, responder))
+                    {
+                        responder.respond(folder_response(folder::Answer {
+                            status: 429,
+                            mime: "text/plain",
+                            body: Vec::new(),
+                        }));
+                    }
+                },
+            )
+            // Probe messages are short-circuited by prefix; storage reports are
+            // only swapped in, read and saved off this turn.
+            .with_ipc_handler(move |request| {
+                let body = request.into_body();
+                match folder::storage::probe(&body) {
+                    Some(folder::storage::Probe::Opaque) => {
+                        if gate_ipc.verify() {
+                            probe_outbox.control(Control::Verified);
+                        }
+                    },
+                    Some(folder::storage::Probe::Unboxed(origin)) => {
+                        let reason =
+                            format!("folder app did not run in an opaque origin ({origin})");
+                        if gate_ipc.refuse(&reason) {
+                            probe_outbox.control(Control::Failed(reason));
+                        }
+                    },
+                    None => reports.report(body),
+                }
+            })
+            .with_navigation_handler(|url: String| folder::navigable(&url))
+            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+            // Downloads require explicit confirmation via the host's Save panel.
+            .with_download_started_handler(|_, destination| confirm_download(destination))
+            .with_document_title_changed_handler(move |text| {
+                if gate_title.verified() {
+                    title.report(Event::Title(text));
+                }
+            })
+            .with_on_page_load_handler(move |event, url| {
+                if folder::is_probe(&url) {
+                    return;
+                }
+                load.report(match event {
+                    PageLoadEvent::Started => Event::Started(url),
+                    PageLoadEvent::Finished => Event::Finished(url),
+                });
+            })
+    }
+
+    fn confirm_download(destination: &mut std::path::PathBuf) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            macos::confirm_download(destination)
+        }
+        #[cfg(windows)]
+        {
+            windows::confirm_download(destination)
+        }
+    }
+
     /// Builds `page`'s view on a later turn, outside this frame, and hands it
-    /// to the page; the window draws again to place it. A `sealed` one is a
-    /// document's.
+    /// to the page; the window draws again to place it.
     pub(crate) fn start(
         page: Rc<Page>,
-        url: String,
+        build: Build,
         outbox: Outbox,
-        local: Arc<AtomicBool>,
-        sealed: bool,
         window: &mut Window,
         cx: &mut App,
     ) {
-        let builder = if sealed {
-            sealed_builder(outbox)
-        } else {
-            builder(url, outbox, local)
+        let sealed = matches!(build, Build::Sealed);
+        let builder = match build {
+            Build::Sealed => sealed_builder(outbox),
+            Build::Web { url, local } => builder(url, outbox, local),
+            Build::Folder(serve) => folder_builder(serve, outbox),
         };
         window
             .spawn(cx, async move |cx| {
@@ -332,9 +509,11 @@ mod platform {
             super::Native,
             gpui_kit::{Bounds, Pixels, Window},
             objc2::{MainThreadMarker, MainThreadOnly as _, rc::Retained},
-            objc2_app_kit::{NSApplication, NSAutoresizingMaskOptions, NSView},
-            objc2_foundation::{NSPoint, NSRect, NSSize},
-            std::cell::Cell,
+            objc2_app_kit::{
+                NSApplication, NSAutoresizingMaskOptions, NSModalResponseOK, NSSavePanel, NSView,
+            },
+            objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSURL},
+            std::{cell::Cell, path::PathBuf},
             wry::{WebViewExtMacOS as _, raw_window_handle::HasWindowHandle},
         };
 
@@ -476,6 +655,34 @@ mod platform {
                 .and_then(|window| window.firstResponder())
                 .is_some_and(|responder| std::ptr::addr_eq(&*responder, &*page))
         }
+
+        /// Asks the user where to save a folder app's download: nothing is
+        /// written to disk without an explicit confirmation in the system's
+        /// Save panel, and background instances refuse downloads outright.
+        pub(super) fn confirm_download(destination: &mut PathBuf) -> bool {
+            let Some(mtm) = MainThreadMarker::new() else {
+                return false;
+            };
+            if !NSApplication::sharedApplication(mtm).isActive() {
+                return false;
+            }
+            let panel = NSSavePanel::savePanel(mtm);
+            if let Some(folder) = destination.parent().and_then(|path| path.to_str()) {
+                let dir = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(folder), true);
+                panel.setDirectoryURL(Some(&dir));
+            }
+            if let Some(name) = destination.file_name().and_then(|name| name.to_str()) {
+                panel.setNameFieldStringValue(&NSString::from_str(name));
+            }
+            if panel.runModal() != NSModalResponseOK {
+                return false;
+            }
+            let Some(chosen) = panel.URL().and_then(|url| url.path()) else {
+                return false;
+            };
+            *destination = PathBuf::from(chosen.to_string());
+            true
+        }
     }
 
     #[cfg(windows)]
@@ -484,11 +691,18 @@ mod platform {
         use {
             super::Native,
             gpui_kit::Window,
-            std::cell::Cell,
+            std::{cell::Cell, path::PathBuf},
             wry::raw_window_handle::{
                 HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
             },
         };
+
+        /// Refuses unconfirmed downloads on Windows until a host Save dialog
+        /// is wired, rather than silently dropping page-controlled files into
+        /// Downloads.
+        pub(super) fn confirm_download(_destination: &mut PathBuf) -> bool {
+            false
+        }
 
         impl Native {
             pub(super) fn new(view: wry::WebView) -> Self {
@@ -532,12 +746,9 @@ mod platform {
 #[cfg(not(all(feature = "browser", any(target_os = "macos", windows))))]
 mod unsupported {
     use {
-        super::super::{Outbox, Page},
+        super::super::{Build, Outbox, Page},
         gpui_kit::{App, Bounds, Pixels, Window},
-        std::{
-            rc::Rc,
-            sync::{Arc, atomic::AtomicBool},
-        },
+        std::rc::Rc,
     };
 
     /// This platform has no web view; the element offers the system browser.
@@ -546,15 +757,7 @@ mod unsupported {
     /// Never built.
     pub(crate) enum Native {}
 
-    pub(crate) fn start(
-        page: Rc<Page>,
-        _: String,
-        _: Outbox,
-        _: Arc<AtomicBool>,
-        _: bool,
-        _: &mut Window,
-        _: &mut App,
-    ) {
+    pub(crate) fn start(page: Rc<Page>, _: Build, _: Outbox, _: &mut Window, _: &mut App) {
         page.built(Err("this platform has no web view".to_owned()));
     }
 

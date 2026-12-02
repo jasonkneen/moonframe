@@ -178,10 +178,11 @@ impl Handle {
 
 pub(crate) fn run(context: &Context, factory: Option<Factory>) {
     let Some(factory) = factory else {
-        context.fail(format!(
+        let problem = format!(
             "this build has no native `{}` provider; enable its feature",
             context.name
-        ));
+        );
+        context.ended(problem, crate::RunEnd::Failed, false);
         return;
     };
     let host = Handle {
@@ -212,7 +213,7 @@ pub(crate) fn run(context: &Context, factory: Option<Factory>) {
     }
     let mut provider = factory();
     if let Err(problem) = guarded(&mut || provider.start(&host)) {
-        context.fail(format!("start: {problem}"));
+        context.ended(format!("start: {problem}"), crate::RunEnd::Failed, false);
         return;
     }
     tracing::info!(provider = %context.name, "running");
@@ -242,7 +243,7 @@ pub(crate) fn run(context: &Context, factory: Option<Factory>) {
             Err(RecvTimeoutError::Disconnected) => return,
         };
         if let Err(problem) = result {
-            context.fail(problem);
+            context.ended(problem, crate::RunEnd::Trapped, false);
             return;
         }
     }
@@ -275,5 +276,47 @@ mod tests {
         host.send_to_origin(origin, "peek", Data::Nil);
         host.send("peek", Data::Nil);
         assert_eq!(*sent.lock().unwrap(), [Some(3), None]);
+    }
+
+    #[test]
+    fn publish_passes_virtual_list_without_scanning_rows() {
+        use std::sync::atomic::AtomicUsize;
+
+        #[derive(Debug)]
+        struct Counting(AtomicUsize);
+
+        impl moonframe_core::ListSource for Counting {
+            fn len(&self) -> usize {
+                100_000
+            }
+
+            fn revision(&self) -> u64 {
+                1
+            }
+
+            fn get(&self, _index: usize) -> Option<Data> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                None
+            }
+        }
+
+        let published = Arc::new(Mutex::new(Vec::new()));
+        let events: crate::Events = {
+            let published = Arc::clone(&published);
+            Arc::new(move |event| {
+                if let Event::Published { data, .. } = event {
+                    published.lock().unwrap().push(data);
+                }
+            })
+        };
+        let host = Handle::new("mail", Path::new("."), Data::Nil, events);
+        let source = Arc::new(Counting(AtomicUsize::new(0)));
+        let list = moonframe_core::SharedList::new(source.clone());
+        host.publish(Data::map([("rows", Data::VirtualList(list.clone()))]));
+
+        assert_eq!(source.0.load(Ordering::SeqCst), 0);
+        let seen = published.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].get("rows"), Some(&Data::VirtualList(list)));
     }
 }

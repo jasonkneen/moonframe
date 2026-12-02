@@ -16,9 +16,11 @@ mod focus_keys;
 mod host_views;
 mod input_caret;
 mod inspect_context;
+mod list_leaving;
 mod list_range;
 mod list_rows;
 mod list_scroll;
+mod list_scrollbar;
 mod markdown_scroll;
 mod markdown_tooltips;
 mod menu_checks;
@@ -27,6 +29,7 @@ mod overlay_letter_keys;
 mod overlay_scroll_to;
 mod page_text;
 mod paste;
+mod pick_block;
 mod regressions;
 mod revision_timeline;
 mod scroll_end;
@@ -42,6 +45,7 @@ mod stack_measure;
 mod view_access;
 mod window_size;
 mod windows;
+mod zoom;
 // keep-sorted end
 
 use {

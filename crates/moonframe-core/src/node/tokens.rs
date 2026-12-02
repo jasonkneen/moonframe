@@ -195,6 +195,9 @@ tokens! {
     /// What the app does itself, rather than a module's `update`.
     Command {
         Quit = "quit",
+        /// Quits and starts the app again with the arguments it was
+        /// started with, held back as `quit` is (`app:guard`).
+        Relaunch = "relaunch",
         Reload = "reload",
         ToggleTheme = "toggle-theme",
         /// Minimizes the window, for a title bar the app draws itself.

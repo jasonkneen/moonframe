@@ -138,6 +138,9 @@ impl Library {
             lua.create_function(move |lua, props: Value| {
                 let id = match &props {
                     Value::Table(props) => props.get::<Option<String>>("id")?,
+                    Value::UserData(ud) if ud.is::<crate::data::proxy::DataProxy>() => {
+                        mlua::ObjectLike::get::<Option<String>>(ud, "id")?
+                    },
                     _ => None,
                 };
                 let node = lua.create_table()?;
@@ -481,6 +484,12 @@ fn literal(data: &Data) -> String {
             }
             out.push_str(" }");
             out
+        },
+        Data::VirtualList(list) => {
+            let items: Vec<String> = (0..list.len())
+                .map(|index| literal(&list.get(index).unwrap_or(Data::Nil)))
+                .collect();
+            format!("{{ {} }}", items.join(", "))
         },
     }
 }

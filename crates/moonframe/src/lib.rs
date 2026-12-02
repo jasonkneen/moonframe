@@ -100,6 +100,7 @@ mod video;
 mod video;
 mod view_access;
 mod web_page;
+mod zoom;
 
 #[cfg(feature = "tokio")]
 pub use moonframe_providers::AsyncHostCapability;
@@ -117,7 +118,7 @@ pub use {
     hosted::{HostView, Messenger, ViewInit},
     launch::{EmbeddedEntries, LogLayer, Moonframe},
     moonframe_core::{
-        self, Data, SCHEMA_VERSION, Schema, ViewDiagnostic, ViewLevel,
+        self, Data, ListSource, SCHEMA_VERSION, Schema, SharedList, ViewDiagnostic, ViewLevel,
         entries::{
             BuildPolicy, CheckOptions, Diagnostic, Entries, Entry, EntryFiles, EntryKind,
             EntryState, EntryStatus, RootPolicy, Severity, ViewSnapshot,

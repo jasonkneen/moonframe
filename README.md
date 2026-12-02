@@ -429,9 +429,10 @@ About panel and Send feedback button. The dashboards and chats run on sample
 data or a scripted agent, labelled as such.
 
 The real ones also ship on their own, with nothing else to install: Cairn
-and Cinder (which run the coding agent you have), Daybook, Folio, Hangar,
-Lantern, Pilot (which runs the pi you have), Sessions, Switchyard, Trellis
-and Workbench. Each release's `apps-v<version>` has them for macOS and
+and Cinder (which run the coding agent you have), Commonplace, Daybook,
+Folio, Hangar, Lantern, Pilot (which runs the pi you have), Sessions,
+Switchyard, T3 Overview (which needs Python 3 and T3 Code; see
+[its setup](examples/t3-overview#readme)), Trellis and Workbench. Each release's `apps-v<version>` has them for macOS and
 Linux, and on a Mac:
 
 ```sh

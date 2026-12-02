@@ -13,6 +13,7 @@ pub(super) const BUILT: &[&str] = &[
     "mods",
     "regions",
     "window",
+    "zoom",
 ];
 
 impl Workspace {
@@ -36,32 +37,31 @@ impl Workspace {
         for _ in 0..4 {
             self.render();
             // What each module loaded since the last round hears now.
-            let catch_up: VecDeque<(String, String, Data)> = self
-                .listeners()
-                .filter(|(_, slot)| slot.fresh)
-                .filter_map(|(key, slot)| Some((key, slot.module.as_ref()?)))
-                .flat_map(|(key, module)| {
-                    let topics = self
-                        .topics
-                        .iter()
-                        .map(|(name, value)| (name.clone(), value));
-                    let providers = self
-                        .host
-                        .iter()
-                        .map(|(name, value)| (format!("{PROVIDER_TOPIC}{name}"), value));
-                    topics
-                        .chain(providers)
-                        .filter(|(name, _)| module.subscribes(name))
-                        .map(|(name, value)| {
-                            (
-                                format!("{TOPIC}{name}"),
-                                key.to_owned(),
-                                topic_message(&name, value),
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .collect();
+            let catch_up: VecDeque<(String, String, Data)> =
+                self.listeners()
+                    .filter(|(_, slot)| slot.fresh)
+                    .filter_map(|(key, slot)| Some((key, slot.module.as_ref()?)))
+                    .flat_map(|(key, module)| {
+                        let topics = self
+                            .topics
+                            .iter()
+                            .map(|(name, value)| (name.clone(), value));
+                        let providers = self.host.iter().map(|(name, value)| {
+                            (format!("{PROVIDER_TOPIC}{name}"), value.as_ref())
+                        });
+                        topics
+                            .chain(providers)
+                            .filter(|(name, _)| module.subscribes(name))
+                            .map(|(name, value)| {
+                                (
+                                    format!("{TOPIC}{name}"),
+                                    key.to_owned(),
+                                    topic_message(&name, value),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
             let fresh: Vec<String> = self
                 .listeners()
                 .filter(|(_, slot)| slot.fresh)
@@ -108,7 +108,7 @@ impl Workspace {
         let app = match self.mod_windows.get(name) {
             Some(window) => {
                 let mut data = (*self.app).clone();
-                data.insert("window".to_owned(), window.data());
+                data.insert("window".to_owned(), SharedData::new(window.data()));
                 Rc::new(data)
             },
             None => self.app.clone(),
@@ -136,19 +136,19 @@ impl Workspace {
             );
         }
         let mut app = self.host.clone();
-        app.insert("kinds".to_owned(), self.kinds());
+        app.insert("kinds".to_owned(), SharedData::new(self.kinds()));
         app.insert(
             "looks".to_owned(),
-            Data::Map(
+            SharedData::new(Data::Map(
                 self.stylesheet
                     .looks
                     .iter()
                     .map(|(kind, look)| (kind.clone(), Data::from(look.as_str())))
                     .collect(),
-            ),
+            )),
         );
         app.extend([
-            ("dark".to_owned(), Data::Bool(self.dark)),
+            ("dark".to_owned(), SharedData::new(Data::Bool(self.dark))),
             ("appearance".to_owned(), {
                 let (mode, fields) = &self.appearance;
                 // Until the app says (and in checks), the stock look in both.
@@ -161,30 +161,38 @@ impl Workspace {
                 appearance.extend(fields.clone());
                 appearance.insert("mode".to_owned(), Data::from(mode.name()));
                 appearance.insert("dark".to_owned(), Data::Bool(self.dark));
-                Data::Map(appearance)
+                if let Some(system) = self.system_dark {
+                    appearance.insert("system_dark".to_owned(), Data::Bool(system));
+                }
+                SharedData::new(Data::Map(appearance))
             }),
-            ("window".to_owned(), self.window.data()),
+            ("window".to_owned(), SharedData::new(self.window.data())),
+            (
+                "zoom".to_owned(),
+                // In hundredths, as a percent reads, not as an f32 holds it.
+                SharedData::new(Data::Number((f64::from(self.zoom) * 100.).round() / 100.)),
+            ),
             (
                 "capabilities".to_owned(),
-                Data::Map(
+                SharedData::new(Data::Map(
                     self.capabilities
                         .iter()
                         .map(|(name, enabled)| (name.clone(), Data::Bool(*enabled)))
                         .collect(),
-                ),
+                )),
             ),
             (
                 "mods".to_owned(),
-                Data::List(self.mod_names().map(Data::from).collect()),
+                SharedData::new(Data::List(self.mod_names().map(Data::from).collect())),
             ),
             (
                 "regions".to_owned(),
-                Data::Map(
+                SharedData::new(Data::Map(
                     regions
                         .into_iter()
                         .map(|(name, members)| (name, Data::List(members)))
                         .collect(),
-                ),
+                )),
             ),
         ]);
         app
@@ -235,10 +243,8 @@ impl Workspace {
     /// changed since it was last drawn; the others keep their view.
     pub(super) fn render(&mut self) {
         let app = self.app();
-        if app != *self.app {
-            self.versions.compare(&self.app, &app);
-            self.app = Rc::new(app);
-        }
+        self.versions.compare(&self.app, &app);
+        self.app = Rc::new(app);
         let app = self.app.clone();
         let style = self.style_generation;
         self.shell.strict = self.strict;
@@ -265,18 +271,84 @@ impl Workspace {
     }
 
     /// Has the list `id` drawn by `owner` build the rows in `window`, as the
-    /// window scrolls it, and draws again. Whether that changed anything.
+    /// window scrolls it. When `owner` is current and retains the list's `row`
+    /// closure, only newly entering rows are evaluated and spliced into the
+    /// cached tree without re-running `owner`'s `view(state, app)`; otherwise
+    /// falls back to a full view render. Returns whether anything changed.
     pub fn set_list_window(&mut self, owner: &str, id: &str, window: ListWindow) -> bool {
-        let Some(slot) = self.slot_mut(owner) else {
+        let mod_window = self.slot_window(owner);
+        let app = self.app.clone();
+        let style = self.style_generation;
+        let strict = self.strict;
+        let slot = if owner == SHELL {
+            Some(&mut self.shell)
+        } else if let Some(mounted) = self.instances.get_mut(owner) {
+            Some(&mut mounted.slot)
+        } else if owner.starts_with(DEMO) {
+            self.demos.get_mut(owner)
+        } else {
+            self.mods.get_mut(owner)
+        };
+        let Some(slot) = slot else {
             return false;
         };
         if slot.lists.get(id) == Some(&window) {
             return false;
         }
         slot.lists.insert(id.to_owned(), window);
-        slot.dirty = true;
-        self.settle();
-        true
+        match slot.update_list_window(
+            id,
+            window,
+            &app,
+            &self.versions,
+            &self.stylesheet,
+            style,
+            mod_window,
+            strict,
+        ) {
+            Some(Ok(crate::module::ListRefresh::Unchanged)) => false,
+            Some(Ok(crate::module::ListRefresh::Updated {
+                instances_changed,
+                problems_changed,
+                ..
+            })) => {
+                self.invalidate_entry_snapshot(owner);
+                if instances_changed {
+                    self.settle();
+                } else {
+                    if problems_changed {
+                        self.report_views();
+                    }
+                    self.publish_views();
+                }
+                true
+            },
+            Some(Err(_)) => {
+                self.report_views();
+                self.invalidate_entry_snapshot(owner);
+                self.publish_views();
+                true
+            },
+            None => {
+                slot.dirty = true;
+                self.settle();
+                true
+            },
+        }
+    }
+
+    /// The mod-window state visible to `name`, if it draws in a mod window.
+    fn slot_window(&self, name: &str) -> Option<WindowState> {
+        if name == SHELL {
+            None
+        } else if let Some(mounted) = self.instances.get(name) {
+            mounted
+                .home
+                .as_deref()
+                .and_then(|home| self.mod_windows.get(home).copied())
+        } else {
+            self.mod_windows.get(name).copied()
+        }
     }
 
     /// What every module sent from `init` and is not yet delivered.
@@ -300,12 +372,26 @@ impl Workspace {
         let mut sends = Vec::new();
         for (key, slot) in slots {
             if let Some(module) = &mut slot.module {
+                let mut relaunching = false;
                 sends.extend(
                     module
                         .take_pending()
                         .into_iter()
+                        .filter(|send| {
+                            // Every start runs `init` again: one that relaunches
+                            // would never stop.
+                            let relaunch = send.to == format!("{}command", crate::APP)
+                                && matches!(&send.msg, Data::String(name) if name == crate::Command::Relaunch.name());
+                            relaunching |= relaunch;
+                            !relaunch
+                        })
                         .map(|send| (key.to_owned(), send.to, send.msg)),
                 );
+                if relaunching {
+                    slot.update_error = Some(Error::new(
+                        "`app:command` relaunch from `init` is ignored: every start runs it again",
+                    ));
+                }
             }
         }
         sends

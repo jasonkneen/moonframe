@@ -355,6 +355,36 @@ pick for `feedback` with the dialog closed, and using the pick opens it.
 `app/` topics are the app's: a mod can't publish them, nor send another mod
 a message passing for `app/` or `provider/` topic news.
 
+**A mod can ask for a block, whole.** `{ to = "app:pick-block", msg = {
+reply = "took" } }` lets the user pick one block of the main window: the
+pointer frames the `ui.text`, or the top-level block of a `ui.markdown`,
+under it; ↓ and ↑ step through the parts inside a markdown block (a list's
+items, nested ones too, a table's cells row by row, a quote's blocks),
+highlighted in the text; Enter or a click takes it, Escape leaves, and the
+wheel still scrolls. The mod hears `reply` with `picked = true`, `kind`
+(`text`, `paragraph`, `heading`, `list`, `list-item`, `quote`, `table`,
+`table-cell`, `code`, `definition`, `math`, `html`, `break`, or `block`
+for frontmatter and the like), `level` (a heading's), `text` (its whole
+text as shown), `markdown` (a markdown block's source) and `mod` (the mod
+that drew it), or with `picked = false`. A capture tool starts it from a
+shortcut:
+
+```lua
+update = function(state, msg)
+	if msg == "capture" then
+		return state, { { to = "app:pick-block", msg = { reply = "captured" } } }
+	elseif type(msg) == "table" and msg.msg == "captured" and msg.picked then
+		table.insert(state.clips, { text = msg.text, from = msg.mod })
+	end
+end,
+```
+
+Starting it ends an Inspect pick; while a block pick is already under way,
+another request is refused, and the banner names the mod that asked. While it
+runs, a document that does not scroll lays its blocks out as a list of the
+height it had, so each block's place is exact. Rune answers `picked = false`
+at once.
+
 "Copy for agent" copies that text and closes the card, but the file stays,
 so the selection is still there for you. "Clear" (or Esc) deletes it. The
 Components window's "Copy for agent" copies a request to add that component
@@ -543,6 +573,24 @@ ui.input { id = "docs-address", value = state.page.url, browser = "docs" }  -- i
   The page itself may follow links only to those (and `about:blank`); a
   link that opens a new window opens in the same page, and downloads are
   refused.
+- **Folder apps:** `ui.browser { id = "board", folder = "/abs/path",
+  storage = "board" }` shows that folder's `index.html` in place of a
+  `url`, under one strict policy, whatever the folder holds. It is served
+  from the folder alone through the host's own scheme (no `file:` address,
+  nothing outside the folder, even through a link), in an opaque origin
+  (a CSP `sandbox` without `allow-same-origin`): it reaches neither the
+  app, nor its storage, nor any other page. Scripts and stylesheets come
+  from the folder only, inline style is allowed, and nothing reaches the
+  network: no `fetch`, forms, fonts or module scripts. Dialogs (`alert`,
+  `confirm`) work; downloads ask the user where to save (Save panel on
+  macOS; refused on Windows). It navigates within the folder only.
+  An opaque origin has no `localStorage`, so the host stands one in (keys
+  read and set as properties too, as a browser's): what the page stores
+  is kept while it is open, across reloads and the folder's other pages,
+  and with `storage = "<key>"` (1 to 64 of a-z, A-Z, 0-9, `-`, `_` and
+  `.`) for the mod under that key across launches (up to 5 MiB, beside the
+  app's state). `sessionStorage` starts empty each page. A new `folder` reloads the page; another `storage` makes a new
+  one. `browser-open` does nothing for a folder app.
 - **Address bar:** `ui.input { browser = "<id>" }` (with `to = "mod"` for
   another mod's) drives the page itself, with nothing in `update`: Enter
   loads the text, even the address already shown (`example.com` over
@@ -885,18 +933,22 @@ end,
 ```
 
 - `app:command`, `msg` a command's name: runs it as a control's `command`
-  does, with the same commands (`quit` `reload` `toggle-theme`
+  does, with the same commands (`quit` `relaunch` `reload` `toggle-theme`
   `show-themes` `minimize` `maximize` `close-window` `check-for-updates`
   `new-window` `inspect` `activate`) and nothing else. It runs once the update that
-  asked is done; `reload` and `new-window` asked from `init` are ignored.
+  asked is done; `reload`, `new-window` and `relaunch` asked from `init` are
+  ignored (`relaunch` from `init` is the mod's error: every start runs it).
   `activate` brings the app and the window forward (restoring it from the
   Dock): what a menu bar item's Open line or a summoning hotkey sends.
 - `app:appearance`, `msg` `"system"`, `"light"` or `"dark"`: whether the
   window follows the system's light or dark (and switches live as it
   does) or stays one. It is kept across launches for the app and profile
   (`settings.toml`, as the theme), and changing it keeps the themes picked.
-  Views read it as `app.appearance = { mode, dark }` (`dark` is what the
-  window is now, as `app.dark`). `toggle-theme` sets the other of light and
+  Views read it as `app.appearance = { mode, dark, system_dark }` (`dark`
+  is what the window is now, as `app.dark`; `system_dark` what the system
+  is, whatever `mode` makes the window, kept live: a button cycling system,
+  the system's opposite, then the system's own reads it there; nil where
+  nothing draws, as in `--check`). `toggle-theme` sets the other of light and
   dark; the View menu's Appearance submenu offers all three.
 
 ```lua
@@ -907,6 +959,29 @@ for _, mode in { "system", "light", "dark" } do
 		variant = if app.appearance.mode == mode then "primary" else "ghost" })
 end
 return ui.row { table.unpack(buttons) }
+```
+
+- `app:zoom`, `msg` `{ scale = 1.25 }`: the page zoom of every window, 0.8
+  to 2 (1 is 100%), as a settings page's "Page size" sets it. It is kept
+  across launches (`zoom` in `settings.toml`) and views read it as
+  `app.zoom`. Text, gpui-component controls (their sizes are in rems,
+  which follow the text size) and every length a mod or the stylesheet
+  gives (padding, gaps, sizes, offsets, corners, shadows, font sizes) grow
+  with it; the app's own fixed chrome (Inspect, toasts, dividers) keeps its
+  pixels. What the app tells a mod about sizes and places stays in the
+  mod's own pixels at any zoom: `measure`, list scrolling and `range`,
+  pointer moves, pane sizes, a picture's box, and `app.window.width` and
+  `height` (narrower when zoomed in, as a page's are). GPUI only; Rune
+  ignores it.
+
+```lua
+-- in view(state, app): page size, smaller and larger in steps of 10%
+local percent = math.round(app.zoom * 100)
+return ui.row {
+	ui.button { "−", to = "app:zoom", msg = { scale = math.max(80, percent - 10) / 100 } },
+	ui.text { `{percent}%` },
+	ui.button { "+", to = "app:zoom", msg = { scale = math.min(200, percent + 10) / 100 } },
+}
 ```
 
 - `app:theme`, `msg` `{ light = "<theme>", dark = "<theme>" }` (either or
@@ -1157,8 +1232,9 @@ end,
 
 - `app:guard`, `msg` `{ hold = <msg>, timeout = 30 }`: closing the main
   window and quitting wait for this mod, which hears its `hold` message
-  with `closing` (`"window"` or `"quit"`) added, then says
-  `{ release = true }` to go ahead or `{ hold = false }` to stop holding.
+  with `closing` (`"window"` or `"quit"`, also for `relaunch`) added, then says
+  `{ release = true }` to go ahead (a relaunch then starts again) or
+  `{ hold = false }` to stop holding.
   Past `timeout` the next attempt goes through. Quit from the Dock and
   logging out go around it.
 - `app:awake`, `msg` `{ hold = true, display = false, reason = "Scanning" }`
@@ -1563,7 +1639,7 @@ Text-like elements take their main value positionally:
 | `ui.hsplit { ... }`, `ui.vsplit { ... }` | `id`, `divider`, `resize`, `to` | user-resizable; children must be `ui.pane`. Always grows to fill. `divider = false` drops the hairline between panes (cards on a background), showing a handle only on hover. A clicked divider takes the keyboard: the arrows along the split move it 16 px (64 with Shift), Home and End take the pane before it to its `min` and `max`, and a double-click puts back the `reset` size of a pane beside it (the one before, else after), else a starting `size` the same way. The user's sizes last the session; `resize` keeps them across launches (see "Pane sizes that outlive the app") |
 | `ui.pane { ... }` | `size`, `reset`, `min`, `max`, `fixed`, `visible`, `lazy`, `gap`, `padding`, `surface`, `scroll` | only inside a split; content is a column. `fixed = true` keeps its size on window resize and needs `size`. `reset` is the size a double-click on its divider puts it back to, apart from `size` (default: the size it started with). `lazy = true` starts what it mounts only once it first shows and keeps it asleep (neither run nor drawn, state kept) while hidden: a heavy side panel or tab |
 | `ui.list { count = #rows, row_height = 24, row = function(i) ... end }` | `id`, `count`, `row_height`, `row`, `range`, `scroll_to`, frame keys, `class`, `style` | rows of which only those that show are built and drawn: use it for anything that can grow long (files, logs, search results, history). `row(i)` builds row `i` (from 1) and is called again as the list scrolls, so build the data in the view and keep `row` cheap. It scrolls itself and takes the space it is given (or its `height`). Two lists in one mod need two `id`s. See "Long lists" |
-| `ui.text "..."` | `text`, `tone`, `size`, `weight`, `truncate`, `lines`, `wrap`, `strike`, extras | a bare string child is plain text |
+| `ui.text "..."` | `text`, `tone`, `size`, `weight`, `truncate`, `lines`, `wrap`, `strike`, `syntax`, `marks`, extras | a bare string child is plain text. `marks = { { start, end }, ... }` draws spans marked (the `text-mark` part), as a search's hit in a row's title or an excerpt: character positions, 1-based and inclusive as `string.sub` takes them (`string.find` gives the same for plain ASCII), up to 256, joined where they overlap, cut at the text's end; a `case` from the stylesheet keeps them on their words |
 | `ui.button { "Label", ... }` | `label`, `icon` (alone: icon-only), `variant`, `small`, `disabled`, extras, and `msg`/`to` or `command` | |
 | `ui.item { "Label", ... }` | `label`, `detail`, `badge`, `selected`, extras, and `msg`/`to` or `command` | clickable list row for sidebars |
 | `ui.revision_timeline { entries = { { id = "r1", day = "Today", label = "10:30" } }, select = "pick" }` | `entries`, `selected`, `select`, `to`, `id`, `width`, `height`, `grow`, `disabled`, `class`, `style`, `state` | native right-aligned revision ruler, with Dock-like pointer magnification; clicks and keyboard navigation choose revisions or days; `select` adds `revision`, `index`, `day`, `label` |
@@ -1657,7 +1733,7 @@ Text-like elements take their main value positionally:
 - border: `true`, `all`, `top`, `bottom`, `left`, `right`, `none`
 - direction: `row` `column`
 - variant (button): `normal` `primary` `ghost` `outline` `danger`
-- command: `quit` `reload` `toggle-theme` (light to dark or back, keeping the themes) `show-themes` `minimize` `maximize` (zoom or maximize, or restore) `close-window` `check-for-updates` (the app menu's Check for Updates) `new-window` (another main window: its own copy of the layout, the same providers; only the first keeps mod state across launches) `inspect` (Inspect Element for the mod: see "Here") `activate` (the app and the window forward, restored from the Dock)
+- command: `quit` `relaunch` (quit and start the app again with the arguments it was started with, once this one has left and saved: a settings change that takes a restart; held back as `quit` is by `app:guard`, whose mod hears `closing = "quit"`) `reload` `toggle-theme` (light to dark or back, keeping the themes) `show-themes` `minimize` `maximize` (zoom or maximize, or restore) `close-window` `check-for-updates` (the app menu's Check for Updates) `new-window` (another main window: its own copy of the layout, the same providers; only the first keeps mod state across launches) `inspect` (Inspect Element for the mod: see "Here") `activate` (the app and the window forward, restored from the Dock)
 - place (overlay): `center` `top` `bottom` `left` `right` `top-start`
   `top-end` `bottom-start` `bottom-end`
 - browser commands (with `browser = "<id>"`): `browser-back`
@@ -1764,6 +1840,9 @@ Picking a font for the user:
   `tooltip` is every tooltip's box; `overlay-backdrop` is what dims the
   window behind an overlay with `backdrop = true` (its `background` and
   `opacity`; default black at 35%).
+- `text-mark`: the spans a `ui.text`'s `marks` draws marked (a search's
+  hit in a row's title): its `background` (the warning color at 30% by
+  default), `color` and `weight` (`weight` in GPUI only).
 - Parts of an input the editor paints: `input-placeholder` (its `color`),
   `input-selection` (its `background`, selected text) and `input-caret`
   (its `background`, the text cursor). They default to the muted
@@ -2502,6 +2581,16 @@ terminal log. There are four kinds:
   static) keeps only the newest publish; mods hearing the topic then miss
   those in between, so use it for readings. `app.links.<name>` is
   `{ connected?, waiting, dropped }`.
+- **How it runs:** `app.providers.<name>` is `{ state, why?, reason? }` for
+  every provider that has started (of any kind): `state` is `"starting"`,
+  `"running"`, `"restarting"` (it ended and starts again by itself after a
+  wait: `restart = "on-failure"`, a socket's program gone) or `"stopped"`
+  (it stays gone until `app:restart` or a reload); one that ended says
+  `why` (`"exited"`, `"trapped"` for a Wasm trap or a native provider's
+  panic or error while running, `"failed"` when it never ran: a build, a
+  missing program, a bad manifest) and `reason`, what it said. Draw a
+  "stopped" badge from it, with a Retry button sending `app:restart`. A new
+  build that fails while the last good one serves stays `"running"`.
 - **`kind = "native"`:** Rust compiled into the app, registered under the
   folder's name (`crates/moonframe/src/natives.rs`, each behind a cargo
   feature); a build without it shows why in the provider's problem pill. For

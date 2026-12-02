@@ -6,7 +6,10 @@ use {
     chrono::{Datelike, Utc},
     serde::Serialize,
     sha2::{Digest, Sha256},
-    std::{fs, path::PathBuf},
+    std::{
+        fs,
+        path::{Path, PathBuf},
+    },
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -37,33 +40,7 @@ impl Vault {
         original_name: &str,
         year_month: Option<(i32, u32)>,
     ) -> Result<StoredAttachment, Error> {
-        let sha256 = sha256_hex(bytes);
-        let ext = normalize_extension(original_name);
-        let (year, month) = year_month.unwrap_or_else(|| {
-            let now = Utc::now();
-            (now.year(), now.month())
-        });
-        let rel = format!("attachments/{year:04}/{month:02}/{sha256}.{ext}");
-        let disk = self.root.join(&rel);
-        let reused = if disk.is_file() {
-            let existing = fs::read(&disk)?;
-            if sha256_hex(&existing) != sha256 {
-                return Err(Error::Invalid(format!(
-                    "existing attachment {rel} failed sha256 verification"
-                )));
-            }
-            true
-        } else {
-            atomic_write(&disk, bytes)?;
-            false
-        };
-        Ok(StoredAttachment {
-            path: rel,
-            sha256,
-            size: bytes.len() as u64,
-            ext,
-            reused,
-        })
+        store_attachment_at(&self.root, bytes, original_name, year_month)
     }
 
     /// Stores a binary in `attachments/YYYY/MM/<sha256>.<ext>` and creates an
@@ -78,52 +55,15 @@ impl Vault {
         extracted_text: Option<&str>,
         date: &str,
     ) -> Result<IngestedSource, Error> {
-        let ym = parse_year_month(date);
-        let stored = self.store_attachment(bytes, original_name, ym)?;
-        let display_title = title
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| file_stem(original_name));
-        let slug = slugify(display_title);
-        let prefix = if is_iso_date(date) {
-            date.to_string()
-        } else {
-            Utc::now().format("%Y-%m-%d").to_string()
-        };
-        let mut source_path = format!("raw/{prefix}-{slug}.md");
-        let mut n = 2;
-        while self.root.join(&source_path).exists() {
-            source_path = format!("raw/{prefix}-{slug}-{n}.md");
-            n += 1;
-        }
-
-        let rel_link = format!("../{}", stored.path);
-        let safe_label = escape_md_label(original_name);
-        let embed_line = if is_image_ext(&stored.ext) {
-            format!("![{safe_label}]({rel_link})")
-        } else {
-            format!("[{safe_label}]({rel_link})")
-        };
-
-        let mime_line = mime
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .map(|m| format!("mime: {m}\n"))
-            .unwrap_or_default();
-
-        let mut body = format!(
-            "---\ntype: source\nowner: source\ntitle: {}\ncreated: {prefix}\nattachment: {}\n{mime_line}sha256: {}\nsize: {}\n---\n\n{embed_line}\n",
-            serde_json::to_string(display_title).unwrap_or_else(|_| format!("\"{display_title}\"")),
-            stored.path,
-            stored.sha256,
-            stored.size,
-        );
-        if let Some(extracted) = extracted_text.map(str::trim).filter(|t| !t.is_empty()) {
-            body.push_str("\n## Extracted text\n\n");
-            body.push_str(extracted);
-            body.push('\n');
-        }
-
+        let (stored, source_path, body) = prepare_ingest_source(
+            &self.root,
+            bytes,
+            original_name,
+            title,
+            mime,
+            extracted_text,
+            date,
+        )?;
         #[cfg(feature = "history")]
         self.create_as(&source_path, &body, crate::history::Actor::Capture)?;
         #[cfg(not(feature = "history"))]
@@ -148,6 +88,99 @@ impl Vault {
         let disk = self.root.join(rel_path);
         Ok(disk.is_file().then_some(disk))
     }
+}
+
+pub(crate) fn store_attachment_at(
+    root: &Path,
+    bytes: &[u8],
+    original_name: &str,
+    year_month: Option<(i32, u32)>,
+) -> Result<StoredAttachment, Error> {
+    let sha256 = sha256_hex(bytes);
+    let ext = normalize_extension(original_name);
+    let (year, month) = year_month.unwrap_or_else(|| {
+        let now = Utc::now();
+        (now.year(), now.month())
+    });
+    let rel = format!("attachments/{year:04}/{month:02}/{sha256}.{ext}");
+    let disk = root.join(&rel);
+    let reused = if disk.is_file() {
+        let existing = fs::read(&disk)?;
+        if sha256_hex(&existing) != sha256 {
+            return Err(Error::Invalid(format!(
+                "existing attachment {rel} failed sha256 verification"
+            )));
+        }
+        true
+    } else {
+        atomic_write(&disk, bytes)?;
+        false
+    };
+    Ok(StoredAttachment {
+        path: rel,
+        sha256,
+        size: bytes.len() as u64,
+        ext,
+        reused,
+    })
+}
+
+pub(crate) fn prepare_ingest_source(
+    root: &Path,
+    bytes: &[u8],
+    original_name: &str,
+    title: Option<&str>,
+    mime: Option<&str>,
+    extracted_text: Option<&str>,
+    date: &str,
+) -> Result<(StoredAttachment, String, String), Error> {
+    let ym = parse_year_month(date);
+    let stored = store_attachment_at(root, bytes, original_name, ym)?;
+    let display_title = title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| file_stem(original_name));
+    let slug = slugify(display_title);
+    let prefix = if is_iso_date(date) {
+        date.to_string()
+    } else {
+        Utc::now().format("%Y-%m-%d").to_string()
+    };
+    let mut source_path = format!("raw/{prefix}-{slug}.md");
+    let mut n = 2;
+    while root.join(&source_path).exists() {
+        source_path = format!("raw/{prefix}-{slug}-{n}.md");
+        n += 1;
+    }
+
+    let rel_link = format!("../{}", stored.path);
+    let safe_label = escape_md_label(original_name);
+    let embed_line = if is_image_ext(&stored.ext) {
+        format!("![{safe_label}]({rel_link})")
+    } else {
+        format!("[{safe_label}]({rel_link})")
+    };
+
+    let mime_line = mime
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(|m| format!("mime: {m}\n"))
+        .unwrap_or_default();
+
+    let mut body = format!(
+        "---\ntype: source\nowner: source\ntitle: {}\ncreated: {prefix}\nattachment: {}\n{mime_line}sha256: {}\nsize: {}\n---\n\n{embed_line}\n",
+        serde_json::to_string(display_title).unwrap_or_else(|_| format!("\"{display_title}\"")),
+        stored.path,
+        stored.sha256,
+        stored.size,
+    );
+    if let Some(extracted) = extracted_text.map(str::trim).filter(|t| !t.is_empty()) {
+        body.push_str("\n## Extracted text\n\n");
+        body.push_str(extracted);
+        body.push('\n');
+    }
+
+    Ok((stored, source_path, body))
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

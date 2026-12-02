@@ -88,6 +88,9 @@ impl MoonframeApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Taken {
+        if self.block_pick_keystroke(keystroke, window, cx) {
+            return Taken::Sent;
+        }
         // While picking, 1 to 5 choose how it measures.
         if self.measure_keystroke(keystroke, cx) {
             return Taken::Sent;

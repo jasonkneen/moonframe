@@ -48,6 +48,7 @@ use {crate::terminal::Terminals, listeners::wake_on_output};
 // keep-sorted start
 mod acting;
 mod appearance;
+mod block_picking;
 mod capturing;
 mod corners;
 mod devtools;
@@ -84,6 +85,7 @@ mod view;
 mod watch;
 mod window_state;
 mod windows;
+mod zooming;
 #[cfg(all(test, unix, feature = "markdown"))]
 pub(crate) use picking::selection_file;
 pub(crate) use {
@@ -256,12 +258,14 @@ impl MoonframeApp {
             cx,
         );
         let theme = cx.theme();
+        // As at 100%: another main window finds the theme already zoomed.
+        let zoom = crate::zoom::scale();
         let defaults = Defaults {
             font_size: DEFAULT_FONT_SIZE,
             font_family: theme.font_family.clone(),
-            mono_font_size: theme.mono_font_size,
+            mono_font_size: theme.mono_font_size / zoom,
             mono_font_family: fonts::default_mono(cx, &theme.mono_font_family),
-            radius: theme.radius,
+            radius: theme.radius / zoom,
         };
         workspace.set_dark(theme.is_dark());
         workspace.set_window(window_state(chrome.titlebar, window, cx));
@@ -288,8 +292,12 @@ impl MoonframeApp {
             this.system_dark = is_dark(window.appearance());
             if this.look.appearance == Appearance::System {
                 this.apply_theme(cx);
-                cx.notify();
+            } else {
+                // A window of its own light or dark: only what mods read.
+                this.workspace.set_system_dark(this.system_is_dark());
+                this.flush_after_look(cx);
             }
+            cx.notify();
         })
         .detach();
         let watcher = watching(&workspace, &folders, cx);
@@ -327,7 +335,12 @@ impl MoonframeApp {
         let mut app = Self {
             #[cfg(feature = "terminal")]
             terminals,
-            browsers: Browsers::new(crate::browser::wake_on_report(cx)),
+            browsers: Browsers::new(crate::browser::wake_on_report(cx)).keeping_storage(
+                folders
+                    .user
+                    .as_ref()
+                    .map(|_| crate::browser::storage_folder(folders.profile.as_deref())),
+            ),
             inputs: Inputs::default(),
             views,
             workspace,
@@ -378,6 +391,10 @@ impl MoonframeApp {
             selected: None,
         };
         app.load_measure();
+        app.load_zoom(cx);
+        // `app.window` at the zoom just loaded, before the views draw.
+        app.workspace
+            .set_window(window_state(app.chrome.titlebar, window, cx));
         live::ticking(cx);
         app.load_inspect_shortcut(cx);
         app.apply_theme(cx);
@@ -421,17 +438,19 @@ impl MoonframeApp {
         self.terminals.set_palette(scheme.map(Scheme::palette));
         let sheet: &Stylesheet = self.workspace.stylesheet();
         let theme = Theme::global_mut(cx);
-        theme.font_size = sheet.font_size.map_or(self.defaults.font_size, px);
+        // At the page zoom, as every length a mod gives is (`crate::zoom`).
+        let zoom = crate::zoom::scale();
+        theme.font_size = sheet.font_size.map_or(self.defaults.font_size, px) * zoom;
         theme.font_family = sheet
             .font_family
             .clone()
             .map_or_else(|| self.defaults.font_family.clone(), SharedString::from);
-        theme.mono_font_size = sheet.mono.size.map_or(self.defaults.mono_font_size, px);
+        theme.mono_font_size = sheet.mono.size.map_or(self.defaults.mono_font_size, px) * zoom;
         theme.mono_font_family = sheet.mono.family.clone().map_or_else(
             || self.defaults.mono_font_family.clone(),
             SharedString::from,
         );
-        theme.radius = sheet.radius.map_or(self.defaults.radius, px);
+        theme.radius = sheet.radius.map_or(self.defaults.radius, px) * zoom;
         let dark = theme.is_dark();
         let overrides = if scheme.is_some() {
             &[][..]
@@ -483,6 +502,7 @@ impl MoonframeApp {
         if dark != was_dark {
             self.workspace.set_dark(dark);
         }
+        self.workspace.set_system_dark(self.system_is_dark());
         let stock = |dark| stock_preview(&self.workspace.stylesheet().overrides, dark);
         let fields = std::collections::BTreeMap::from([
             ("theme".to_owned(), Data::from(self.theme_name())),
@@ -520,13 +540,17 @@ impl MoonframeApp {
         cx.notify();
     }
 
-    /// Whether the window is dark. On Omarchy the system is as dark as its
-    /// theme, which may tell the desktop so only after it has changed.
+    /// Whether the window is dark.
     pub(crate) fn dark(&self) -> bool {
+        self.look.appearance.is_dark(self.system_is_dark())
+    }
+
+    /// Whether the system is dark, whatever the window is. On Omarchy it is
+    /// as dark as its theme, which may tell the desktop so only after it has
+    /// changed.
+    fn system_is_dark(&self) -> bool {
         let omarchy = themes::omarchy::current().map(Scheme::dark);
-        self.look
-            .appearance
-            .is_dark(omarchy.unwrap_or(self.system_dark))
+        omarchy.unwrap_or(self.system_dark)
     }
 
     /// The theme picked for dark windows, or for light ones.
@@ -664,6 +688,7 @@ impl MoonframeApp {
         match command {
             // Unless a mod in any window holds it back.
             Command::Quit => cx.defer(guard::quit),
+            Command::Relaunch => cx.defer(guard::relaunch),
             Command::Reload => self.reload(cx),
             // The other of light and dark, whatever the system is.
             Command::ToggleTheme => self.set_appearance(
@@ -727,6 +752,7 @@ impl MoonframeApp {
                 let looping = match request {
                     Request::Command(Command::Reload) => Some("a reload"),
                     Request::Command(Command::NewWindow) => Some("a new window"),
+                    Request::Command(Command::Relaunch) => Some("a relaunch"),
                     _ => None,
                 };
                 if let Some(what) = looping {
@@ -885,13 +911,14 @@ impl MoonframeApp {
     /// and stops sharing the data of providers that are gone, in every
     /// window; from `roots` instead, if given.
     fn reload_providers(&mut self, roots: Option<Roots>, cx: &mut Context<Self>) {
-        let gone = self.hub.update(cx, |hub, _| hub.reload_providers(roots));
+        let (gone, shared) = self.hub.update(cx, |hub, _| hub.reload_providers(roots));
         for name in &gone {
             self.workspace.clear_host(name, None);
         }
         cx.notify();
         let me = self.id;
         cx.defer(move |cx| {
+            hub::deliver(shared, cx);
             for app in hub::every(cx) {
                 app.update(cx, |app, cx| {
                     if app.id != me {

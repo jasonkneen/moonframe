@@ -27,7 +27,7 @@ Text-like elements take their main value positionally: `ui.text "hi"`,
 | `ui.panel { ... }` | a titled section with header actions over a body | frame keys, `title`, `actions = { elements }` |
 | `ui.hsplit { ... }`, `ui.vsplit { ... }` | areas the user resizes by dragging; a clicked divider also moves with the arrow keys (16 px, 64 with Shift), Home and End take the pane before it to its `min` and `max`, and a double-click puts back the `reset` size of a pane beside it (the one before, else after), else a starting `size` the same way; children must be `ui.pane` | `id`, `divider`, `resize` (sent once the user lets go of a divider, or moves it by key or double-click, with `sizes`, each pane's whole pixels in order, 0 for a hidden one: keep them in state and pass them back as the panes' `size`, and they survive a relaunch), `to` |
 | `ui.pane { ... }` | one side of a split; slides in and out when `visible` changes; `lazy = true` starts what it mounts only once it first shows, and keeps it asleep (not run, not drawn) while hidden | `size`, `reset` (the size a double-click on its divider puts it back to, apart from `size`: the app's default when `size` passes back the user's kept one; else the starting `size`), `min`, `max`, `fixed`, `visible`, `lazy`, `gap`, `padding`, `surface`, `scroll` |
-| `ui.list { count = n, row_height = 24, row = function(i) ... end }` | long lists (files, logs, results, chats): only the rows that show are built and drawn, so any length costs a screenful; it scrolls itself and takes the space it is given | `id` (two lists in one mod need two), `count`, `row_height` (pixels for every row, or `function(i)` giving row `i`'s own, for up to 100,000 rows: a row with a second line can be taller than the rest), `row` (builds row `i`, from 1; called again as it scrolls, so keep it cheap), `range` (sent with `first` and `last`, the rows any part of which shows, and `y`, the pixels scrolled, as they change, at most every 100 ms; `to` names another mod), `scroll_to` (`n` or `{ row = n, seq }` reveals row n as far as needed; `{ y = px, seq }` goes back to a `y` `range` told), `follow = true` (while at the bottom, stay there as rows arrive), `at_end = <msg>` (sent with `at_end = true|false` as it first lays out and each time it reaches or leaves the bottom), `scroll_end = <value>` (scrolls to the bottom each time the value changes), frame keys; while scrolled down it keeps the first row showing in place as rows with a `key` arrive above (`range`, `scroll_to` and keeping in place are the GPUI window's, so far) |
+| `ui.list { count = n, row_height = 24, row = function(i) ... end }` | long lists (files, logs, results, chats): only the rows that show are built and drawn, so any length costs a screenful; it scrolls itself and takes the space it is given | `id` (two lists in one mod need two), `count`, `row_height` (pixels for every row, or `function(i)` giving row `i`'s own, for up to 100,000 rows: a row with a second line can be taller than the rest), `row` (builds row `i`, from 1; called again as it scrolls, so keep it cheap), `range` (sent with `first` and `last`, the rows any part of which shows, and `y`, the pixels scrolled, as they change, at most every 100 ms; `to` names another mod), `scroll_to` (`n` or `{ row = n, seq }` reveals row n as far as needed; `{ y = px, seq }` goes back to a `y` `range` told), `follow = true` (while at the bottom, stay there as rows arrive), `at_end = <msg>` (sent with `at_end = true|false` as it first lays out and each time it reaches or leaves the bottom), `scroll_end = <value>` (scrolls to the bottom each time the value changes), frame keys; a row with a `key` and a `transition` rule that goes keeps its last drawing where it was and shrinks away as the rows under it move up (archiving a message: the row collapses; one that goes while not built, from above what shows, or with the whole list replaced, goes at once); while scrolled down it keeps the first row showing in place as rows with a `key` arrive above (`range`, `scroll_to` and keeping in place are the GPUI window's, so far) |
 | `ui.region "name"` | the slot mods fill by naming it in `region` (shell only) | `name`, `direction`, `gap`, `justify` |
 | `ui.mount "name"` | one mod's view, by name | `mod` |
 | `ui.divider()` | a line across the parent's axis | |
@@ -71,12 +71,12 @@ for the API, limits, caller identity and build policies.
 
 | Element | Use it for | Keys |
 | --- | --- | --- |
-| `ui.text "..."` | any text; a bare string child is plain text | `text`, `tone`, `size`, `weight` (`light` `normal` `medium` `semibold` `bold`), `truncate` (one line), `lines` (at most N lines), `wrap = false` (keep lines whole, for code that scrolls sideways), `syntax` (color it as code in this language, a line at a time), extras |
+| `ui.text "..."` | any text; a bare string child is plain text | `text`, `tone`, `size`, `weight` (`light` `normal` `medium` `semibold` `bold`), `truncate` (one line), `lines` (at most N lines), `wrap = false` (keep lines whole, for code that scrolls sideways), `syntax` (color it as code in this language, a line at a time), `marks = { { start, end } }` (spans drawn marked, as a search hit: character positions, 1-based and inclusive as `string.sub` takes them; the `text-mark` part styles them), extras |
 | `ui.icon "name"` | a bundled icon at the text's size and color; `spin = true` turns it (loaders). Lucide glyphs (git: `git-branch` `git-commit-horizontal` `git-merge` `git-pull-request` `git-pull-request-draft` `git-pull-request-closed` `git-compare` `circle-dot`), agent logos `agent-claude` `agent-codex` `agent-gemini` `agent-cursor` `agent-copilot` `agent-opencode` `agent-amp` `agent-droid` `agent-kiro` `agent-qwen` `agent-grok`, brands `brand-github` `brand-gitlab` `brand-anthropic` `brand-openai` `brand-mistral` `brand-ollama` `brand-linkedin` `brand-x` `brand-slack` `brand-wikipedia` `brand-google-scholar`; the full list is `IconName` in types/moonframe.d.luau. An app built on Moonframe adds its own as `app-NAME` (lowercase words joined by hyphens): its `icons/app-NAME.svg`, or `circle-dashed`, a placeholder, where the app lacks it | `name`, `tone`, `size`, `spin`, extras |
 | `ui.image "avatar.png"` | a picture from a file inside the app's folders or `~/.cache/moonframe/images` (relative to the mod, `~/`, or absolute; no URLs: a provider downloads into that cache); `radius` rounds it into an avatar | `src`, `width`, `height`, `fit` (`contain` `cover` `fill` `scale-down` `none`), `zoom` (screen pixels per picture pixel, 1 is 100 %: a viewer that fills its parent unless sized) panned to `center = { x, y }` (fractions of the picture), `overlay = { elements }` drawn over the picture wherever it lands (their `area` is in fractions of the picture: a crop frame, spots), `measure` (sent with the picture's `width`, `height`, `box_width`, `box_height` and the `fit` zoom when they, `measure`, or `to` change), extras |
 | `ui.badge "..."` | a small pill: counts, tags, states | `text`, `tone`, extras |
 | `ui.terminal { id = "main" }` | a live shell that fills its space | `id`, `cwd`, `engine` (`alacritty`, `ghostty`), `exit` (sent once, with `exited = true` added, as the shell exits; without it Enter starts another) |
-| `ui.browser { id = "docs", url = "https://..." }` | a web page in a native view that fills its space (macOS, Windows; Linux offers the system browser); drive it with `command = "browser-back"` (`-forward`, `-reload`, `-stop`) and `browser = "<id>"` on a control | `id`, `url` (http, https, file), `zoom`, `navigate` (sent with `url`, `title`, `loading`, `back`, `forward` added) and `loading` (with `loading`, `url`); a `ui.input { browser = "<id>" }` is its address bar |
+| `ui.browser { id = "docs", url = "https://..." }` | a web page in a native view that fills its space (macOS, Windows; Linux offers the system browser); drive it with `command = "browser-back"` (`-forward`, `-reload`, `-stop`) and `browser = "<id>"` on a control | `id`, `url` (http, https, file), `zoom`, `navigate` (sent with `url`, `title`, `loading`, `back`, `forward` added) and `loading` (with `loading`, `url`); a `ui.input { browser = "<id>" }` is its address bar; `folder = "/abs/path"` (with `storage = "<key>"` to keep its localStorage) shows a local folder's `index.html` as a folder app, in an opaque origin with no network |
 | `ui.document { html = state.html }` | HTML shown sealed in a native view that fills its space (macOS, Windows): no script runs and nothing loads but the document (pictures and fonts inline as `data:`), in the app's light or dark look, for a briefing, a shared file's preview or a note; `editable = true` edits it in place | `id`, `html` or `src` (a file, named as `ui.image` names pictures: in the app's folders or the image cache, where a provider writes a page too large to publish), `link` (sent with `url`, `text`: links are never followed, `#part` scrolls), `scroll` (with `y`, `height`, `content_height`), `scroll_to` (a `y`, an element `id`, or `{ y \| id, seq }`), `select` (with `text`, `x`, `y`, `width`, `height`), `editable`, `change` and `done` (with `html`, the whole document; `done` also with `edited`, typed into since the last `done` or the load) |
 | `ui.markdown "# Notes"` | a markdown document drawn by the host (headings, emphasis, lists, task lists, tables, quotes, `> [!NOTE]` alerts, footnotes, frontmatter, ` ```mermaid `, ` ```dot ` and ` ```graphviz ` fences drawn as diagrams in the theme with the `diagram` feature (Copy as Mermaid and Copy source in their corner; while a fence streams in, the last version that parsed stays; what does not parse shows as code with why), highlighted code with a copy button; LaTeX in a build with `math`), up to 1 MiB; links send `link` instead of opening, a `#heading` link scrolls there, a `[label](cite:source)` link draws a source chip, and pictures show only with `images`, never from the web (a picture titled `emoji`, `![:party:](~/.cache/moonframe/images/emoji/party.png "emoji")`, draws inline at the line's height from the image cache alone, with or without `images`, its alt text standing in until it loads or when it is missing); styled by `markdown`, `markdown-code`, `markdown-quote`, `markdown-alert`, `markdown-find` and `markdown-find-current` rules | `text`, `link` (sent with `url` added), `tooltips` (`{ [url] = text }`: a link's tooltip, over its own title; a link with a title, `[text](url "title")`, shows it while every link to that address has the same title; links in a `> [!NOTE]` alert too), `to`, `grow`, `scroll`, `width`, `height`, `max_width`, `lines` (at most N lines, for a preview), `images`, `image` (a click on a picture on its own line, with `src` and `alt`), `outline` (sent with `headings`: `level`, `text`, `at`, `slug`), `section` (sent with `heading`, the index being read), `reveal = { at, seq }` (scrolls there when it changes), `find`, `find_index`, `found` (sent with `count`), `stream` (fade in what is added), `scrolled` (with `scroll`: sent as the reader scrolls, with `fraction`, 0 at the top to 1 at the end), `scroll_at = { fraction, seq }` (with `scroll`: scrolls there when it changes, without sending `scrolled`) |
 | `ui.paths { paths = { { points = { 0, 8, 40, 8, 40, 30 }, arrow = "end", radius = 6 } } }` | lines the view places in pixels from its top-left corner: arrows between dependent bars, connectors in a diagram; without `width` and `height` it fills its parent, so it floats over what it links (`float = "fill"` on a wrapper) | `paths` (each `points` flat x, y pairs, `color`, `stroke`, `dashed`, `radius` rounds its corners, `arrow` `end` `start` `both`), `width`, `height` |
@@ -237,7 +237,7 @@ macOS, ctrl elsewhere) then a key, joined by `-`.
   width and height from one state's look to the next.
 - **Actions:** `msg = <data>` calls the drawing mod's `update` (`to = "name"`
   for another mod or `"provider:<name>"`); `command = "..."` runs an app
-  command instead: `quit`, `reload`, `toggle-theme`, `minimize`, `maximize`,
+  command instead: `quit`, `relaunch` (quit and start again, same arguments), `reload`, `toggle-theme`, `minimize`, `maximize`,
   `close-window`. A browser command (`browser-back`, `browser-forward`,
   `browser-reload`, `browser-stop`, `browser-open`) also takes
   `browser = "<id>"`. To run a command from `update`, without a click, send
@@ -255,6 +255,16 @@ macOS, ctrl elsewhere) then a key, joined by `-`.
   clears it on screen. `region = "main"` reads a region's mods instead;
   neither, only the selection. `max` cuts each (64,000 characters): what
   an assistant sends with a question.
+- **Pick a block:** `{ to = "app:pick-block", msg = { reply = "took" } }`
+  lets the user frame a `ui.text` or a top-level `ui.markdown` block with
+  the pointer, step into a list's items or a table's cells with ↓ and ↑,
+  and take it with Enter or a click; the mod hears `reply` with `picked`,
+  `kind`, `level?`, `text` (whole), `markdown?` (its source) and `mod`.
+  Escape answers `picked = false`.
+- **Page zoom:** `{ to = "app:zoom", msg = { scale = 1.25 } }` zooms
+  every window, 0.8 to 2, kept across launches and read as `app.zoom`:
+  text, controls and every length a mod gives grow; what the app tells
+  mods about sizes stays in their own pixels.
 - **Text edits:** `{ to = "app:edit", msg = { field = "notes", wrap = {
   "**", "**" } } }` edits the mod's `ui.input` with that `id` around its
   selection, keeping undo and focus: `wrap` puts the two around it (or
@@ -326,7 +336,7 @@ macOS, ctrl elsewhere) then a key, joined by `-`.
 element's own; on containers),
 `transition` (a second duration is its delay: `"fade 150ms 40ms"`), `delay`
 (replaces the transition's delay, set inline per item to stagger a list),
-`clip = true` (hide what overflows the box). Selectors: a part (`row`, `item`, `list`, `popover`, `overlay`, `overlay-backdrop`, `tooltip`, `image`, `markdown`, `markdown-code`, `markdown-quote`, `markdown-alert`, `markdown-find`, `markdown-find-current`, ...),
+`clip = true` (hide what overflows the box). Selectors: a part (`row`, `item`, `list`, `popover`, `overlay`, `overlay-backdrop`, `tooltip`, `image`, `markdown`, `markdown-code`, `markdown-quote`, `markdown-alert`, `markdown-find`, `markdown-find-current`, `text-mark`, ...),
 a class (`.tab`), and a state: `:hover`, `:selected`, `:focus`,
 `:disabled`, or one the view names with `state = "..."` (`.drawer:open`).
 
@@ -513,24 +523,30 @@ Call one with `local name = use "name"`, then `name { ... }` wherever an element
 | [`t3-thread`](#t3-thread) | Lists | Use for one thread from app.t3 in a project sidebar or session overview. Set expanded to show its worktree, provider and update time. |
 | [`task-row`](#task-row) | Lists | Rows of tasks, to-dos, habits or events in a planner, an inbox or a day view; stack them in a column under `section` headings. For a plain selectable row use `list`; for pull requests use `pr-row`. |
 | [`tree`](#tree) | Lists | Nested rows: a file tree in a review, worktrees under a repository, agents and their sub-agents. For flat rows use `list`; for a heading over a group of rows use `group-header`; for one foldable block use `collapsible`. |
+| [`call-pip`](#call-pip) | Messaging | Floated in the corner of a 1-to-1 messaging app while a call is active. For multi-participant meeting grids use `call-stage`. Needs the `messaging` Cargo feature (on in the starter app). |
 | [`channel-browser`](#channel-browser) | Messaging | Browsing and joining public or private channels and groups in a team-chat workspace. For the active channel list in the left sidebar use `channel-row`. |
 | [`channel-header`](#channel-header) | Messaging | The top bar above a team-chat message stream in Slack, Discord, or Teams. For email message headers use `message-header`; for window chrome use `title-bar`. |
 | [`channel-row`](#channel-row) | Messaging | Listing channels inside a team-chat sidebar (Slack, Discord, or Teams). For 1-on-1 or group direct messages use `dm-row`; for general sidebar entries use `ui.item`. |
 | [`contact-header`](#contact-header) | Messaging | Over a `message-thread` in a messaging app. The badge or the banner's button opens a `safety-number` view. For an email's sender use `message-header`. Needs the `messaging` Cargo feature (on in the starter app). |
+| [`contact-inspector`](#contact-inspector) | Messaging | Beside a `message-thread` or `rich-thread` in a 1-to-1 messaging app. For a Slack-style channel inspector use `channel-details`; for a compact hover popover use `profile-card`. Needs the `messaging` Cargo feature (on in the starter app). |
 | [`conversation-list`](#conversation-list) | Messaging | The left column of a messaging app, beside a `contact-header`, a `message-thread` and a `composer`. For an inbox of mail use `mail-row`; for chats with agents use `t3-sessions`. Needs the `messaging` Cargo feature (on in the starter app). |
 | [`date-divider`](#date-divider) | Messaging | Separate messages by day in a feed or mark the boundary where unread messages begin (`unread = true`). For a plain line with no label use `ui.divider()`; for a collapsible group header use `group-header`. |
 | [`dm-row`](#dm-row) | Messaging | Direct messages and group DMs in a Slack, Discord, or Teams sidebar. For channels use `channel-row`; for email inbox rows use `mail-row`. |
 | [`invite-card`](#invite-card) | Messaging | Adding someone in a messaging or pairing flow, in a sheet or a page. For comparing keys once added use `safety-number`; for a QR code alone use `qr-code`; for a link alone use `copy-field`. Needs the `messaging` Cargo feature (on in the starter app). |
 | [`jump-to-present`](#jump-to-present) | Messaging | Over a scrolled message feed (`at_end = false` on a `ui.column { scroll = true }`) to jump back to live messages, or pinned to the top of a channel to announce unread messages and mark them read. For an inline unread line inside the feed use `date-divider` with `unread = true`. |
 | [`message-actions`](#message-actions) | Messaging | Floated over a hovered or selected `message-row` (composed automatically via `message-row`'s `actions` prop, or placed standalone). For formatting selected text use `selection-toolbar`; for a standalone reaction list use `reaction-bar`. |
+| [`message-request-bar`](#message-request-bar) | Messaging | At the bottom of an unaccepted 1-to-1 conversation in place of a `composer`. For general confirmation prompts use `confirm`. Needs the `messaging` Cargo feature (on in the starter app). |
 | [`message-row`](#message-row) | Messaging | Messages in a channel, direct message feed, or `thread-panel`. Use `compact = true` for consecutive messages from the same author so they collapse into one visual group. For an AI assistant turn with bubbles use `chat-message`; for a PR review card use `comment-card`. |
 | [`message-thread`](#message-thread) | Messaging | The middle of a conversation with a person, in a scrolling column with `follow = true`, under a `contact-header` and over a `composer`. For a chat with an agent use `chat-message`; for an email use `message-header` and `markdown`. Needs the `messaging` Cargo feature (on in the starter app). |
+| [`pinned-banner`](#pinned-banner) | Messaging | Under a `contact-header` when a conversation has a pinned message (Signal, Telegram, WhatsApp). For warning or status alerts use `banner`. Needs the `messaging` Cargo feature (on in the starter app). |
 | [`reaction-bar`](#reaction-bar) | Messaging | Reactions under a chat message, thread reply, or post. Composed automatically by `message-row` when `reactions` is given, or used standalone under any card or media item. For picking an emoji alone use `emoji-picker`. |
+| [`rich-thread`](#rich-thread) | Messaging | The main feed of a 1-to-1 or small-group messaging app where bubbles carry photos, voice clips, maps, polls, or reactions. For simpler plain-text 1-to-1 threads use `message-thread`. Needs the `messaging` Cargo feature (on in the starter app). |
 | [`safety-number`](#safety-number) | Messaging | A sheet or page opened from a `contact-header`'s badge in an end-to-end encrypted messaging app. For a link someone scans to add you use `invite-card`; for any text as a QR code use `qr-code`. Needs the `messaging` Cargo feature (on in the starter app). |
 | [`system-message`](#system-message) | Messaging | In-feed channel events: someone joined or left, a message was pinned, the topic changed, or a huddle/call started. Aligns with `message-row`'s left gutter. For authored messages use `message-row`; for day breaks use `date-divider`. |
 | [`thread-panel`](#thread-panel) | Messaging | Open beside a channel feed (typically inside a right `ui.pane`) when the user clicks a `thread-summary` or replies in a thread. For the inline summary under the parent message use `thread-summary`. |
 | [`thread-summary`](#thread-summary) | Messaging | Under a parent `message-row` that has thread replies, to open the `thread-panel` on click. Composed automatically by `message-row` when `thread` is given. |
 | [`typing-indicator`](#typing-indicator) | Messaging | Directly above a chat or thread composer while one or more participants are composing a message. For an AI agent's reasoning fold use `thinking`; for general loading use `loading`. |
+| [`voice-recorder`](#voice-recorder) | Messaging | In place of a `composer` while recording a voice note in a messaging app. For playing back a recorded clip use `audio-clip`; for speech-to-text use `dictation`. Needs the `messaging` Cargo feature (on in the starter app). |
 | [`workspace-rail`](#workspace-rail) | Messaging | Switching between team-chat workspaces or servers on the left edge of a Slack, Discord, or Teams layout. For IDE view icons use `activity-bar`; for a collapsed general sidebar use `rail`. |
 | [`activity-bar`](#activity-bar) | Navigation | Switching between the app's main views from a thin strip at the window's edge (terminals, pull requests, issues, agents, settings). For a collapsed list of workspaces use `rail`; for text tabs use `tabs`; for a full list of rows use `sidebar`. |
 | [`breadcrumbs`](#breadcrumbs) | Navigation | Where a detail view sits in a hierarchy (repository › Pull requests › !2), with a way back up and to step through siblings. For a window's top row use `title-bar`; for switching views use `tabs`; for a pane's own header use `pane-frame`. |
@@ -1511,9 +1527,9 @@ A whole mod using it, with state: `app/components/demos/icon-button.luau`.
 | `keys` | more keys while open, e.g. { tab = "next-field" }; they replace the built-in up, down and enter |
 | `multiple` | several can be picked: each pick toggles one (the mod keeps the popover open) and the trigger shows them all (pills, avatars, or the first label and how many more) |
 | `open` | true while the popover shows |
-| `options` | list of { id, label, detail? (muted, on the right), icon?, avatar? (a person's name: a small round `avatar`), dot? (a colour: a small dot, as for a status), color? (a coloured label: a dot in the list, a `pill` on the trigger), disabled? } |
+| `options` | list of { id, label, detail? (muted, on the right), subtitle? (a muted second line under the label, cut to the list's width like it; the search matches it too), tooltip? (the row's, under the pointer: a full address the row cuts), icon?, avatar? (a person's name: a small round `avatar`), dot? (a colour: a small dot, as for a status), color? (a coloured label: a dot in the list, a `pill` on the trigger), disabled? } |
 | `placeholder` | trigger text while nothing is picked ("Add labels"), muted after `icon` |
-| `query` | the search text; the list shows the options whose label holds it, case aside (set it to "" on close) |
+| `query` | the search text; the list shows the options whose label or subtitle holds it, case aside (set it to "" on close) |
 | `search` | message sent on each edit of the search field, with `value` set to the text; no search field when unset |
 | `selected` | the picked id, or with `multiple` a list of ids |
 | `to` | mod to send messages to, if not the drawing one |
@@ -6280,6 +6296,45 @@ A whole mod using it, with state: `app/components/demos/tree.luau`.
 
 ### Messaging
 
+#### `call-pip`
+
+**Call PiP.** Compact floating 1-to-1 audio or video call card with encrypted timer, self-view badge, mute, camera, and hang-up controls.
+
+**When:** Floated in the corner of a 1-to-1 messaging app while a call is active. For multi-participant meeting grids use `call-stage`. Needs the `messaging` Cargo feature (on in the starter app).
+
+| Prop | Meaning |
+| --- | --- |
+| `camera` | true shows the video icon and active self-view |
+| `color` | optional avatar tint color |
+| `encrypted` | show the green lock icon beside the timer (default true) |
+| `hangup` | message sent when hang-up is clicked |
+| `kind` | "audio" or "video" (default "audio") |
+| `muted` | true highlights the mute button and shows mic-off |
+| `name` | remote participant's display name |
+| `seconds` | elapsed call duration in seconds |
+| `src` | optional avatar image path |
+| `to` | mod or provider to send messages to, if not the drawing one |
+| `toggle_camera` | message sent when camera is clicked |
+| `toggle_mute` | message sent when mute is clicked |
+| `width` | card width in pixels (default 256) |
+
+**Styles:** `.call-pip` `.call-pip-bar` `.call-pip-btn` `.call-pip-btn:hover` `.call-pip-btn:selected` `.call-pip-end` `.call-pip-self` `.call-pip-stage`
+
+```lua
+local call_pip = use "call-pip"
+
+ui.row {
+	float = { top = 56, right = 18 },
+	call_pip {
+		name = call.name, kind = call.kind, seconds = call.seconds,
+		muted = call.muted, camera = call.camera,
+		toggle_mute = "mute", toggle_camera = "cam", hangup = "end",
+	},
+}
+```
+
+A whole mod using it, with state: `app/components/demos/call-pip.luau`.
+
 #### `channel-browser`
 
 **Channel Browser.** A searchable, filterable directory for discovering, previewing, and joining or leaving channels in a list or card grid.
@@ -6470,6 +6525,43 @@ contact_header {
 ```
 
 A whole mod using it, with state: `app/components/demos/contact-header.luau`.
+
+#### `contact-inspector`
+
+**Contact Inspector.** Right-hand 1-to-1 contact info drawer: profile, call/mute/pin actions, safety number, disappearing timer, read receipts, shared media summary, groups in common, archive and block.
+
+**When:** Beside a `message-thread` or `rich-thread` in a 1-to-1 messaging app. For a Slack-style channel inspector use `channel-details`; for a compact hover popover use `profile-card`. Needs the `messaging` Cargo feature (on in the starter app).
+
+| Prop | Meaning |
+| --- | --- |
+| `block` | message sent when Block is clicked |
+| `call_audio` | message sent for Audio call |
+| `call_video` | message sent for Video call |
+| `chat` | conversation table: `{ id, name, handle?, phone?, bio?, color?, avatar?, verified?, muted?, pinned?, archived?, is_group?, disappearing?, read_receipts?, groups_in_common?, messages? }` |
+| `close` | message sent when the close button is clicked |
+| `open_safety` | message sent when the Safety Number row is clicked |
+| `set_disappearing` | command name sent with disappearing timer `value` (`{ cmd = ..., value = "24h" }`) |
+| `to` | mod or provider to send messages to, if not the drawing one |
+| `toggle_archive` | message sent for Archive toggle |
+| `toggle_mute` | message sent for Mute toggle |
+| `toggle_pin` | message sent for Pin toggle |
+| `toggle_receipts` | message sent when the Read receipts switch toggles |
+
+**Styles:** `.contact-inspector` `.contact-inspector-head` `.contact-inspector-qbtn` `.contact-inspector-qbtn:hover` `.contact-inspector-row` `.contact-inspector-row:hover` `.contact-inspector-section` `.contact-inspector-thumb`
+
+```lua
+local contact_inspector = use "contact-inspector"
+
+contact_inspector {
+	chat = state.active,
+	close = "close-drawer",
+	open_safety = "open-safety",
+	set_disappearing = "set_disappearing",
+	toggle_receipts = "toggle-receipts",
+}
+```
+
+A whole mod using it, with state: `app/components/demos/contact-inspector.luau`.
 
 #### `conversation-list`
 
@@ -6696,6 +6788,37 @@ message_actions {
 
 A whole mod using it, with state: `app/components/demos/message-actions.luau`.
 
+#### `message-request-bar`
+
+**Message Request Bar.** Bottom action bar replacing the composer for unknown contacts, with Block, Delete, and Accept actions.
+
+**When:** At the bottom of an unaccepted 1-to-1 conversation in place of a `composer`. For general confirmation prompts use `confirm`. Needs the `messaging` Cargo feature (on in the starter app).
+
+| Prop | Meaning |
+| --- | --- |
+| `accept` | message sent when Accept is clicked; omit to hide |
+| `accept_label` | custom label for the primary button (default "Accept Request") |
+| `block` | message sent when Block is clicked; omit to hide |
+| `delete` | message sent when Delete is clicked; omit to hide |
+| `detail` | optional line explaining what accepting shares |
+| `name` | the sender's display name |
+| `to` | mod or provider to send messages to, if not the drawing one |
+
+**Styles:** `.message-request-bar` `.message-request-bar-detail` `.message-request-bar-title`
+
+```lua
+local message_request_bar = use "message-request-bar"
+
+message_request_bar {
+	name = chat.name,
+	accept = "accept",
+	block = "block",
+	delete = "delete",
+}
+```
+
+A whole mod using it, with state: `app/components/demos/message-request-bar.luau`.
+
 #### `message-row`
 
 **Message Row.** A Slack/Discord/Teams-style left-aligned message row with full/compact grouping, reply header, markdown body, inline editing, delivery status, reactions, thread summary, and floating actions.
@@ -6800,6 +6923,36 @@ ui.column { scroll = true, follow = true, grow = true,
 
 A whole mod using it, with state: `app/components/demos/message-thread.luau`.
 
+#### `pinned-banner`
+
+**Pinned Banner.** A slim single-line banner under a contact header showing a pinned message, with click-to-jump and an optional unpin button.
+
+**When:** Under a `contact-header` when a conversation has a pinned message (Signal, Telegram, WhatsApp). For warning or status alerts use `banner`. Needs the `messaging` Cargo feature (on in the starter app).
+
+| Prop | Meaning |
+| --- | --- |
+| `jump` | message sent when the banner is clicked (e.g. to scroll_to the message) |
+| `label` | custom heading instead of "Pinned · SENDER" or "Pinned message" |
+| `sender` | name of the person who sent the pinned message |
+| `text` | pinned message preview text |
+| `to` | mod or provider to send messages to, if not the drawing one |
+| `unpin` | message sent when the unpin button is clicked; omit to hide the button |
+
+**Styles:** `.pinned-banner` `.pinned-banner:hover` `.pinned-banner-accent` `.pinned-banner-text` `.pinned-banner-title`
+
+```lua
+local pinned_banner = use "pinned-banner"
+
+pinned_banner {
+	sender = pinned.sender,
+	text = pinned.text,
+	jump = { jump = pinned.id },
+	unpin = "unpin",
+}
+```
+
+A whole mod using it, with state: `app/components/demos/pinned-banner.luau`.
+
 #### `reaction-bar`
 
 **Reaction Bar.** A wrapping row of emoji reaction pills with counts, reader-selected highlight, and an optional add-reaction button with an emoji picker popover.
@@ -6833,6 +6986,53 @@ reaction_bar {
 ```
 
 A whole mod using it, with state: `app/components/demos/reaction-bar.luau`.
+
+#### `rich-thread`
+
+**Rich Thread.** Rich 1-to-1 and small-group bubble thread supporting inline media grids, voice clips, live map locations, polls, call events, reactions, hover actions, and double-check read receipts.
+
+**When:** The main feed of a 1-to-1 or small-group messaging app where bubbles carry photos, voice clips, maps, polls, or reactions. For simpler plain-text 1-to-1 threads use `message-thread`. Needs the `messaging` Cargo feature (on in the starter app).
+
+| Prop | Meaning |
+| --- | --- |
+| `disappearing` | disappearing timer label shown in the encryption header notice ("24h", "7d", or "off") |
+| `hovered_id` | currently hovered message id (reveals floating `message-actions`) |
+| `is_group` | show sender name and small avatar on incoming bubbles |
+| `map_enabled` | render live `ui.map` inside location cards when true |
+| `messages` | oldest-first list of message tables: `{ id, mine?, sender?, text?, time?, day?, state?, reply?, media?, audio?, location?, poll?, file?, call_event?, reactions?, edited?, forwarded?, deleted? }` |
+| `on_audio_seek` | command name for `audio-clip` scrub (default "audio_seek") |
+| `on_audio_speed` | command name for `audio-clip` speed cycle (default "audio_speed") |
+| `on_audio_toggle` | command name for `audio-clip` play/pause (default "audio_toggle") |
+| `on_audio_transcript` | command name for `audio-clip` transcript toggle (default "audio_transcript") |
+| `on_delete` | command name sent when Delete is clicked |
+| `on_edit` | local message key sent when Edit is clicked |
+| `on_pin` | command name sent when Pin is clicked |
+| `on_react` | command name sent when a reaction pill is clicked |
+| `on_reply` | local message key sent when Reply is clicked |
+| `on_retry` | command name sent when Retry is clicked on a failed message |
+| `on_vote` | command name for `poll-card` voting (default "vote_poll") |
+| `provider` | provider target for data mutations (react, retry, audio, poll, pin, delete) |
+| `revealed` | map of `{ [message_id] = { [tile_index] = true } }` for spoiler veils |
+| `to` | mod target for local UI events (hover, reply, edit, spoiler) |
+
+**Styles:** `.rich-thread` `.rich-thread-bubble` `.rich-thread-call-event` `.rich-thread-call-icon` `.rich-thread-call-icon-missed` `.rich-thread-deleted` `.rich-thread-forwarded` `.rich-thread-forwarded-mine` `.rich-thread-location` `.rich-thread-location-foot` `.rich-thread-location-live` `.rich-thread-meta` `.rich-thread-meta-failed` `.rich-thread-meta-read` `.rich-thread-mine` `.rich-thread-mine-first` `.rich-thread-mine-last` `.rich-thread-mine-middle` `.rich-thread-pending` `.rich-thread-quote` `.rich-thread-quote-mine` `.rich-thread-sender` `.rich-thread-theirs` `.rich-thread-theirs-first` `.rich-thread-theirs-last` `.rich-thread-theirs-middle`
+
+```lua
+local rich_thread = use "rich-thread"
+
+ui.column { scroll = true, follow = true, grow = true,
+	rich_thread {
+		messages = state.messages,
+		disappearing = "24h",
+		map_enabled = app.capabilities.map == true,
+		hovered_id = state.hovered_id,
+		on_reply = "reply",
+		provider = "provider:relay",
+	},
+}
+```
+
+A whole mod using it, with state: `app/components/demos/rich-thread.luau`.
 
 #### `safety-number`
 
@@ -7003,6 +7203,34 @@ typing_indicator { people = state.typing, reserve = true }
 ```
 
 A whole mod using it, with state: `app/components/demos/typing-indicator.luau`.
+
+#### `voice-recorder`
+
+**Voice Recorder.** A compact composer recording strip with elapsed timer, live waveform bars, Cancel, and Send.
+
+**When:** In place of a `composer` while recording a voice note in a messaging app. For playing back a recorded clip use `audio-clip`; for speech-to-text use `dictation`. Needs the `messaging` Cargo feature (on in the starter app).
+
+| Prop | Meaning |
+| --- | --- |
+| `cancel` | message sent when Cancel is clicked |
+| `peaks` | optional list of 0..1 amplitude values for the bars |
+| `seconds` | elapsed recording duration in seconds (default 0) |
+| `send` | message sent when Send is clicked |
+| `to` | mod or provider to send messages to, if not the drawing one |
+
+**Styles:** `.voice-recorder` `.voice-recorder-bar` `.voice-recorder-dot` `.voice-recorder-time`
+
+```lua
+local voice_recorder = use "voice-recorder"
+
+voice_recorder {
+	seconds = state.recording_seconds,
+	cancel = "cancel-recording",
+	send = "send-recording",
+}
+```
+
+A whole mod using it, with state: `app/components/demos/voice-recorder.luau`.
 
 #### `workspace-rail`
 
@@ -8139,13 +8367,13 @@ A whole mod using it, with state: `app/components/demos/lightbox.luau`.
 | `expand` | key of the message an item with a submenu sends, default "expand": { expand = id } |
 | `expanded` | id of the item whose submenu shows beside it (on the right, or the left near the window's edge); a click on an item with `items` sends { expand = id } (the mod sets this, or clears it on a second click) |
 | `highlighted` | the keyboard-highlighted row: an item id, or its index in `items` |
-| `items` | list of { id, label, icon?, avatar? (a name: a small round `avatar` instead of the icon), dot? (a colour: a small round dot instead of the icon), shortcut? (kbd keys, "cmd-s"), checked? (true/false shows the check column), danger?, disabled?, detail? (muted text on the right), items? (a submenu: the same kinds of entries, one level deep), msg? (sent instead of the default) }, the string "separator", or { heading = "Text" } |
+| `items` | list of { id, label, icon?, avatar? (a name: a small round `avatar` instead of the icon), dot? (a colour: a small round dot instead of the icon), shortcut? (kbd keys, "cmd-s"), checked? (true/false shows the check column), danger?, disabled?, detail? (muted text on the right), subtitle? (a muted line under the label, cut to the row's width like it), tooltip? (the row's, under the pointer), items? (a submenu: the same kinds of entries, one level deep), msg? (sent instead of the default) }, the string "separator", or { heading = "Text" } |
 | `max_height` | cap the menu height in pixels and scroll; changing `highlighted` reveals that row |
 | `submenu_highlighted` | the keyboard-highlighted row of the open submenu: an id or an index |
 | `submenu_width` | the submenu's width in pixels (default 200) |
 | `to` | mod to send messages to, if not the drawing one |
 
-**Styles:** `.menu` `.menu-check` `.menu-chevron` `.menu-detail` `.menu-dot` `.menu-heading` `.menu-icon` `.menu-item` `.menu-item:hover` `.menu-item:selected` `.menu-item-danger` `.menu-item-danger:hover` `.menu-item-danger-icon` `.menu-item-disabled` `.menu-separator` `.menu-submenu`
+**Styles:** `.menu` `.menu-check` `.menu-chevron` `.menu-detail` `.menu-dot` `.menu-heading` `.menu-icon` `.menu-item` `.menu-item:hover` `.menu-item:selected` `.menu-item-danger` `.menu-item-danger:hover` `.menu-item-danger-icon` `.menu-item-disabled` `.menu-separator` `.menu-submenu` `.menu-subtitle`
 
 ```lua
 local menu = use "menu"

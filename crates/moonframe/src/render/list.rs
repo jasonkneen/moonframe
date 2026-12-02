@@ -4,16 +4,20 @@
 //! mod for them once the frame is drawn, and the next frame has them.
 
 use {
-    super::{
-        Cx, Draw, Painter, Place,
-        styling::{FrameExt as _, LookExt as _},
-    },
+    super::{Cx, Draw, Painter, Place, styling::FrameExt as _},
     gpui_kit::{component::ActiveTheme, *},
     moonframe_core::{Direction, List, ListWindow, Part, Space},
 };
 
+// keep-sorted start
+mod leaving;
 mod range;
 mod scroll;
+mod scrollbar;
+mod sync;
+// keep-sorted end
+
+pub(crate) use sync::{closed as sync_closed, sync as sync_lists};
 
 /// Rows built beyond those showing, on each side, so scrolling a little
 /// never waits for the mod.
@@ -42,12 +46,15 @@ impl<'w> Draw<'w> for List {
                 .or(look.base.padding.bottom)
                 .unwrap_or(0.0),
         };
+        sync::remember(painter.window, &place.path, place.owner, &self.id, pad);
         // Decide whether the reader was at the bottom *before* `scroll::place`
         // adjusts the offset for prepended keyed history rows: otherwise a
         // large page prepended above can push the moved offset past the
         // previous `max_offset` and falsely trigger `follow`.
         let was_at_end = self.frame.follow && super::styling::at_vertical_end(&handle);
-        let placed = scroll::place(self, &handle, pad, painter, place);
+        // How far down its rows the box showed from as the frame began.
+        let showed = crate::zoom::unscaled(-handle.offset().y).max(0.0) - pad.top;
+        let placed = scroll::place(self, &handle, pad, painter.window, &place.path);
         let mut scrolled = placed.scrolled;
         painter.animating |= placed.again;
         let before = handle.offset().y;
@@ -61,7 +68,7 @@ impl<'w> Draw<'w> for List {
             .ends
             .as_deref()
             .and_then(|ends| super::ends::vertical(ends, &handle, painter, place, cx));
-        let height = f32::from(handle.bounds().size.height);
+        let height = crate::zoom::unscaled(handle.bounds().size.height);
         let height = if height > 0.0 {
             height
         } else {
@@ -71,7 +78,7 @@ impl<'w> Draw<'w> for List {
             // `follow` or `scroll_end` may set `-Pixels::MAX`, which GPUI clamps
             // in prepaint; clamp here too so the bottom rows are requested now.
             let max_scroll = (pad.top + rows_of.total(self.count) + pad.bottom - height).max(0.0);
-            scrolled = (-f32::from(handle.offset().y)).clamp(0.0, max_scroll);
+            scrolled = crate::zoom::unscaled(-handle.offset().y).clamp(0.0, max_scroll);
         }
         let shown = rows_of.shown(scrolled, height, self.count);
         let built = self.start..self.start + self.rows.len();
@@ -83,19 +90,22 @@ impl<'w> Draw<'w> for List {
                     len: shown.len() + 2 * OVERSCAN,
                 }));
         }
+        // Keyed rows that went since the last frame, shrinking away.
+        let leaving = leaving::Leaving::plan(painter, place, self, showed);
         let rows: Vec<AnyElement> = painter.faded(look.base.opacity, |painter| {
-            self.rows
+            let mut rows: Vec<AnyElement> = self
+                .rows
                 .iter()
                 .enumerate()
                 .map(|(offset, node)| {
                     let index = self.start + offset;
-                    let child = node.draw(painter, &place.child(index, Direction::Column), cx);
+                    let child = node.draw(painter, &leaving::row_place(place, node, index), cx);
                     div()
                         .absolute()
-                        .top(px(rows_of.top(index)))
+                        .top(crate::zoom::px(rows_of.top(index) + leaving.offset(index)))
                         .left_0()
                         .right_0()
-                        .h(px(rows_of.height(index)))
+                        .h(crate::zoom::px(rows_of.height(index)))
                         .flex()
                         .flex_col()
                         .justify_center()
@@ -103,7 +113,9 @@ impl<'w> Draw<'w> for List {
                         .child(child)
                         .into_any_element()
                 })
-                .collect()
+                .collect();
+            rows.extend(leaving.draw(painter, rows_of, cx));
+            rows
         });
         // Where the rows sit, under the list's padding, for `range`.
         let laid = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
@@ -114,15 +126,13 @@ impl<'w> Draw<'w> for List {
                 .size_full()
         });
         let theme = cx.theme();
-        let mut element = div().id(place.id()).flex().flex_col();
-        // A list needs a bounded height to scroll in: without one of its
-        // own, it takes the space it is given.
-        if self.frame.height.or(look.base.height).is_none() {
-            element = element.flex_1().min_h_0();
-        }
-        element
-            .look(&look, theme)
-            .placed(&self.frame, &look.base, theme)
+        let scroller = div()
+            .id(place.part("scroll").id())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .arranged(
                 &self.frame,
                 &look.base,
@@ -136,7 +146,7 @@ impl<'w> Draw<'w> for List {
                     .relative()
                     .flex_shrink_0()
                     .w_full()
-                    .h(px(rows_of.total(self.count)))
+                    .h(crate::zoom::px(rows_of.total(self.count) + leaving.extra()))
                     .children(rows)
                     .children(measure),
             )
@@ -145,8 +155,8 @@ impl<'w> Draw<'w> for List {
                     &self.id, range, &handle, laid, rows_of, self.count, painter, place, cx,
                 )
             }))
-            .children(ends)
-            .into_any_element()
+            .children(ends);
+        scrollbar::wrap(scroller, self, &look, &handle, place, theme)
     }
 }
 

@@ -56,7 +56,7 @@ mod windows;
 
 pub use {
     launch::{Moonframe, View},
-    moonframe_core::{self, Data},
+    moonframe_core::{self, Data, ListSource, SharedList},
     moonframe_providers::{AsyncNative, Handle, Native},
     rune, rust_embed,
 };
@@ -183,6 +183,8 @@ pub struct Ui {
     providers: Option<Providers>,
     events: Option<Receiver<Event>>,
     links: BTreeMap<String, Data>,
+    /// How each provider's run stands: `app.providers`.
+    run_states: BTreeMap<String, Data>,
     /// Decodes `ui.image`'s pictures; set once Rune has a waker.
     pub(crate) images: Option<ImageCache>,
     pub(crate) pictures: RefCell<HashMap<PathBuf, rune::Image>>,
@@ -298,6 +300,11 @@ impl Ui {
                 self.pick(from, pick, tx);
                 false
             },
+            // Rune picks no blocks yet: the mod hears that none was taken.
+            Request::PickBlock(request) => {
+                self.workspace_mut().send(from, from, request.answer(None));
+                true
+            },
             // Rune's text is not selectable yet: only what mods draw.
             Request::Text(request) => {
                 let mut workspace = self.workspace_mut();
@@ -378,11 +385,18 @@ impl Ui {
                 if !windows::window_command(command)
                     && self.hand_to_main(from, &Action::Command(command)) => {},
             Some(Command::Quit) => tx.quit(),
+            Some(Command::Relaunch) => match moonframe_packages::relaunch::after_exit() {
+                Ok(()) => tx.quit(),
+                Err(problem) => tracing::error!("cannot start the app again: {problem}"),
+            },
             Some(Command::Inspect) => self.inspect_for(from),
             Some(Command::CloseWindow) => tx.close_window(),
             Some(Command::Minimize) => tx.minimize(),
             Some(Command::Maximize) => tx.toggle_maximized(),
-            Some(Command::Reload) => self.workspace_mut().reload(),
+            Some(Command::Reload) => {
+                self.workspace_mut().reload();
+                self.shared.loaded.set(true);
+            },
             // The other of light and dark, whatever the system is.
             Some(Command::ToggleTheme) => self.set_appearance(if self.dark {
                 Appearance::Light
@@ -440,6 +454,20 @@ impl Ui {
                     tracing::warn!("provider {provider}: {problem}");
                     let problem = Error::new(format!("provider failed: {problem}"));
                     self.workspace_mut().clear_host(&provider, Some(problem));
+                },
+                // Shared only as it changes: a static provider's re-read is no news.
+                Event::State { provider, state } => {
+                    let data = state.data();
+                    // One sent before its folder went comes after the reload
+                    // that forgot it: it stays forgotten.
+                    let found = self.providers.as_ref().is_some_and(|providers| {
+                        providers.discovered().any(|name| name == provider)
+                    });
+                    if found && self.run_states.get(&provider) != Some(&data) {
+                        self.run_states.insert(provider, data);
+                        self.workspace_mut()
+                            .set_host("providers", Data::Map(self.run_states.clone()));
+                    }
                 },
                 // Rune has one main window: a reply goes there, whichever
                 // window's message it answers.
@@ -559,6 +587,7 @@ impl Ui {
             providers: None,
             events: None,
             links: BTreeMap::new(),
+            run_states: BTreeMap::new(),
             images: None,
             pictures: RefCell::default(),
             gallery: false,
@@ -675,6 +704,13 @@ fn polled(ui: &mut Ui, tx: &mut Tx) -> bool {
         ui.workspace_mut().set_dark(dark);
         changed = true;
     }
+    // What mods read of the system whatever the window is, as it changes:
+    // the workspace is every window's, so only a change wakes the others.
+    let system = ui.system_dark.get();
+    if ui.workspace().system_dark() != Some(system) {
+        ui.workspace_mut().set_system_dark(system);
+        changed = true;
+    }
     changed |= ui.reload_changed();
     changed |= ui.settle_browsers();
     changed |= ui.tell_selections();
@@ -727,8 +763,21 @@ fn polled(ui: &mut Ui, tx: &mut Tx) -> bool {
     if ui.is_main() {
         ui.flush_outbox();
         // Bound first: a request may change the workspace again.
-        let requests = ui.shared.workspace_mut().take_requests();
-        for (sender, request) in requests {
+        let mut requests = ui.shared.workspace_mut().take_requests();
+        // Every start runs `init` again: a relaunch it asked, or a message
+        // it sent asked, would never stop (as in GPUI's `forward`). What was
+        // asked before a reload this poll made is the user's, and goes.
+        let before: Vec<_> = ui.shared.before_load.borrow_mut().drain(..).collect();
+        if ui.shared.loaded.take() {
+            requests.retain(|(asker, request)| {
+                let relaunch = matches!(request, Request::Command(Command::Relaunch));
+                if relaunch {
+                    tracing::warn!("{asker}: a relaunch asked for as the app loads is ignored");
+                }
+                !relaunch
+            });
+        }
+        for (sender, request) in before.into_iter().chain(requests) {
             changed |= ui.request(&sender, request, tx);
         }
     }

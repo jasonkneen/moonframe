@@ -618,3 +618,64 @@ return mod {{
     // A key names no row of a list: left out, not an error.
     assert_eq!(asked(r#"{ key = "12", seq = 1 }"#), None);
 }
+
+#[test]
+fn a_picker_option_shows_a_second_line_and_a_tooltip_and_is_found_by_either() {
+    let source = |query: &str| {
+        format!(
+            r#"
+local picker = use "picker"
+return mod {{
+  view = function()
+    return picker {{ open = true, query = "{query}", options = {{
+      {{ id = "ada", label = "Ada Lovelace", subtitle = "ada@acme.example", tooltip = "ada@acme.example" }},
+      {{ id = "alan", label = "Alan Turing", subtitle = "alan@acme.example" }},
+      {{ id = "grace", label = "Grace Hopper" }},
+    }} }}
+  end,
+}}
+"#
+        )
+    };
+    // The rows the menu draws, each as its texts and its tooltip.
+    let rows = |query: &str| {
+        let (_dir, workspace) =
+            fixture(&source(query), &["picker", "menu", "avatar", "pill", "kbd"]);
+        let Node::Popover(popover) = tree(&workspace) else {
+            panic!("no picker")
+        };
+        let mut rows = Vec::new();
+        walk(&popover.content, &mut vec![], &mut |node, _| {
+            if let Node::Stack(row) = node
+                && row.look.class.iter().any(|class| class == "menu-item")
+            {
+                let mut texts = Vec::new();
+                walk(node, &mut vec![], &mut |inner, _| {
+                    if let Node::Text(text) = inner {
+                        texts.push(text.text.clone());
+                    }
+                });
+                rows.push((texts, row.extras.tooltip.clone()));
+            }
+        });
+        rows
+    };
+    let all = rows("");
+    assert_eq!(all.len(), 3);
+    assert_eq!(
+        all[0],
+        (
+            vec!["Ada Lovelace".to_owned(), "ada@acme.example".to_owned()],
+            Some("ada@acme.example".to_owned())
+        )
+    );
+    assert_eq!(all[2], (vec!["Grace Hopper".to_owned()], None));
+    // Typing part of an address finds its person; a name still finds them.
+    let by_address: Vec<String> = rows("alan@")
+        .into_iter()
+        .map(|(texts, _)| texts[0].clone())
+        .collect();
+    assert_eq!(by_address, ["Alan Turing"]);
+    assert_eq!(rows("hopper").len(), 1);
+    assert_eq!(rows("acme.example").len(), 2);
+}

@@ -62,7 +62,7 @@ impl Reading {
         offset: Point<Pixels>,
         children: &[Bounds<Pixels>],
     ) -> Self {
-        let whole = |pixels: Pixels| f32::from(pixels).round() as i64;
+        let whole = |pixels: Pixels| crate::zoom::unscaled(pixels).round() as i64;
         let scrolled = point(-offset.x, -offset.y);
         // Along the stack's axis: where a child starts and ends, where the
         // box does, and where the part that shows does.

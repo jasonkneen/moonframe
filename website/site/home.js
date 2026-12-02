@@ -2,7 +2,8 @@
 // pickers, the hero demo and the copy buttons.
 mountComponents(document.getElementById("cbrowser"), "agent-run");
 
-// The apps in examples/ that have a screenshot, with the README's one-liners.
+// The apps in examples/ that have a screenshot, with the README's one-liners
+// and, for one that runs from a clone, what it needs beyond Moonframe.
 const APPS = [
   ["sessions","Sessions","coding sessions across your repositories"],
   ["t3-overview","T3 Overview","see which T3 Code sessions need you and reply to a thread"],
@@ -34,6 +35,9 @@ const APPS = [
   ["storefront","Storefront","a store's admin with its audit log"],
   ["folio","Folio","a quiet place to write, with focus mode"],
   ["orbit","Orbit","a task workspace with connected boards, lists, calendars and timelines"],
+  ["chorus","Chorus","a team chat with channels, threads and voice huddles","Needs Python 3, on macOS or Linux."],
+  ["relay","Relay","a private 1-to-1 messenger with voice notes, maps, safety numbers and calls","Needs Python 3, on macOS or Linux."],
+  ["commonplace","Commonplace","a second brain of notes, sources and a wiki an LLM keeps, in markdown","Its agent chat needs Claude Code, Codex or Gemini, signed in."],
 ];
 // The apps that ship on their own (a [release] table in their moonframe.toml),
 // each a Homebrew cask moonframe-<id> and an asset of the apps-v release.
@@ -75,7 +79,7 @@ function roman(n) {
 }
 document.getElementById("app-count").textContent = APPS.length;
 document.getElementById("plates").innerHTML = APPS.map(([id, title, d], i) =>
-  `<figure class="plate" data-i="${i}"><img src="img/${id}.webp" alt="${title}" loading="lazy"><p><span>PL. ${roman(i + 1)}</span><b>${title}.</b> ${d[0].toUpperCase() + d.slice(1)}.</p></figure>`).join("");
+  `<figure class="plate" id="app-${id}" data-i="${i}"><img src="img/${id}.webp" alt="${title}" loading="lazy"><p><span>PL. ${roman(i + 1)}</span><b>${title}.</b> ${d[0].toUpperCase() + d.slice(1)}.</p></figure>`).join("");
 
 // Plates open full size. The thumbnail shows at once, blurred; the full PNG
 // streams in behind it with a progress bar, then fades over it.
@@ -108,14 +112,14 @@ function loadFull(url, onProgress) {
   return d.promise.finally(() => d.listeners.delete(onProgress));
 }
 // A set of images the viewer steps through: { lo, full, caption }.
-const PLATES = APPS.map(([id, title, d]) => ({ lo:`img/${id}.webp`, full:`img/full/${id}.png`,
+const PLATES = APPS.map(([id, title, d, needs]) => ({ id, lo:`img/${id}.webp`, full:`img/full/${id}.png`,
   caption:`<b>${title}</b> ${d[0].toUpperCase() + d.slice(1)}.`,
   // A released app installs on its own. The others run from a clone: link the
   // example in place, then open its profile. The link refuses a profile that
   // already exists, so the open runs either way.
   cmd: RELEASED[id] ? brew(id) : `moonframe app link examples/${id} --yes; moonframe --profile ${id}`,
   how: RELEASED[id] ? `<b>Install ${title}</b> on a Mac; Linux and Windows builds are in the <a href="https://github.com/moonframehq/moonframe/releases?q=apps-v&amp;expanded=true">apps release</a>. ${RELEASED[id][2]}`
-    : `<b>Run ${title}</b> from a clone of the repository, with Moonframe installed.` }));
+    : `<b>Run ${title}</b> from a clone of the repository, with Moonframe installed.${needs ? ` ${needs}` : ""}` }));
 const SHOTS = [["week-calendar","Week calendar","Day, week and month, with events"],["palette","Command palette","Spotlight, classic, compact or cards"],
   ["table","Table","Sortable, filterable, paged"],["notification-drawer","Notification drawer","Behind a bell, with a badge"]]
   .map(([id, title, d]) => ({ lo:`img/c-${id}.webp`, full:`img/full/c-${id}.png`, caption:`<b>${title}</b> ${d}.` }));
@@ -128,6 +132,7 @@ async function openPlate(i, set = lbSet) {
   cap.innerHTML = `${item.caption} · ${lbIndex + 1} of ${set.length}`;
   how.hidden = !item.how; how.innerHTML = item.how || "";
   cmd.hidden = !item.cmd; cmd.firstElementChild.textContent = item.cmd || ""; cmd.lastElementChild.textContent = "Copy";
+  lb.dispatchEvent(new CustomEvent("plate", { detail:item })); // app-links.js
   bar.style.opacity = 1; bar.classList.remove("indet"); bar.firstElementChild.style.width = "0"; pct.textContent = "Loading full size…";
   const src = await loadFull(item.full, (got, total) => {
     if (token !== lbToken) return;
@@ -149,7 +154,7 @@ async function openPlate(i, set = lbSet) {
   // Warm the next one so stepping through feels instant.
   loadFull(set[(lbIndex + 1) % set.length].full, () => {});
 }
-function closePlate() { lb.classList.remove("on"); document.body.style.overflow = ""; lbToken++; }
+function closePlate() { lb.classList.remove("on"); document.body.style.overflow = ""; lbToken++; lb.dispatchEvent(new CustomEvent("plate")); }
 document.getElementById("plates").addEventListener("click", e => { const f = e.target.closest(".plate"); if (f) openPlate(+f.dataset.i, PLATES); });
 [...document.querySelectorAll("#cstrip img")].forEach((img, i) => img.onclick = () => openPlate(i, SHOTS));
 const EXPERIMENTAL = [...document.querySelectorAll(".exp-row")].map(row => ({ lo:`img/${row.dataset.id}.webp`, full:`img/full/${row.dataset.id}.png`,

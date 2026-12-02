@@ -7,7 +7,7 @@ use {
     crate::component::Library,
     mlua::{
         Lua, LuaOptions, StdLib, Value, Variadic, VmState,
-        chunk::{Chunk, ChunkMode},
+        chunk::{Chunk, ChunkMode, Compiler},
     },
     std::{cell::Cell, rc::Rc},
 };
@@ -68,6 +68,14 @@ pub(crate) fn open(
     let libs =
         StdLib::STRING | StdLib::TABLE | StdLib::MATH | StdLib::UTF8 | StdLib::BIT | StdLib::BUFFER;
     let lua = Lua::new_with(libs, LuaOptions::new())?;
+    // Disable Luau fastcalls that handle userdata inline without bailing out
+    // to our wrapped globals (`DataProxy` masquerades as a read-only table).
+    lua.set_compiler(Compiler::new().set_disabled_builtins(vec![
+        "getmetatable".to_owned(),
+        "rawequal".to_owned(),
+        "type".to_owned(),
+        "typeof".to_owned(),
+    ]));
     let globals = lua.globals();
     for removed in REMOVED {
         globals.raw_set(*removed, Value::Nil)?;
@@ -82,6 +90,10 @@ pub(crate) fn open(
         }
         Ok(VmState::Continue)
     });
+
+    // Install proxy-aware stdlib wrappers before evaluating `PRELUDE` so
+    // `prelude.luau` helpers (`ui.memo`, `ui.diagram`, `element`) see them.
+    crate::data::proxy::install(&lua, memory)?;
 
     // The prelude keeps this for itself and the global goes: `ui` stamps
     // each element with the line that built it, for the inspector.
@@ -109,6 +121,9 @@ pub(crate) fn open(
                 Value::Number(value) => value.to_string(),
                 Value::Boolean(value) => value.to_string(),
                 Value::Nil => "nil".to_owned(),
+                Value::UserData(ud) if ud.is::<crate::data::proxy::DataProxy>() => {
+                    "table".to_owned()
+                },
                 other => other.type_name().to_owned(),
             })
             .collect::<Vec<_>>()

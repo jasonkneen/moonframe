@@ -42,14 +42,21 @@ const FUEL: u64 = 2_000_000_000;
 const BUILD_LINES: usize = 20;
 
 pub(crate) fn run(context: &Context) {
-    if let Err(problem) = serve(context)
+    let mut started = false;
+    if let Err(problem) = serve(context, &mut started)
         && !context.stopped()
     {
-        context.fail(problem);
+        let why = if started {
+            crate::RunEnd::Trapped
+        } else {
+            crate::RunEnd::Failed
+        };
+        context.ended(problem, why, false);
     }
 }
 
-fn serve(context: &Context) -> Result<(), String> {
+/// Builds and runs it; `started` says whether it got as far as running.
+fn serve(context: &Context, started: &mut bool) -> Result<(), String> {
     context.status(moonframe_core::entries::EntryState::Building, None);
     let wasm = component(context)?;
     if context.stopped() {
@@ -86,6 +93,7 @@ fn serve(context: &Context) -> Result<(), String> {
         return Ok(());
     }
     tracing::info!(provider = %context.name, "running");
+    *started = true;
     if let Some(handoff) = &handoff {
         handoff.restore(context, &mut store)?;
     }

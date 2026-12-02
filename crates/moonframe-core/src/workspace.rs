@@ -29,6 +29,7 @@ use {
         Appearance, Chrome, Data, Error, Instance, InstanceOf, ListWindow, Node, Request, Roots,
         Rules, Stylesheet, WindowState,
         component::{Component, Library},
+        data::SharedData,
         module::{AppData, Meta, Module, Reads},
         persist::{Persist, state_key},
     },
@@ -101,18 +102,25 @@ pub struct Workspace {
     /// Why some of the app's messages did not load.
     words_errors: Vec<Error>,
     dark: bool,
+    /// Whether the system is dark, whatever the window is: `None` until the
+    /// app says (and in checks).
+    system_dark: Option<bool>,
     /// The appearance the user chose, and what the app adds about it
     /// (the themes), as views see them in `app.appearance`.
     appearance: (Appearance, BTreeMap<String, Data>),
     /// The window as views see it, `app.window`.
     window: WindowState,
+    /// The page zoom, `app.zoom`: 1 for 100%.
+    zoom: f32,
     /// Open mod windows, whose views see their own state instead of the shell's.
     mod_windows: BTreeMap<String, WindowState>,
     /// Compile-time host capabilities; separate from provider-published data.
     capabilities: BTreeMap<String, bool>,
     /// What the host shares with every view under `app`, such as
-    /// `app.system`; modules cannot read the machine themselves.
-    host: BTreeMap<String, Data>,
+    /// `app.system`; modules cannot read the machine themselves. Stored in
+    /// [`SharedData`] so unchanged large slices are cloned, compared, and
+    /// size-cached in O(1).
+    host: BTreeMap<String, SharedData>,
     /// Why a source of shared data, such as a provider, has nothing to share.
     host_problems: BTreeMap<String, Error>,
     /// Messages for providers (`to = "provider:<name>"`), for the app to
@@ -149,11 +157,13 @@ struct Versions {
 
 impl Versions {
     /// Raises the count of every key whose value differs from `old` to `new`.
+    /// Short-circuits in O(1) via [`SharedData::ptr_eq`] for unchanged shared
+    /// slices.
     fn compare(&mut self, old: &AppData, new: &AppData) {
         let gone = old.keys().filter(|key| !new.contains_key(*key));
         let changed = new
             .iter()
-            .filter(|(key, value)| old.get(*key) != Some(value))
+            .filter(|(key, value)| old.get(*key).is_none_or(|prev| prev != *value))
             .map(|(key, _)| key);
         let keys: Vec<String> = gone.chain(changed).cloned().collect();
         for key in keys {
@@ -350,7 +360,9 @@ impl Workspace {
             words: crate::words::Words::default(),
             words_errors: Vec::new(),
             dark,
+            system_dark: None,
             window: WindowState::default(),
+            zoom: 1.,
             mod_windows: BTreeMap::new(),
             capabilities,
             host: BTreeMap::new(),
@@ -442,7 +454,7 @@ impl Workspace {
         // Pushed to whoever subscribes to `provider/<key>`, then drawn.
         let topic = format!("{PROVIDER_TOPIC}{key}");
         let deliveries = self.deliveries(&topic, &value);
-        self.host.insert(key.to_owned(), value);
+        self.host.insert(key.to_owned(), SharedData::new(value));
         self.host_problems.remove(key);
         self.process(deliveries.into());
         self.settle();
@@ -576,6 +588,30 @@ impl Workspace {
     pub fn set_dark(&mut self, dark: bool) {
         self.dark = dark;
         self.redraw();
+    }
+
+    /// Shares whether the system is dark as `app.appearance.system_dark`,
+    /// whatever the window is (a mod cycling system, its opposite, its own
+    /// reads it), drawing the views again when it changed.
+    /// Whether the system is dark, as last told; `None` until then.
+    pub fn system_dark(&self) -> Option<bool> {
+        self.system_dark
+    }
+
+    pub fn set_system_dark(&mut self, dark: bool) {
+        if self.system_dark != Some(dark) {
+            self.system_dark = Some(dark);
+            self.redraw();
+        }
+    }
+
+    /// Shares the page zoom as `app.zoom`, drawing the views again when it
+    /// changed.
+    pub fn set_zoom(&mut self, zoom: f32) {
+        if self.zoom != zoom {
+            self.zoom = zoom;
+            self.redraw();
+        }
     }
 
     /// The menus the shell adds to the menu bar.
@@ -788,5 +824,16 @@ impl Workspace {
 
     pub fn mod_names(&self) -> impl Iterator<Item = &str> {
         self.mods.keys().map(String::as_str)
+    }
+
+    /// The `ui.list` with `id` in `owner`'s current view, if any.
+    pub fn list(&self, owner: &str, id: &str) -> Option<&crate::List> {
+        let view = self.slot(owner)?.view()?;
+        crate::module::find_list(view, id)
+    }
+
+    /// Total full module `view` runs performed by this workspace.
+    pub fn views_run(&self) -> usize {
+        self.views_run
     }
 }

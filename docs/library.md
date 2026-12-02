@@ -104,7 +104,7 @@ ship only their selected components.
 | `chat-ui-messages` | Message feed and thread components (`message-row`, `message-actions`, `reaction-bar`, `date-divider`, `thread-summary`, `thread-panel`, `system-message`, `typing-indicator`, `jump-to-present`) and their demos in the embedded toolbox. Off by default; enabled by `chat-ui`. |
 | `chat-ui-nav` | Team-chat navigation components (`workspace-rail`, `channel-row`, `dm-row`, `channel-header`, `channel-browser`) and their demos in the embedded toolbox. Off by default; enabled by `chat-ui`. |
 | `chat-ui-people` | People, presence and profile chat components (`presence-dot`, `member-row`, `member-list`, `profile-card`, `self-dock`, `status-editor`, `people-picker`) and their demos in the embedded toolbox. Off by default; enabled by `chat-ui`. |
-| `chat-ui-primitives` | Bundles the chat and call Lucide icon SVGs (`phone`, `phone-off`, `video`, `video-off`, `mic-off`, `headphone-off`, `volume-2`, `volume-x`, `smile`, `forward`, `screen-share`). Off by default; enabled by `chat-ui`. |
+| `chat-ui-primitives` | Compatibility feature kept alongside `chat-ui` (Moonframe now bundles the full Lucide icon catalog directly). Off by default; enabled by `chat-ui`. |
 | `chat-ui-voice` | Voice channel, huddle bar and call stage components (`voice-channel-item`, `huddle-bar`, `call-stage`) and their demos in the embedded toolbox. Off by default; enabled by `chat-ui`. |
 | `crash` | A panic leaves a report in the state folder, and the next launch offers it as `app.crash`. Off by default. |
 | `displays` | `app.displays`, and a mod's window placed with `display` and `fullscreen`. Off by default; without it such a window opens where it would have, and the mod hears why. |
@@ -123,7 +123,7 @@ ship only their selected components.
 | `map` | `ui.map` street maps: tiles from OpenStreetMap and other listed providers, pins, and routes along streets, fetched over HTTP. Off by default. |
 | `map-benchmark` | A `ui.map` run with `MOONFRAME_MAP_BENCHMARK` drives itself through input events, reports what that cost, and quits. For measuring; off by default. |
 | `map-vector` | `vector-*` map providers: OpenFreeMap vector tiles drawn on the GPU by [gpui-maps](https://github.com/swatmobility/gpui-maps), tiltable, under the same pins, routes and buttons as the raster map. Off by default: it brings in wgpu and the map engine. |
-| `messaging` | The messaging components: `conversation-list`, `message-thread`, `contact-header`, `safety-number`, `invite-card` and `qr-code`. Without it they are missing for `use` and the gallery. Off by default. |
+| `messaging` | The messaging components: `conversation-list`, `message-thread`, `rich-thread`, `contact-header`, `contact-inspector`, `pinned-banner`, `message-request-bar`, `voice-recorder`, `call-pip`, `safety-number`, `invite-card` and `qr-code` (enables `chat-ui-embeds` and `chat-ui-messages`). Without it they are missing for `use` and the gallery. Off by default. |
 | `markdown` | Rich `ui.markdown` rendering (headings, lists, tables, links and code). |
 | `prose` | The writing editor for `ui.input` with `prose`, `dim` or `typewriter`. Ordinary single-line and multiline inputs remain available without it. |
 | `sealed` | Staged app resources instead of the full embedded toolbox. |

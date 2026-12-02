@@ -59,11 +59,11 @@ impl<'w> Draw<'w> for Line {
             .edges(look.base.border, &look.base, theme)
             .child(plot);
         element = match self.width {
-            Some(width) => element.w(px(width)),
+            Some(width) => element.w(crate::zoom::px(width)),
             None => element.w_full(),
         };
         element = match self.height {
-            Some(height) => element.h(px(height)),
+            Some(height) => element.h(crate::zoom::px(height)),
             None => element.h_full(),
         };
         element.into_any_element()
@@ -209,11 +209,11 @@ impl<'w> Draw<'w> for Paths {
             .edges(look.base.border, &look.base, theme)
             .child(plot);
         element = match self.width {
-            Some(width) => element.w(px(width)),
+            Some(width) => element.w(crate::zoom::px(width)),
             None => element.w_full(),
         };
         element = match self.height {
-            Some(height) => element.h(px(height)),
+            Some(height) => element.h(crate::zoom::px(height)),
             None => element.h_full(),
         };
         element.into_any_element()
@@ -345,10 +345,10 @@ impl<'w> Draw<'w> for Hatch {
             .edges(look.base.border, &look.base, theme)
             .child(stripes);
         if let Some(width) = self.width {
-            element = element.w(px(width)).flex_shrink_0();
+            element = element.w(crate::zoom::px(width)).flex_shrink_0();
         }
         if let Some(height) = self.height {
-            element = element.h(px(height));
+            element = element.h(crate::zoom::px(height));
         }
         if self.grow {
             element = element.flex_1();

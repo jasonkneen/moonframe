@@ -12,23 +12,6 @@ use {
 #[derive(rust_embed::RustEmbed)]
 #[folder = "../../assets"]
 #[include = "icons/*.svg"]
-#[cfg_attr(not(feature = "chat-ui-primitives"), exclude = "icons/forward.svg")]
-#[cfg_attr(
-    not(feature = "chat-ui-primitives"),
-    exclude = "icons/headphone-off.svg"
-)]
-#[cfg_attr(not(feature = "chat-ui-primitives"), exclude = "icons/mic-off.svg")]
-#[cfg_attr(not(feature = "chat-ui-primitives"), exclude = "icons/phone-off.svg")]
-#[cfg_attr(not(feature = "chat-ui-primitives"), exclude = "icons/phone.svg")]
-#[cfg_attr(
-    not(feature = "chat-ui-primitives"),
-    exclude = "icons/screen-share.svg"
-)]
-#[cfg_attr(not(feature = "chat-ui-primitives"), exclude = "icons/smile.svg")]
-#[cfg_attr(not(feature = "chat-ui-primitives"), exclude = "icons/video-off.svg")]
-#[cfg_attr(not(feature = "chat-ui-primitives"), exclude = "icons/video.svg")]
-#[cfg_attr(not(feature = "chat-ui-primitives"), exclude = "icons/volume-2.svg")]
-#[cfg_attr(not(feature = "chat-ui-primitives"), exclude = "icons/volume-x.svg")]
 struct Ours;
 
 /// The host's first, then ours, then gpui-kit's.
@@ -59,7 +42,7 @@ impl AssetSource for Assets {
         }
         match Ours::get(path) {
             Some(file) => Ok(Some(file.data)),
-            None => gpui_kit::assets::Assets.load(path),
+            None => gpui_kit::assets::AllAssets.load(path),
         }
     }
 
@@ -75,7 +58,7 @@ impl AssetSource for Assets {
                 found.push(name);
             }
         }
-        for name in gpui_kit::assets::Assets.list(path)? {
+        for name in gpui_kit::assets::AllAssets.list(path)? {
             if !found.contains(&name) {
                 found.push(name);
             }
@@ -153,29 +136,11 @@ mod tests {
         assert_eq!(count("icons/agent-claude.svg"), 1);
     }
 
-    /// The chat & call Lucide icons gated by `chat-ui-primitives`.
-    const CHAT_UI_ICONS: &[&str] = &[
-        // keep-sorted start
-        "forward",
-        "headphone-off",
-        "mic-off",
-        "phone",
-        "phone-off",
-        "screen-share",
-        "smile",
-        "video",
-        "video-off",
-        "volume-2",
-        "volume-x",
-        // keep-sorted end
-    ];
-
     #[test]
     fn every_icon_name_has_an_svg() {
         let missing: Vec<&str> = moonframe_core::ICONS
             .iter()
             .copied()
-            .filter(|name| cfg!(feature = "chat-ui-primitives") || !CHAT_UI_ICONS.contains(name))
             .filter(|name| {
                 let path = IconName::new(name).unwrap().path();
                 !matches!(Assets::default().load(&path), Ok(Some(_)))
@@ -185,37 +150,20 @@ mod tests {
     }
 
     #[test]
-    fn chat_ui_icons_follow_the_chat_ui_primitives_feature() {
-        let listed = Assets::default().list("icons/").unwrap();
-        // `hand` shipped before `chat-ui-primitives` (e.g., diagram Pan tool)
-        // and stays available regardless of the feature.
-        assert!(
-            matches!(Assets::default().load("icons/hand.svg"), Ok(Some(_))),
-            "icons/hand.svg must remain available without chat-ui-primitives"
-        );
-        for name in CHAT_UI_ICONS {
+    fn full_lucide_catalog_is_bundled() {
+        for name in [
+            "check-check",
+            "camera",
+            "map-pin",
+            "phone",
+            "video",
+            "flame",
+        ] {
             let path = IconName::new(name).unwrap().path();
-            if cfg!(feature = "chat-ui-primitives") {
-                assert!(Ours::get(&path).is_some(), "{path} should be embedded");
-                assert!(
-                    matches!(Assets::default().load(&path), Ok(Some(_))),
-                    "{path} should load"
-                );
-                assert!(
-                    listed.iter().any(|item| item.as_ref() == path),
-                    "{path} should be listed"
-                );
-            } else {
-                assert!(Ours::get(&path).is_none(), "{path} should be excluded");
-                assert!(
-                    !matches!(Assets::default().load(&path), Ok(Some(_))),
-                    "{path} should not load without chat-ui-primitives"
-                );
-                assert!(
-                    !listed.iter().any(|item| item.as_ref() == path),
-                    "{path} should not be listed without chat-ui-primitives"
-                );
-            }
+            assert!(
+                matches!(Assets::default().load(&path), Ok(Some(_))),
+                "{path} should load from the bundled Lucide catalog"
+            );
         }
     }
 

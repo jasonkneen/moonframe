@@ -5,7 +5,7 @@ use {
         Cx, Draw, Painter, Place, Shown,
         styling::{FrameExt as _, LookExt as _, StyleExt as _},
     },
-    crate::color::ThemeColor,
+    crate::{color::ThemeColor, zoom},
     gpui_kit::{
         component::{
             ActiveTheme, Disableable as _, Icon as GpuiIcon, ResizableState, Sizable as _, Theme,
@@ -15,9 +15,9 @@ use {
         *,
     },
     moonframe_core::{
-        Action, Align, Badge, Button, Case, Color, Direction, Extras, Fit, Icon, Image, Item,
-        Justify, Look, Paint, Panel, Part, Region, Resolved, Sides, Space, Split, Stack, States,
-        Text, Token, Tone, TransitionKind, Variant,
+        Action, Align, Badge, Button, Color, Direction, Extras, Fit, Icon, Image, Item, Justify,
+        Look, Paint, Panel, Part, Region, Resolved, Sides, Space, Split, Stack, States, Text,
+        Token, Tone, TransitionKind, Variant,
     },
     std::path::Path,
 };
@@ -492,11 +492,11 @@ impl<'w> Draw<'w> for Split {
                 let theme = cx.theme();
                 let mut panel = resizable_panel().visible(!shown.hidden());
                 if let Some(size) = pane.size {
-                    panel = panel.size(px(size));
+                    panel = panel.size(zoom::px(size));
                 }
                 if pane.min.is_some() || pane.max.is_some() {
-                    let min = px(pane.min.unwrap_or(PANE_MIN));
-                    let max = pane.max.map_or(Pixels::MAX, px);
+                    let min = zoom::px(pane.min.unwrap_or(PANE_MIN));
+                    let max = pane.max.map_or(Pixels::MAX, zoom::px);
                     panel = panel.size_range(min..max);
                 }
                 if pane.fixed {
@@ -512,7 +512,7 @@ impl<'w> Draw<'w> for Split {
                 {
                     // The pane's size clamps to its range, so a range of one
                     // size sets it, whatever the group remembers.
-                    let size = px(pane.size.or(pane.max).unwrap_or(PANE_SLIDE) * amount);
+                    let size = zoom::px(pane.size.or(pane.max).unwrap_or(PANE_SLIDE) * amount);
                     panel = panel.size_range(size..size);
                 }
                 let mut body = div()
@@ -571,7 +571,11 @@ fn resized(
         let Action::Send { to, msg } = &action else {
             return;
         };
-        let sizes = state.read(cx).sizes().iter().map(|size| f32::from(*size));
+        let sizes = state
+            .read(cx)
+            .sizes()
+            .iter()
+            .map(|size| zoom::unscaled(*size));
         let action = Action::Send {
             to: to.clone(),
             msg: Split::resized(msg, sizes),
@@ -614,15 +618,13 @@ impl<'w> Draw<'w> for Text {
                 .line_clamp(usize::from(lines))
                 .text_ellipsis();
         }
-        let text = match look.base.case {
-            Some(Case::Upper) => self.text.to_uppercase(),
-            Some(Case::Lower) => self.text.to_lowercase(),
-            Some(Case::None) | None => self.text.clone(),
-        };
-        let element = match super::syntax::styled(self.syntax.as_deref(), &text, theme) {
-            Some(styled) => element.child(styled),
-            None => element.child(text),
-        };
+        let element = element.child(super::text_marks::content(
+            self,
+            look.base.case,
+            painter,
+            place,
+            theme,
+        ));
         with_extras(element, &self.extras, painter, place, cx).into_any_element()
     }
 }
@@ -674,7 +676,7 @@ impl<'w> Draw<'w> for Button {
         }
         // A button takes one radius: its top left's.
         if let Some(radius) = look.base.radius {
-            element = element.rounded(px(radius.top_left));
+            element = element.rounded(zoom::px(radius.top_left));
         }
         if self.small {
             element = element.small();
@@ -740,7 +742,7 @@ impl<'w> Draw<'w> for Item {
             .edges(look.base.border, &look.base, theme)
             .padded(&look.base.padding);
         if let Some(gap) = look.base.gap {
-            element = element.gap(px(gap));
+            element = element.gap(zoom::px(gap));
         }
         let detail = self.detail.clone().map(|detail| {
             div()
@@ -868,10 +870,10 @@ impl<'w> Draw<'w> for Image {
                 .look(&look, theme)
                 .edges(look.base.border, &look.base, theme);
             if let Some(width) = self.width {
-                element = element.w(px(width));
+                element = element.w(zoom::px(width));
             }
             if let Some(height) = self.height {
-                element = element.h(px(height));
+                element = element.h(zoom::px(height));
             }
             return with_extras(element, &self.extras, painter, place, cx).into_any_element();
         };
@@ -885,10 +887,10 @@ impl<'w> Draw<'w> for Image {
             .look(&look, theme)
             .edges(look.base.border, &look.base, theme);
         if let Some(width) = self.width {
-            element = element.w(px(width));
+            element = element.w(zoom::px(width));
         }
         if let Some(height) = self.height {
-            element = element.h(px(height));
+            element = element.h(zoom::px(height));
         }
         with_extras(element, &self.extras, painter, place, cx).into_any_element()
     }
@@ -930,7 +932,11 @@ impl<'w> Draw<'w> for Region {
             Direction::Row => painter.row_region(&self.name, place, cx),
             Direction::Column => painter.region(&self.name, place, cx),
         };
-        let element = div().flex().min_h_0().min_w_0().gap(px(self.gap.pixels()));
+        let element = div()
+            .flex()
+            .min_h_0()
+            .min_w_0()
+            .gap(zoom::px(self.gap.pixels()));
         let (element, members) = match self.direction {
             // A row of mods, such as a status bar, never spills onto its
             // neighbours: it takes room in proportion to what it holds, a

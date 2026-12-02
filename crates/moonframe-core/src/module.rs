@@ -1,11 +1,16 @@
 //! One loaded module: its own sealed Luau state, its definition, and its
 //! state between calls.
 
+mod list_rows;
+
+pub(crate) use list_rows::{ListRefresh, find_list, find_list_mut};
+
 use {
     crate::{
-        About, AppMenu, Chrome, Data, Error, Keys, ListWindow, ModWindowSize, Node, Rules, SHELL,
-        Stylesheet, TabKind,
+        About, AppMenu, Chrome, Data, Error, Keys, List, ListWindow, ModWindowSize, Node, Rules,
+        SHELL, Stylesheet, TabKind,
         component::Library,
+        data::SharedData,
         menus::Menus,
         node,
         peaks::Peaks,
@@ -20,8 +25,10 @@ use {
     },
 };
 
-/// What a view gets as `app`, by key.
-pub(crate) type AppData = BTreeMap<String, Data>;
+/// What a view gets as `app`, by key. Each slice lives in a [`SharedData`] so
+/// unchanged host data is cloned, compared, and size-cached in O(1) across
+/// renders and VMs.
+pub(crate) type AppData = BTreeMap<String, SharedData>;
 
 /// The keys of `app` a view read: it is drawn again only when one of
 /// them changes. Going through all of `app` reads every key.
@@ -56,8 +63,9 @@ impl Lens {
             if let Reads::Keys(keys) = &mut *seen.borrow_mut() {
                 keys.insert(name.clone());
             }
-            let value = match from.borrow().get(&name) {
-                Some(data) => data.to_lua(lua)?,
+            let data = from.borrow().get(&name).cloned();
+            let value = match data {
+                Some(data) => crate::data::proxy::to_lua(&data, lua)?,
                 None => Value::Nil,
             };
             // Read once per view: the next read finds it in place.
@@ -67,9 +75,10 @@ impl Lens {
         let (from, seen) = (app.clone(), reads.clone());
         let iter = lua.create_function(move |lua, table: Table| {
             *seen.borrow_mut() = Reads::All;
-            for (name, data) in from.borrow().iter() {
+            let current = from.borrow().clone();
+            for (name, data) in current.iter() {
                 if table.raw_get::<Value>(name.as_str())?.is_nil() {
-                    table.raw_set(name.as_str(), data.to_lua(lua)?)?;
+                    table.raw_set(name.as_str(), crate::data::proxy::to_lua(data, lua)?)?;
                 }
             }
             let next = lua.globals().get::<Function>("next")?;
@@ -88,6 +97,12 @@ impl Lens {
         let table = lua.create_table()?;
         table.set_metatable(Some(self.meta.clone()))?;
         Ok(table)
+    }
+
+    /// Updates the backing `app` for deferred list row calls without clearing
+    /// the keys recorded so far.
+    fn set_app(&self, app: &Rc<AppData>) {
+        *self.app.borrow_mut() = app.clone();
     }
 
     /// What the view read since [`Lens::open`].
@@ -224,6 +239,8 @@ pub(crate) struct Module {
     /// Set when a menu item's check mark followed the state; taken by
     /// [`Module::take_menus_changed`].
     menus_changed: bool,
+    /// Retained `ui.list` row closures and bounded row cache from the last view.
+    lists: list_rows::ListRows,
 }
 
 impl Module {
@@ -335,6 +352,7 @@ impl Module {
             state,
             props,
             menus_changed: false,
+            lists: list_rows::ListRows::default(),
         };
         module.mark_menus();
         module.menus_changed = false;
@@ -346,10 +364,6 @@ impl Module {
         let Some(menus) = &mut self.definition.menus else {
             return;
         };
-        let state = match &self.state {
-            Value::Table(table) => Some(table),
-            _ => None,
-        };
         for menu in &mut menus.0 {
             for entry in &mut menu.items {
                 let crate::MenuEntry::Item(item) = entry else {
@@ -358,15 +372,24 @@ impl Module {
                 let Some(check) = &item.check else {
                     continue;
                 };
-                let on = state.is_some_and(|state| {
-                    check.iter().all(|(key, want)| {
+                let on = match &self.state {
+                    Value::Table(state) => check.iter().all(|(key, want)| {
                         state
                             .raw_get::<Value>(key.as_str())
                             .ok()
                             .and_then(|value| Data::read(&value).ok())
                             .is_some_and(|value| &value == want)
-                    })
-                });
+                    }),
+                    Value::UserData(ud) => ud
+                        .borrow::<crate::data::proxy::DataProxy>()
+                        .ok()
+                        .is_some_and(|proxy| {
+                            check.iter().all(|(key, want)| {
+                                proxy.data().and_then(|d| d.get(key)) == Some(want)
+                            })
+                        }),
+                    _ => false,
+                };
                 if on != item.checked {
                     item.checked = on;
                     self.menus_changed = true;
@@ -462,9 +485,72 @@ impl Module {
         Ok(sends.unwrap_or_default())
     }
 
-    /// Runs `view(state, app)` and checks the tree it returns: the view,
-    /// the problems of children marked in it, and the keys of `app` it read.
-    /// `windows` are the rows each of its lists builds.
+    /// Runs `view(state, app)`, retains each `ui.list`'s row closure for
+    /// scoped scroll refreshes, and returns the checked tree, non-fatal
+    /// problems, and the keys of `app` read.
+    pub(crate) fn render_view(
+        &mut self,
+        app: &Rc<AppData>,
+        sheet: &Stylesheet,
+        windows: &BTreeMap<String, ListWindow>,
+        strict: bool,
+    ) -> Result<(Node, Vec<Error>, Reads), Error> {
+        self.lists.clear();
+        let tree = self.run_view(app)?;
+        // A list's rows are built as it is read, and may read `app` too.
+        let read = node::read_view(&tree, sheet, windows, strict)
+            .map_err(|error| error.context("view"))?;
+        self.read_peaks();
+        let problems = self
+            .lists
+            .replace(read.base_problems, read.lists, read.total_nodes);
+        Ok((read.node, problems, self.lens.reads()))
+    }
+
+    /// Evaluates only newly entering rows for `list` (`id`) in `window` and
+    /// splices them into `list` in place, without re-running `view(state, app)`.
+    /// Returns `None` when `id` is not retained so the caller can fall back to
+    /// a full view render.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn update_list_window(
+        &mut self,
+        id: &str,
+        window: ListWindow,
+        windows: &BTreeMap<String, ListWindow>,
+        list: &mut List,
+        app: &Rc<AppData>,
+        sheet: &Stylesheet,
+        strict: bool,
+    ) -> Option<Result<(ListRefresh, Reads), Error>> {
+        let lua = &self.lua;
+        let meter = &self.meter;
+        let peaks = &self.peaks;
+        let lens = &self.lens;
+        let result = self.lists.update(
+            id,
+            window,
+            windows,
+            list,
+            sheet,
+            strict,
+            || {
+                meter.reset();
+                lens.set_app(app);
+            },
+            || peaks.read(lua.used_memory(), meter.used()),
+        )?;
+        Some(result.map(|refresh| (refresh, lens.reads())))
+    }
+
+    /// Combined non-fatal view problems across non-list nodes and active list
+    /// windows, after a scoped list refresh changed diagnostics.
+    pub(crate) fn list_problems(&self) -> Vec<Error> {
+        self.lists.all_problems()
+    }
+
+    /// Runs `view(state, app)` and checks the tree it returns without altering
+    /// retained list closures, for conformance tests.
+    #[cfg(test)]
     pub(crate) fn view(
         &self,
         app: &Rc<AppData>,

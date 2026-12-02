@@ -46,7 +46,10 @@ fn runtime_entries_add_remove_and_bind_a_namespaced_native() {
         root.path().into(),
         root.path().join("build"),
         Arc::new(move |e| {
-            let _ = send.send(e);
+            // How a run stands is `run_state_tests`' to check.
+            if !matches!(e, Event::State { .. }) {
+                let _ = send.send(e);
+            }
         }),
         natives,
     );

@@ -240,7 +240,7 @@ pub fn parse(path: &str, source: &str) -> Note {
             }
         })
         .collect();
-    for (span, url, _, _) in &structure.markdown_links {
+    for (span, url, ..) in &structure.markdown_links {
         if let Some((target, anchor)) = local_target(url) {
             let line = lines.line(span.start);
             links.push(Link {
@@ -429,7 +429,7 @@ pub(crate) fn spans(source: &str) -> Spans {
     let markdown = structure
         .markdown_links
         .into_iter()
-        .filter_map(|(span, url, _, _)| local_target(&url).map(|(target, _)| (span, target)))
+        .filter_map(|(span, url, ..)| local_target(&url).map(|(target, _)| (span, target)))
         .collect();
     Spans { wiki, markdown }
 }
