@@ -74,6 +74,8 @@ struct AppFolder {
     root: Arc<Mutex<PathBuf>>,
     keeper: Arc<folder::storage::Keeper>,
     gate: Arc<folder::Gate>,
+    /// Whether `ENTER_SCRIPT` has already navigated past the probe page.
+    entered: Cell<bool>,
     /// The storage key, as the mod gave it: another one is another page.
     key: Option<String>,
 }
@@ -106,6 +108,16 @@ pub(crate) enum Event {
     Open(String),
     /// A `ui.document`'s script reported something.
     Document(sealed::Reported),
+}
+
+/// One-shot control events for a page's lifecycle (never dropped by the
+/// report [`BACKLOG`]).
+#[cfg_attr(
+    not(all(feature = "browser", any(target_os = "macos", windows))),
+    allow(dead_code)
+)]
+#[derive(Debug)]
+pub(crate) enum Control {
     /// A folder app's sandbox probe confirmed an opaque origin.
     Verified,
     /// The page failed a runtime check and its view must be torn down.
@@ -122,7 +134,9 @@ pub(crate) enum Event {
 #[derive(Clone)]
 pub(crate) struct Outbox {
     key: String,
-    sender: Sender<(String, Event)>,
+    generation: u64,
+    sender: Sender<(String, u64, Event)>,
+    controls: Sender<(String, u64, Control)>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -132,7 +146,25 @@ impl Outbox {
         allow(dead_code)
     )]
     pub(crate) fn report(&self, event: Event) {
-        if self.sender.send((self.key.clone(), event)).is_ok() {
+        if self
+            .sender
+            .send((self.key.clone(), self.generation, event))
+            .is_ok()
+        {
+            (self.wake)();
+        }
+    }
+
+    #[cfg_attr(
+        not(all(feature = "browser", any(target_os = "macos", windows))),
+        allow(dead_code)
+    )]
+    pub(crate) fn control(&self, control: Control) {
+        if self
+            .controls
+            .send((self.key.clone(), self.generation, control))
+            .is_ok()
+        {
             (self.wake)();
         }
     }
@@ -172,6 +204,7 @@ struct Report {
 /// One `ui.browser`'s page.
 pub(crate) struct Page {
     owner: String,
+    generation: u64,
     outbox: Outbox,
     native: RefCell<Option<native::Native>>,
     /// Whether the page shows a `file` address, which is what lets it go
@@ -234,11 +267,21 @@ impl Page {
                 if state.failed.is_some() {
                     return;
                 }
+                if let Some(app) = &self.folder
+                    && let Some(error) = app.gate.failure()
+                {
+                    tracing::warn!("browser {}: {error}", self.outbox.key);
+                    state.failed = Some(error);
+                    return;
+                }
                 view.zoom(state.zoom);
                 // Asked for while it was built (or probe verified while building).
                 if let Some(url) = state.pending.take() {
                     view.load(&url);
-                } else if self.folder.as_ref().is_some_and(|app| app.gate.verified()) {
+                } else if let Some(app) = &self.folder
+                    && app.gate.verified()
+                    && !app.entered.replace(true)
+                {
                     view.script(folder::ENTER_SCRIPT);
                 }
                 *self.native.borrow_mut() = Some(view);
@@ -379,18 +422,6 @@ impl Page {
                 return sends;
             },
             Event::Document(_) => return sends,
-            Event::Verified => {
-                if let Some(view) = &*self.native.borrow() {
-                    view.script(folder::ENTER_SCRIPT);
-                }
-                return sends;
-            },
-            Event::Failed(error) => {
-                tracing::warn!("browser {}: {error}", self.outbox.key);
-                state.failed = Some(error);
-                *self.native.borrow_mut() = None;
-                return sends;
-            },
         };
         if let (Some(loading), Some(msg)) = (loading, &state.loading) {
             sends.push(with(msg, [
@@ -427,6 +458,29 @@ impl Page {
         }
         sends
     }
+
+    /// Handles a one-shot lifecycle control event; returns whether the window
+    /// needs a redraw (because the page failed and its view was dropped).
+    fn control(&self, control: Control) -> bool {
+        match control {
+            Control::Verified => {
+                if let Some(app) = &self.folder
+                    && app.gate.verified()
+                    && let Some(view) = &*self.native.borrow()
+                    && !app.entered.replace(true)
+                {
+                    view.script(folder::ENTER_SCRIPT);
+                }
+                false
+            },
+            Control::Failed(error) => {
+                tracing::warn!("browser {}: {error}", self.outbox.key);
+                self.state.borrow_mut().failed = Some(error);
+                *self.native.borrow_mut() = None;
+                true
+            },
+        }
+    }
 }
 
 /// Where folder apps' storage is kept, beside the app's state: one for
@@ -453,8 +507,11 @@ pub(crate) fn with<const N: usize>(msg: &Data, fields: [(&str, Data); N]) -> Dat
 
 pub(crate) struct Browsers {
     pages: HashMap<String, Rc<Page>>,
-    sender: Sender<(String, Event)>,
-    events: Receiver<(String, Event)>,
+    sender: Sender<(String, u64, Event)>,
+    events: Receiver<(String, u64, Event)>,
+    control_sender: Sender<(String, u64, Control)>,
+    controls: Receiver<(String, u64, Control)>,
+    next_generation: u64,
     wake: Arc<dyn Fn() + Send + Sync>,
     /// Where folder apps' storage is kept, by mod and key; none keeps it
     /// while each page is open only.
@@ -469,14 +526,33 @@ pub(crate) struct Browsers {
 impl Browsers {
     pub(crate) fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (sender, events) = mpsc::channel();
+        let (control_sender, controls) = mpsc::channel();
         Self {
             pages: HashMap::new(),
             sender,
             events,
+            control_sender,
+            controls,
+            next_generation: 0,
             wake,
             storage: None,
             keepers: HashMap::new(),
             closing: Vec::new(),
+        }
+    }
+
+    fn next_generation(&mut self) -> u64 {
+        self.next_generation = self.next_generation.wrapping_add(1);
+        self.next_generation
+    }
+
+    fn outbox(&self, key: String, generation: u64) -> Outbox {
+        Outbox {
+            key,
+            generation,
+            sender: self.sender.clone(),
+            controls: self.control_sender.clone(),
+            wake: self.wake.clone(),
         }
     }
 
@@ -543,6 +619,7 @@ impl Browsers {
                 root: Arc::new(Mutex::new(root.clone())),
                 keeper,
                 gate: Arc::new(folder::Gate::new()),
+                entered: Cell::new(false),
                 key: element.storage.clone(),
             }
         });
@@ -551,13 +628,11 @@ impl Browsers {
         } else {
             element.url.clone()
         };
+        let generation = self.next_generation();
         let page = Rc::new(Page {
             owner: owner.to_owned(),
-            outbox: Outbox {
-                key: key.clone(),
-                sender: self.sender.clone(),
-                wake: self.wake.clone(),
-            },
+            generation,
+            outbox: self.outbox(key.clone(), generation),
             native: RefCell::new(None),
             local: Arc::new(AtomicBool::new(false)),
             state: RefCell::new(State {
@@ -628,13 +703,22 @@ impl Browsers {
     fn take(&self) -> (Vec<(String, Data)>, bool) {
         let mut sends = Vec::new();
         let mut failed = false;
-        for (key, event) in self.events.try_iter().take(BACKLOG) {
-            let is_failed = matches!(event, Event::Failed(_));
-            if let Some(page) = self.pages.get(&key) {
+        // Drain every lifecycle control event first without truncation so
+        // bursts of page reports can never drop a probe verification or error.
+        for (key, generation, control) in self.controls.try_iter() {
+            if let Some(page) = self.pages.get(&key)
+                && page.generation == generation
+            {
+                failed |= page.control(control);
+            }
+        }
+        for (key, generation, event) in self.events.try_iter().take(BACKLOG) {
+            if let Some(page) = self.pages.get(&key)
+                && page.generation == generation
+            {
                 for msg in page.report(event) {
                     sends.push((page.owner.clone(), msg));
                 }
-                failed |= is_failed;
             }
         }
         // Whatever is left past the backlog is stale by now.

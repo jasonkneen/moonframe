@@ -19,7 +19,7 @@ pub(crate) use unsupported::*;
 #[cfg(all(feature = "browser", any(target_os = "macos", windows)))]
 mod platform {
     use {
-        super::super::{Build, Event, Outbox, Page, Serve, folder, sealed},
+        super::super::{Build, Control, Event, Outbox, Page, Serve, folder, sealed},
         gpui_kit::{App, Bounds, Pixels, Window},
         moonframe_core::is_web_url,
         std::{
@@ -162,14 +162,15 @@ mod platform {
                 match folder::storage::probe(&body) {
                     Some(folder::storage::Probe::Opaque) => {
                         if gate_ipc.verify() {
-                            probe_outbox.report(Event::Verified);
+                            probe_outbox.control(Control::Verified);
                         }
                     },
                     Some(folder::storage::Probe::Unboxed(origin)) => {
-                        gate_ipc.refuse();
-                        probe_outbox.report(Event::Failed(format!(
-                            "folder app did not run in an opaque origin ({origin})"
-                        )));
+                        let reason =
+                            format!("folder app did not run in an opaque origin ({origin})");
+                        if gate_ipc.refuse(&reason) {
+                            probe_outbox.control(Control::Failed(reason));
+                        }
                     },
                     None => reports.report(body),
                 }

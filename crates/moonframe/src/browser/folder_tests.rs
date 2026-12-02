@@ -111,9 +111,11 @@ fn the_gate_refuses_folder_files_until_the_probe_proves_an_opaque_origin() {
             .contains("<p>acme</p>")
     );
 
-    // Refusing permanently locks out every request.
-    gate.refuse();
+    // Refusing permanently locks out every request and records the reason once.
+    assert!(gate.refuse("origin was not opaque"));
+    assert!(!gate.refuse("second refusal"));
     assert!(!gate.verified());
+    assert_eq!(gate.failure().as_deref(), Some("origin was not opaque"));
     assert_eq!(gate.serve(&root, &keeper, "GET", "/index.html").status, 403);
     assert_eq!(gate.serve(&root, &keeper, "GET", PROBE_PATH).status, 403);
     assert!(!gate.verify());

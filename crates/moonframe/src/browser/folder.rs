@@ -33,7 +33,10 @@ pub(crate) mod storage;
 use std::{
     fs,
     path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicU8, Ordering},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicU8, Ordering},
+    },
 };
 
 /// The scheme a folder app is served through.
@@ -86,12 +89,14 @@ const REFUSED: u8 = 3;
 #[derive(Default)]
 pub(crate) struct Gate {
     state: AtomicU8,
+    failure: Mutex<Option<String>>,
 }
 
 impl Gate {
     pub(crate) fn new() -> Self {
         Self {
             state: AtomicU8::new(UNVERIFIED),
+            failure: Mutex::new(None),
         }
     }
 
@@ -110,9 +115,23 @@ impl Gate {
             .is_ok()
     }
 
-    /// Permanently refuses further folder responses for this view.
-    pub(crate) fn refuse(&self) {
-        self.state.store(REFUSED, Ordering::Release);
+    /// Permanently refuses further folder responses for this view and records
+    /// why. Returns `true` only on the single transition into [`REFUSED`].
+    pub(crate) fn refuse(&self, reason: &str) -> bool {
+        let mut failure = self.failure.lock().unwrap_or_else(PoisonError::into_inner);
+        if failure.is_none() {
+            *failure = Some(reason.to_owned());
+        }
+        drop(failure);
+        self.state.swap(REFUSED, Ordering::AcqRel) != REFUSED
+    }
+
+    /// Why this gate refused folder responses, if it did.
+    pub(crate) fn failure(&self) -> Option<String> {
+        self.failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Serves a request under this gate: while unverified, answers only the

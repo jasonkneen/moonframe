@@ -1,5 +1,5 @@
 use {
-    super::{Browser, Browsers, Data, Event, folder, shows},
+    super::{BACKLOG, Browser, Browsers, Control, Data, Event, folder, shows},
     gpui_kit::{Bounds, point, px, size},
     moonframe_core::Look,
     std::{collections::BTreeMap, path::PathBuf, rc::Rc, sync::Arc},
@@ -198,11 +198,7 @@ fn a_folder_app_starts_on_its_index_and_another_storage_is_another_page() {
         Some("yes")
     );
     // A runtime sandbox failure marks the page failed and clears its view.
-    assert!(
-        other
-            .report(Event::Failed("origin was not opaque".to_owned()))
-            .is_empty()
-    );
+    assert!(other.control(Control::Failed("origin was not opaque".to_owned())));
     assert_eq!(other.failed().as_deref(), Some("origin was not opaque"));
     let web = browsers
         .open("notes", &element("board", Some("https://a.test/")))
@@ -210,6 +206,45 @@ fn a_folder_app_starts_on_its_index_and_another_storage_is_another_page() {
     assert!(web.folder.is_none());
     // A folder app's address is the host's own, never the system's.
     assert_eq!(other.command(moonframe_core::BrowserCommand::Open), None);
+}
+
+#[test]
+fn control_events_survive_report_backlog_and_ignore_replaced_views() {
+    let mut browsers = browsers();
+    let noisy = browsers.open("docs", &element("noisy", None)).unwrap();
+    let app = |storage: Option<&str>| Browser {
+        folder: Some(PathBuf::from("/tmp/acme")),
+        storage: storage.map(str::to_owned),
+        ..element("board", None)
+    };
+    let old = browsers.open("notes", &app(Some("a"))).unwrap();
+    let old_outbox = old.outbox.clone();
+    // Flood the report queue well past BACKLOG, then queue a control event.
+    for n in 0..(BACKLOG + 64) {
+        noisy.outbox.report(Event::Title(format!("title-{n}")));
+    }
+    old_outbox.control(Control::Failed("old view failed".to_owned()));
+    // Replace the page before take() drains the old view's queued events.
+    let replacement = browsers.open("notes", &app(Some("b"))).unwrap();
+    assert!(!Rc::ptr_eq(&old, &replacement));
+    old_outbox.report(Event::Title("stale title".to_owned()));
+    old_outbox.control(Control::Verified);
+    // Queue a control event for the replacement page past the noisy burst too.
+    let (_, failed) = browsers.take();
+    assert!(!failed);
+    assert_eq!(replacement.failed(), None);
+    assert_eq!(replacement.state.borrow().title, "");
+
+    // Now verify the replacement page's own control event survives a burst.
+    for n in 0..(BACKLOG + 64) {
+        noisy.outbox.report(Event::Title(format!("burst-{n}")));
+    }
+    replacement
+        .outbox
+        .control(Control::Failed("sandbox failed".to_owned()));
+    let (_, failed) = browsers.take();
+    assert!(failed);
+    assert_eq!(replacement.failed().as_deref(), Some("sandbox failed"));
 }
 
 #[test]

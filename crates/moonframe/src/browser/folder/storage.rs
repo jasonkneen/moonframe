@@ -361,18 +361,29 @@ pub(crate) fn reported(body: &str) -> Option<Stored> {
     (size <= MAX_STORAGE).then_some(report.storage)
 }
 
-/// Where the mod `owner` keeps the storage `key`, under `folder`: each mod
-/// its own folder, its name written so no two names write the same one.
-pub(crate) fn storage_file(folder: &Path, owner: &str, key: &str) -> PathBuf {
-    let mut name = String::with_capacity(owner.len());
-    for byte in owner.bytes() {
-        if byte.is_ascii_alphanumeric() || byte == b'-' {
+/// Encodes `text` into a single path component that is reversible and
+/// collision-free even on case-insensitive filesystems (APFS, NTFS):
+/// lowercase ASCII letters, digits and `-` stay as-is; uppercase ASCII
+/// letters and every other byte are percent-encoded (`%XX`).
+fn encode_name(text: &str) -> String {
+    let mut name = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' {
             name.push(char::from(byte));
         } else {
             let _ = write!(name, "%{byte:02X}");
         }
     }
-    folder.join(name).join(format!("{key}.json"))
+    name
+}
+
+/// Where the mod `owner` keeps the storage `key`, under `folder`: each mod
+/// its own folder, both names written so no two distinct names collide even
+/// on case-insensitive filesystems.
+pub(crate) fn storage_file(folder: &Path, owner: &str, key: &str) -> PathBuf {
+    folder
+        .join(encode_name(owner))
+        .join(format!("{}.json", encode_name(key)))
 }
 
 /// Coordinates concurrent readers and writers that name the same storage file.

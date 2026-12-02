@@ -3,23 +3,45 @@ use super::*;
 #[test]
 fn each_mod_keeps_its_own_storage_file_however_its_name_is_written() {
     let folder = Path::new("/kept");
-    let file = |owner| storage_file(folder, owner, "board");
-    assert_eq!(file("notes"), folder.join("notes").join("board.json"));
-    // Names that would read alike, written apart.
+    let file = |owner, key| storage_file(folder, owner, key);
+    assert_eq!(
+        file("notes", "board"),
+        folder.join("notes").join("board.json")
+    );
+    // Names that would read alike or collide on case-insensitive filesystems
+    // (APFS, NTFS) are written apart even after ASCII case folding.
     let names = [
         "acme:notes",
         "acme_notes",
         "acme-notes",
+        "Acme:Notes",
+        "board",
+        "Board",
+        "BOARD",
         "tally#b",
         "tally_b",
         "tally/tabs#main",
     ];
-    let files: std::collections::BTreeSet<_> = names.iter().map(|name| file(name)).collect();
-    assert_eq!(files.len(), names.len(), "{files:?}");
+    let folded_owners: std::collections::BTreeSet<_> = names
+        .iter()
+        .map(|name| file(name, "board").to_string_lossy().to_ascii_lowercase())
+        .collect();
+    assert_eq!(folded_owners.len(), names.len(), "{folded_owners:?}");
     assert_eq!(
-        file("acme:notes"),
+        file("acme:notes", "board"),
         folder.join("acme%3Anotes").join("board.json")
     );
+    assert_eq!(
+        file("Board", "board"),
+        folder.join("%42oard").join("board.json")
+    );
+    // Distinct storage keys differing only by case stay apart too.
+    let keys = ["board", "Board", "BOARD", "board.v2", "board_v2"];
+    let folded_keys: std::collections::BTreeSet<_> = keys
+        .iter()
+        .map(|key| file("notes", key).to_string_lossy().to_ascii_lowercase())
+        .collect();
+    assert_eq!(folded_keys.len(), keys.len(), "{folded_keys:?}");
 }
 
 #[test]
