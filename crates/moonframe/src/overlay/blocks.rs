@@ -26,11 +26,11 @@ impl MoonframeApp {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                            this.point_block(event.position, cx);
-                            this.take_block(cx);
+                            this.take_block_at(event.position, cx);
                         }),
                     )
-                    .on_scroll(cx.listener(|_, _: &ScrollEvent, window, cx| {
+                    .on_scroll(cx.listener(|this, _: &ScrollEvent, window, cx| {
+                        this.scrolled_while_picking();
                         // Where the block went is known once it is drawn.
                         cx.on_next_frame(window, |this, window, cx| {
                             this.point_block(window.mouse_position(), cx);

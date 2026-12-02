@@ -9,7 +9,9 @@ return mod {
 	init = function() return { log = "", doc = DOC } end,
 	update = function(state, msg)
 		if msg == "retitle" then
-			state.doc = string.gsub(state.doc, "Plan", "Plot")
+			state.doc = if string.find(state.doc, "Plan", 1, true)
+				then string.gsub(state.doc, "Plan", "Plot")
+				else string.gsub(state.doc, "Plot", "Plan")
 		elseif msg == "pick" then
 			return state, { { to = "app:pick-block", msg = { reply = "took" } } }
 		elseif type(msg) == "table" and msg.msg == "took" then
@@ -25,6 +27,14 @@ return mod {
 	end,
 }
 "##;
+
+/// Starts another pick at once, as if the moment a mod waits after one
+/// ended had passed.
+fn pick_again(window: &mut Window<'_>) {
+    let app = window.app.clone();
+    app.update(window.cx, |app, _| app.inspector.block_left = None);
+    window.click("pick");
+}
 
 fn point_at(window: &mut Window<'_>, at: Point<Pixels>) {
     window.cx.simulate_mouse_move(at, None, Modifiers::none());
@@ -49,7 +59,7 @@ fn arrows_step_into_a_list_and_enter_takes_the_item(cx: &mut TestAppContext) {
     window.keys("down down up enter");
     assert_eq!(window.log(), "|true:list-item::one:- one:shell");
     // Picking again, the second item, then the heading with its level.
-    window.click("pick");
+    pick_again(&mut window);
     point_at(
         &mut window,
         point(before.left() + px(20.), before.bottom() - px(4.)),
@@ -62,11 +72,9 @@ fn arrows_step_into_a_list_and_enter_takes_the_item(cx: &mut TestAppContext) {
         "{}",
         window.log()
     );
-    window.click("pick");
-    point_at(
-        &mut window,
-        point(before.left() + px(20.), before.top() + px(4.)),
-    );
+    pick_again(&mut window);
+    let heading = point(before.left() + px(20.), before.top() + px(4.));
+    point_at(&mut window, heading);
     // Its text changes in place, the same size: Enter takes it as it is.
     let app = window.app.clone();
     app.update(window.cx, |app, cx| {
@@ -79,6 +87,18 @@ fn arrows_step_into_a_list_and_enter_takes_the_item(cx: &mut TestAppContext) {
         "a heading has no parts to step into: {}",
         window.log()
     );
+    // A first click on text not read yet takes the block once it is.
+    pick_again(&mut window);
+    app.update(window.cx, |app, cx| {
+        app.deliver("shell", moonframe_core::Data::from("retitle"), cx);
+    });
+    window.settle();
+    window.click_at(heading);
+    assert!(
+        window.log().ends_with("|true:heading:1:Plan:# Plan:shell"),
+        "{}",
+        window.log()
+    );
 }
 
 #[gpui_kit::test]
@@ -88,7 +108,7 @@ fn a_click_takes_a_text_whole_and_escape_takes_nothing(cx: &mut TestAppContext) 
     window.click("pick");
     window.click_at(point(plain.left() + px(4.), plain.center().y));
     assert_eq!(window.log(), "|true:text::Ship the acme release::shell");
-    window.click("pick");
+    pick_again(&mut window);
     window.keys("escape");
     assert!(window.log().ends_with("|false:::::"), "{}", window.log());
     // Picking is over, so a click reaches the window again; but the mod

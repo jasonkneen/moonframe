@@ -22,9 +22,10 @@ pub(crate) struct BlockPick {
     pub(crate) step: usize,
     /// Where the pointer was last.
     pub(crate) at: Option<Point<Pixels>>,
-    /// Enter came while the document's blocks were still being read: it
-    /// takes the block once they are.
-    pub(crate) taking: bool,
+    /// Enter or a click came, at this place, while the document's blocks
+    /// were still being read: it takes the block there once they are,
+    /// unless the pointer moves first.
+    pub(crate) taking: Option<Point<Pixels>>,
 }
 
 /// What the pointer frames.

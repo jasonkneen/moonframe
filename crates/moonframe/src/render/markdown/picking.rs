@@ -14,7 +14,7 @@ use {
     },
     std::{
         cell::RefCell,
-        collections::{HashMap, HashSet},
+        collections::HashMap,
         hash::{DefaultHasher, Hash, Hasher},
         ops::Range,
         rc::Rc,
@@ -58,9 +58,13 @@ struct Picking {
 struct Split {
     /// The latest last.
     done: Vec<(String, Pieces)>,
-    /// Being split, by the source's hash.
-    pending: HashSet<u64>,
+    /// Being split, by the source's hash, with what waits for each: a
+    /// window's look again, for each window picking in that source.
+    pending: HashMap<u64, Vec<Ready>>,
 }
+
+/// What runs once a source is split.
+type Ready = Box<dyn FnOnce(&mut App)>;
 
 thread_local! {
     static PICKS: RefCell<HashMap<WindowId, Picking>> = RefCell::default();
@@ -255,7 +259,12 @@ fn split(source: &str, cx: &App, ready: impl FnOnce(&mut App) + 'static) -> Opti
     let mut hasher = DefaultHasher::new();
     source.hash(&mut hasher);
     let key = hasher.finish();
-    if !SPLIT.with_borrow_mut(|split| split.pending.insert(key)) {
+    let started = SPLIT.with_borrow_mut(|split| {
+        let waiting = split.pending.entry(key).or_default();
+        waiting.push(Box::new(ready));
+        waiting.len() > 1
+    });
+    if started {
         return None;
     }
     let source = source.to_owned();
@@ -265,14 +274,18 @@ fn split(source: &str, cx: &App, ready: impl FnOnce(&mut App) + 'static) -> Opti
     });
     cx.spawn(async move |cx| {
         let (source, pieces) = task.await;
-        SPLIT.with_borrow_mut(|split| {
-            split.pending.remove(&key);
+        let waiting = SPLIT.with_borrow_mut(|split| {
             if split.done.len() >= KEPT {
                 split.done.remove(0);
             }
             split.done.push((source, Rc::new(pieces)));
+            split.pending.remove(&key).unwrap_or_default()
         });
-        cx.update(ready);
+        cx.update(|cx| {
+            for ready in waiting {
+                ready(cx);
+            }
+        });
     })
     .detach();
     None
