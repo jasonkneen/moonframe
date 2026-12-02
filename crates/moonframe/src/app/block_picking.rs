@@ -13,8 +13,9 @@ use {
 const AGAIN_AFTER: Duration = Duration::from_secs(2);
 
 impl MoonframeApp {
-    /// Starts a block pick for the mod `from`. Inspect, or a block pick
-    /// another mod started, ends first.
+    /// Starts a block pick for the mod `from`. Inspect ends first; while a
+    /// block pick is already under way, another request is refused so a mod
+    /// cannot quietly take over the user's pick.
     pub(super) fn pick_block_request(
         &mut self,
         from: &str,
@@ -26,8 +27,15 @@ impl MoonframeApp {
         if from.starts_with(moonframe_core::DEMO) {
             return;
         }
+        if self.inspector.blocks.is_some() {
+            self.workspace.refuse(
+                from,
+                Error::new("`app:pick-block`: a block pick is already under way"),
+            );
+            return;
+        }
         if let Some((ended, at)) = &self.inspector.block_left
-            && ended == mod_of(from)
+            && ended == blocks::mod_of(from)
             && at.elapsed() < AGAIN_AFTER
         {
             self.workspace.refuse(
@@ -38,7 +46,6 @@ impl MoonframeApp {
             );
             return;
         }
-        self.finish_block_pick(None, cx);
         if self.inspector.picking || self.inspector.selected.is_some() {
             self.select(None, cx);
         }
@@ -202,26 +209,9 @@ impl MoonframeApp {
         };
         blocks::end(pick.window, cx);
         // However it ended, the mod waits a moment to start another.
-        self.inspector.block_left = Some((mod_of(&pick.asker).to_owned(), Instant::now()));
+        self.inspector.block_left = Some((pick.asker_mod().to_owned(), Instant::now()));
         let answer = pick.request.answer(picked);
         self.deliver(&pick.asker, answer, cx);
         cx.notify();
-    }
-}
-
-/// The mod `from` is, or an instance of: `notes` for `notes`, `notes#2` or
-/// `shell/notes#2`.
-fn mod_of(from: &str) -> &str {
-    let name = from.rsplit('/').next().unwrap_or(from);
-    name.split('#').next().unwrap_or(name)
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_mod_and_its_instances_wait_as_one() {
-        for from in ["notes", "notes#2", "shell/notes#2"] {
-            assert_eq!(super::mod_of(from), "notes", "{from}");
-        }
     }
 }

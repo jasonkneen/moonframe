@@ -39,7 +39,7 @@ impl MoonframeApp {
             )
             .with_priority(PRIORITY + 1)
             .into_any_element(),
-            block_banner(theme),
+            block_banner(theme, pick.asker_mod()),
         ];
         if let Some(hovered) = &pick.hovered {
             layers.push(
@@ -65,8 +65,8 @@ impl MoonframeApp {
     }
 }
 
-/// Says what picking a block does, across the top.
-fn block_banner(theme: &component::Theme) -> AnyElement {
+/// Says which mod asked and how picking a block goes, across the top.
+fn block_banner(theme: &component::Theme, asker: &str) -> AnyElement {
     deferred(
         div()
             .absolute()
@@ -90,7 +90,13 @@ fn block_banner(theme: &component::Theme) -> AnyElement {
                     .text_xs()
                     .shadow_md()
                     .child(div().size(px(8.)).rounded_full().bg(theme.primary))
-                    .child("Click a block to take it,")
+                    .child("Click a block for")
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(asker.to_owned()),
+                    )
+                    .child("·")
                     .child(key(theme, "↓"))
                     .child(key(theme, "↑"))
                     .child("to step into it and back,")

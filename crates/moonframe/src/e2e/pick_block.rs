@@ -117,3 +117,61 @@ fn a_click_takes_a_text_whole_and_escape_takes_nothing(cx: &mut TestAppContext) 
     window.click("pick");
     assert!(app.read_with(window.cx, |app, _| app.inspector.blocks.is_none()));
 }
+
+#[gpui_kit::test]
+fn another_mod_cannot_take_over_an_active_pick(cx: &mut TestAppContext) {
+    let dir = folder(PAGE);
+    std::fs::create_dir_all(dir.path().join("mods/other")).unwrap();
+    std::fs::write(
+        dir.path().join("mods/other/main.luau"),
+        r#"
+return mod {
+	init = function() return { stolen = "" } end,
+	update = function(state, msg)
+		if msg == "steal" then
+			return state, { { to = "app:pick-block", msg = { reply = "stole" } } }
+		elseif type(msg) == "table" and msg.msg == "stole" then
+			state.stolen = msg.text or "none"
+		end
+	end,
+	view = function(state) return ui.text { "stolen:" .. state.stolen } end,
+}"#,
+    )
+    .unwrap();
+    let mut window = open_in(cx, dir);
+    let plain = window.bounds("plain");
+    let app = window.app.clone();
+    window.click("pick");
+    app.update(window.cx, |app, cx| {
+        app.deliver("other", moonframe_core::Data::from("steal"), cx);
+    });
+    window.settle();
+    assert_eq!(
+        app.read_with(window.cx, |app, _| {
+            app.inspector
+                .blocks
+                .as_ref()
+                .map(|pick| pick.asker_mod().to_owned())
+        }),
+        Some("shell".to_owned()),
+        "the active pick stays with the mod that started it"
+    );
+    let refused = app.read_with(window.cx, |app, _| {
+        app.workspace.problems().into_iter().any(|(name, problem)| {
+            name == "other" && problem.to_string().contains("already under way")
+        })
+    });
+    assert!(refused, "the second mod's takeover request is refused");
+    window.click_at(point(plain.left() + px(4.), plain.center().y));
+    assert_eq!(window.log(), "|true:text::Ship the acme release::shell");
+    let other_view = app.read_with(window.cx, |app, _| {
+        format!(
+            "{:?}",
+            app.workspace.slot("other").and_then(|slot| slot.view())
+        )
+    });
+    assert!(
+        !other_view.contains("Ship the acme release"),
+        "the other mod never receives the picked block: {other_view}"
+    );
+}

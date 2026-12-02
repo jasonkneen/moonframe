@@ -28,6 +28,20 @@ pub(crate) struct BlockPick {
     pub(crate) taking: Option<Point<Pixels>>,
 }
 
+impl BlockPick {
+    /// The mod that asked for this pick, without any instance suffix.
+    pub(crate) fn asker_mod(&self) -> &str {
+        mod_of(&self.asker)
+    }
+}
+
+/// The mod `from` is, or an instance of: `notes` for `notes`, `notes#2` or
+/// `shell/notes#2`.
+pub(crate) fn mod_of(from: &str) -> &str {
+    let name = from.rsplit('/').next().unwrap_or(from);
+    name.split('#').next().unwrap_or(name)
+}
+
 /// What the pointer frames.
 pub(crate) struct Hovered {
     /// Where it is drawn, as much of it as shows.
@@ -222,5 +236,12 @@ mod tests {
             );
             assert!(at(25.).is_none(), "a node with no text to take");
         });
+    }
+
+    #[test]
+    fn a_mod_and_its_instances_wait_as_one() {
+        for from in ["notes", "notes#2", "shell/notes#2"] {
+            assert_eq!(super::mod_of(from), "notes", "{from}");
+        }
     }
 }

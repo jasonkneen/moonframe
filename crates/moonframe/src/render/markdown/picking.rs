@@ -58,9 +58,9 @@ struct Picking {
 struct Split {
     /// The latest last.
     done: Vec<(String, Pieces)>,
-    /// Being split, by the source's hash, with what waits for each: a
-    /// window's look again, for each window picking in that source.
-    pending: HashMap<u64, Vec<Ready>>,
+    /// Being split, by the source's hash, with at most one callback waiting
+    /// per window picking in that source.
+    pending: HashMap<u64, HashMap<WindowId, Ready>>,
 }
 
 /// What runs once a source is split.
@@ -83,6 +83,12 @@ pub(crate) fn end(window: WindowId, cx: &mut App) {
         let picked = picks.remove(&window).and_then(|picking| picking.picked);
         if picks.is_empty() {
             SPLIT.set(Split::default());
+        } else {
+            SPLIT.with_borrow_mut(|split| {
+                for waiting in split.pending.values_mut() {
+                    waiting.remove(&window);
+                }
+            });
         }
         picked
     });
@@ -197,7 +203,7 @@ pub(crate) fn block_at(
     let view = state.upgrade()?;
     let view = view.read(cx);
     let rendered = view.rendered_text();
-    let blocks = split(rendered.source(), cx, ready)?;
+    let blocks = split(window, rendered.source(), cx, ready)?;
     let list = view.list_state();
     let top = list.logical_scroll_top().item_ix;
     let (index, bounds) = (top..blocks.len().min(list.item_count()))
@@ -245,7 +251,14 @@ pub(crate) fn show(window: WindowId, block: Option<&Block>, step: usize, cx: &mu
 
 /// `source`'s blocks, if it is split; else it is split off the window's
 /// thread, as a mod's source may take long to, and `ready` runs once it is.
-fn split(source: &str, cx: &App, ready: impl FnOnce(&mut App) + 'static) -> Option<Pieces> {
+/// At most one callback is kept per window, so pointer moves while a split
+/// runs do not queue duplicate work.
+fn split(
+    window: WindowId,
+    source: &str,
+    cx: &App,
+    ready: impl FnOnce(&mut App) + 'static,
+) -> Option<Pieces> {
     let found = SPLIT.with_borrow(|split| {
         split
             .done
@@ -260,9 +273,13 @@ fn split(source: &str, cx: &App, ready: impl FnOnce(&mut App) + 'static) -> Opti
     source.hash(&mut hasher);
     let key = hasher.finish();
     let started = SPLIT.with_borrow_mut(|split| {
-        let waiting = split.pending.entry(key).or_default();
-        waiting.push(Box::new(ready));
-        waiting.len() > 1
+        let already = split.pending.contains_key(&key);
+        split
+            .pending
+            .entry(key)
+            .or_default()
+            .insert(window, Box::new(ready));
+        already
     });
     if started {
         return None;
@@ -282,7 +299,7 @@ fn split(source: &str, cx: &App, ready: impl FnOnce(&mut App) + 'static) -> Opti
             split.pending.remove(&key).unwrap_or_default()
         });
         cx.update(|cx| {
-            for ready in waiting {
+            for ready in waiting.into_values() {
                 ready(cx);
             }
         });
@@ -428,5 +445,33 @@ mod tests {
         let source = "---\ntitle: acme\n---\n\n[acme]: https://example.com\n";
         let kinds: Vec<_> = split(source).iter().map(|block| block[0].0).collect();
         assert_eq!(kinds, ["block", "definition"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_pending_split_runs_at_most_one_callback_per_window(cx: &mut gpui_kit::TestAppContext) {
+        let source = "# Shared\n\nOne paragraph.\n";
+        let (first, second) = (gpui_kit::WindowId::from(1), gpui_kit::WindowId::from(2));
+        let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            // Multiple pointer moves in one window replace its callback instead of queuing work.
+            let log = ran.clone();
+            assert!(
+                super::split(first, source, cx, move |_| log.borrow_mut().push((1, 1))).is_none()
+            );
+            let log = ran.clone();
+            assert!(
+                super::split(first, source, cx, move |_| log.borrow_mut().push((1, 2))).is_none()
+            );
+            // Another window picking the same source still hears it once.
+            let log = ran.clone();
+            assert!(
+                super::split(second, source, cx, move |_| log.borrow_mut().push((2, 1))).is_none()
+            );
+        });
+        cx.run_until_parked();
+        let mut got = ran.borrow().clone();
+        got.sort_unstable();
+        assert_eq!(got, vec![(1, 2), (2, 1)]);
+        super::SPLIT.set(super::Split::default());
     }
 }

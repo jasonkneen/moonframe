@@ -379,10 +379,11 @@ update = function(state, msg)
 end,
 ```
 
-Starting it ends an Inspect pick, or a block pick another mod started (which
-hears `picked = false`). While it runs, a document that does not scroll lays
-its blocks out as a list of the height it had, so each block's place is
-exact. Rune answers `picked = false` at once.
+Starting it ends an Inspect pick; while a block pick is already under way,
+another request is refused, and the banner names the mod that asked. While it
+runs, a document that does not scroll lays its blocks out as a list of the
+height it had, so each block's place is exact. Rune answers `picked = false`
+at once.
 
 "Copy for agent" copies that text and closes the card, but the file stays,
 so the selection is still there for you. "Clear" (or Esc) deletes it. The
