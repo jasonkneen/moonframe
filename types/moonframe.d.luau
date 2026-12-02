@@ -572,7 +572,7 @@ export type BadgeProps = {
 -- app's own, `app-NAME` (its `icons/app-NAME.svg`), which a mod passes as a
 -- string from its data: `ui.icon(name :: any)`. One the app lacks draws a
 -- dashed circle, a placeholder.
-export type IconName =
+type IconNameA =
 	| "a-arrow-down"
 	| "a-arrow-up"
 	| "a-large-small"
@@ -691,6 +691,8 @@ export type IconName =
 	| "award"
 	| "axe"
 	| "axis-3d"
+
+type IconNameB =
 	| "baby"
 	| "backpack"
 	| "badge"
@@ -853,6 +855,8 @@ export type IconName =
 	| "building-2"
 	| "bus"
 	| "bus-front"
+
+type IconNameC =
 	| "cable"
 	| "cable-car"
 	| "cake"
@@ -1127,6 +1131,8 @@ export type IconName =
 	| "cup-soda"
 	| "currency"
 	| "cylinder"
+
+type IconNameD =
 	| "dam"
 	| "dash"
 	| "database"
@@ -1184,6 +1190,8 @@ export type IconName =
 	| "drum"
 	| "drumstick"
 	| "dumbbell"
+
+type IconNameE =
 	| "ear"
 	| "ear-off"
 	| "earth"
@@ -1211,6 +1219,8 @@ export type IconName =
 	| "eye-closed"
 	| "eye-dashed"
 	| "eye-off"
+
+type IconNameF =
 	| "face-angry"
 	| "face-expressionless"
 	| "face-grinning"
@@ -1349,6 +1359,8 @@ export type IconName =
 	| "funnel"
 	| "funnel-plus"
 	| "funnel-x"
+
+type IconNameG =
 	| "galaxy"
 	| "gallery-horizontal"
 	| "gallery-horizontal-end"
@@ -1409,6 +1421,8 @@ export type IconName =
 	| "grip-vertical"
 	| "group"
 	| "guitar"
+
+type IconNameH =
 	| "ham"
 	| "hamburger"
 	| "hammer"
@@ -1464,6 +1478,8 @@ export type IconName =
 	| "house-plug"
 	| "house-plus"
 	| "house-wifi"
+
+type IconNameI =
 	| "ice-cream-bowl"
 	| "ice-cream-cone"
 	| "id-card"
@@ -1487,8 +1503,12 @@ export type IconName =
 	| "italic"
 	| "iteration-ccw"
 	| "iteration-cw"
+
+type IconNameJ =
 	| "japanese-yen"
 	| "joystick"
+
+type IconNameK =
 	| "kanban"
 	| "kayak"
 	| "key"
@@ -1497,6 +1517,8 @@ export type IconName =
 	| "keyboard"
 	| "keyboard-music"
 	| "keyboard-off"
+
+type IconNameL =
 	| "lamp"
 	| "lamp-ceiling"
 	| "lamp-desk"
@@ -1583,6 +1605,8 @@ export type IconName =
 	| "logs"
 	| "lollipop"
 	| "luggage"
+
+type IconNameM =
 	| "magnet"
 	| "mail"
 	| "mail-badge"
@@ -1724,6 +1748,8 @@ export type IconName =
 	| "music-2"
 	| "music-3"
 	| "music-4"
+
+type IconNameN =
 	| "navigation"
 	| "navigation-2"
 	| "navigation-2-off"
@@ -1740,6 +1766,8 @@ export type IconName =
 	| "notepad-text-dashed"
 	| "nut"
 	| "nut-off"
+
+type IconNameO =
 	| "octagon"
 	| "octagon-alert"
 	| "octagon-minus"
@@ -1749,6 +1777,8 @@ export type IconName =
 	| "option"
 	| "orbit"
 	| "origami"
+
+type IconNameP =
 	| "package"
 	| "package-2"
 	| "package-check"
@@ -1858,8 +1888,12 @@ export type IconName =
 	| "proportions"
 	| "puzzle"
 	| "pyramid"
+
+type IconNameQ =
 	| "qr-code"
 	| "quote"
+
+type IconNameR =
 	| "rabbit"
 	| "radar"
 	| "radiation"
@@ -1934,6 +1968,8 @@ export type IconName =
 	| "ruler"
 	| "ruler-dimension-line"
 	| "russian-ruble"
+
+type IconNameS =
 	| "sailboat"
 	| "salad"
 	| "sandwich"
@@ -2196,6 +2232,8 @@ export type IconName =
 	| "sword"
 	| "swords"
 	| "syringe"
+
+type IconNameT =
 	| "table"
 	| "table-2"
 	| "table-cells-merge"
@@ -2300,6 +2338,8 @@ export type IconName =
 	| "tv-minimal-play"
 	| "type"
 	| "type-outline"
+
+type IconNameU =
 	| "umbrella"
 	| "umbrella-off"
 	| "underline"
@@ -2346,6 +2386,8 @@ export type IconName =
 	| "utensils"
 	| "utensils-crossed"
 	| "utility-pole"
+
+type IconNameV =
 	| "van"
 	| "variable"
 	| "vault"
@@ -2371,6 +2413,8 @@ export type IconName =
 	| "volume-off"
 	| "volume-x"
 	| "vote"
+
+type IconNameW =
 	| "wallet"
 	| "wallet-cards"
 	| "wallet-minimal"
@@ -2416,8 +2460,12 @@ export type IconName =
 	| "worm"
 	| "wrench"
 	| "wrench-off"
+
+type IconNameX =
 	| "x"
 	| "x-line-top"
+
+type IconNameZ =
 	| "zap"
 	| "zap-off"
 	| "zodiac-aquarius"
@@ -2435,6 +2483,33 @@ export type IconName =
 	| "zodiac-virgo"
 	| "zoom-in"
 	| "zoom-out"
+
+export type IconName =
+	| IconNameA
+	| IconNameB
+	| IconNameC
+	| IconNameD
+	| IconNameE
+	| IconNameF
+	| IconNameG
+	| IconNameH
+	| IconNameI
+	| IconNameJ
+	| IconNameK
+	| IconNameL
+	| IconNameM
+	| IconNameN
+	| IconNameO
+	| IconNameP
+	| IconNameQ
+	| IconNameR
+	| IconNameS
+	| IconNameT
+	| IconNameU
+	| IconNameV
+	| IconNameW
+	| IconNameX
+	| IconNameZ
 
 -- Drawn at the size and color of text, so `color` and `size` style it.
 export type IconProps = {

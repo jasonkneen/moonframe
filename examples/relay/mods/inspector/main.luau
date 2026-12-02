@@ -12,7 +12,8 @@ return mod<<State>> {
 	update = function(_state, _msg) end,
 
 	view = function(_state, app)
-		local active = if app.relay then app.relay.active else nil
+		local relay = app.relay
+		local active = if relay then relay.active else nil
 		return contact_inspector {
 			chat = active,
 			close = { cmd = "toggle_drawer" },
