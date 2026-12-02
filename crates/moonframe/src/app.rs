@@ -334,7 +334,12 @@ impl MoonframeApp {
         let mut app = Self {
             #[cfg(feature = "terminal")]
             terminals,
-            browsers: Browsers::new(crate::browser::wake_on_report(cx)),
+            browsers: Browsers::new(crate::browser::wake_on_report(cx)).keeping_storage(
+                folders
+                    .user
+                    .as_ref()
+                    .map(|_| crate::browser::storage_folder(folders.profile.as_deref())),
+            ),
             inputs: Inputs::default(),
             views,
             workspace,

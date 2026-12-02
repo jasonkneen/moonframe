@@ -53,20 +53,75 @@ pub(super) fn plain_id(value: &Value, cx: &Cx) -> Result<String, Error> {
 }
 
 impl Build for Browser {
-    const KEYS: &'static [&'static [&'static str]] =
-        &[TYPE, LOOK, &["id", "url", "zoom", "navigate", "loading"]];
+    const KEYS: &'static [&'static [&'static str]] = &[TYPE, LOOK, &[
+        "id", "url", "folder", "storage", "zoom", "navigate", "loading",
+    ]];
 
     fn build(_: Element, fields: &Fields, _: &mut Tree<'_>) -> Result<Self, Error> {
+        let url = fields.get::<WebUrl>("url")?.map(|url| url.0);
+        let folder = fields.get::<AppFolder>("folder")?.map(|folder| folder.0);
+        if url.is_some() && folder.is_some() {
+            return Err(fields
+                .cx()
+                .key("folder")
+                .fail("a browser shows a `url` or a `folder`, not both"));
+        }
+        let storage = fields.get::<StorageKey>("storage")?.map(|key| key.0);
+        if storage.is_some() && folder.is_none() {
+            return Err(fields
+                .cx()
+                .key("storage")
+                .fail("`storage` keeps a folder app's localStorage: it goes with `folder`"));
+        }
         Ok(Self {
             look: Look::from_fields(fields)?,
             id: fields
                 .get::<BrowserId>("id")?
                 .map_or_else(|| "browser".to_owned(), |id| id.0),
-            url: fields.get::<WebUrl>("url")?.map(|url| url.0),
+            url,
             zoom: fields.number("zoom", 0.25..=5.0)?.unwrap_or(1.0),
             navigate: fields.get("navigate")?,
             loading: fields.get("loading")?,
+            folder,
+            storage,
         })
+    }
+}
+
+/// A folder app's folder: an absolute path.
+struct AppFolder(PathBuf);
+
+impl Read for AppFolder {
+    fn read(value: &Value, cx: &Cx) -> Result<Self, Error> {
+        const MAX: usize = 4096;
+        let path = String::read(value, cx)?;
+        let folder = PathBuf::from(&path);
+        if folder.is_absolute() && path.len() <= MAX && !path.contains('\0') {
+            Ok(Self(folder))
+        } else {
+            Err(cx.fail("a folder is an absolute path, at most 4096 bytes"))
+        }
+    }
+}
+
+/// The key a folder app's `localStorage` is kept under: `notes`, `acme.v2`.
+struct StorageKey(String);
+
+impl Read for StorageKey {
+    fn read(value: &Value, cx: &Cx) -> Result<Self, Error> {
+        let key = String::read(value, cx)?;
+        let plain = !key.is_empty()
+            && key.len() <= 64
+            && !key.starts_with('.')
+            && key
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        if plain {
+            Ok(Self(key))
+        } else {
+            Err(cx
+                .fail("a storage key is 1 to 64 of a-z, A-Z, 0-9, -, _ and ., not starting with ."))
+        }
     }
 }
 

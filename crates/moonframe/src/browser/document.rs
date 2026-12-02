@@ -3,7 +3,7 @@
 //! look, editing switch and scrolling as the view can take them.
 
 use {
-    super::{Browsers, Event, Outbox, Page, State, sealed},
+    super::{Browsers, Event, Page, State, sealed},
     moonframe_core::{Data, Document},
     std::{
         cell::{Cell, RefCell},
@@ -32,13 +32,11 @@ impl Browsers {
         self.room(owner)?;
         let mut document = sealed::State::default();
         document.update(element, html, dark);
+        let generation = self.next_generation();
         let page = Rc::new(Page {
             owner: owner.to_owned(),
-            outbox: Outbox {
-                key: key.clone(),
-                sender: self.sender.clone(),
-                wake: self.wake.clone(),
-            },
+            generation,
+            outbox: self.outbox(key.clone(), generation),
             native: RefCell::new(None),
             local: Arc::new(AtomicBool::new(false)),
             // A document is shown at its own size.
@@ -48,6 +46,7 @@ impl Browsers {
             }),
             drawn: Cell::new(None),
             document: Some(RefCell::new(document)),
+            folder: None,
             dark: Cell::new(None),
         });
         self.pages.insert(key, page.clone());
