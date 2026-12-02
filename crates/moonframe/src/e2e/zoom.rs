@@ -44,9 +44,7 @@ fn a_mod_zooms_every_length_it_gives_and_still_reads_its_own(cx: &mut TestAppCon
     assert_eq!(after.size.height, before.size.height * 1.5);
     let unzoomed = (f32::from(wide) / 1.5).round();
     assert!(
-        window
-            .view()
-            .contains(&format!("zoom=1.5 wide={unzoomed}")),
+        window.view().contains(&format!("zoom=1.5 wide={unzoomed}")),
         "the window reads narrower at 150%: {}",
         window.view()
     );

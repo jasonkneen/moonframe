@@ -257,12 +257,14 @@ impl MoonframeApp {
             cx,
         );
         let theme = cx.theme();
+        // As at 100%: another main window finds the theme already zoomed.
+        let zoom = crate::zoom::scale();
         let defaults = Defaults {
             font_size: DEFAULT_FONT_SIZE,
             font_family: theme.font_family.clone(),
-            mono_font_size: theme.mono_font_size,
+            mono_font_size: theme.mono_font_size / zoom,
             mono_font_family: fonts::default_mono(cx, &theme.mono_font_family),
-            radius: theme.radius,
+            radius: theme.radius / zoom,
         };
         workspace.set_dark(theme.is_dark());
         workspace.set_window(window_state(chrome.titlebar, window, cx));
@@ -384,6 +386,9 @@ impl MoonframeApp {
         };
         app.load_measure();
         app.load_zoom();
+        // `app.window` at the zoom just loaded, before the views draw.
+        app.workspace
+            .set_window(window_state(app.chrome.titlebar, window, cx));
         live::ticking(cx);
         app.load_inspect_shortcut(cx);
         app.apply_theme(cx);

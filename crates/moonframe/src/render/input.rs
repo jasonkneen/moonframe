@@ -124,7 +124,7 @@ impl RenderOnce for Field {
         let size = look
             .base
             .font_size
-            .map_or_else(|| text_pixels(look.base.size, theme), px);
+            .map_or_else(|| text_pixels(look.base.size, theme), crate::zoom::px);
         let line = (size * LINE).round();
         let rows = match (&editor, self.input.multiline) {
             (_, false) => 1,
