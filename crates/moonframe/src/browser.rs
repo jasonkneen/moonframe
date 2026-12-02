@@ -56,22 +56,21 @@ pub(crate) enum Build {
     Folder(Serve),
 }
 
-/// A folder app's view: the folder it serves, which the mod may change,
-/// the host's storage script, and the file the storage is kept in.
+/// A folder app's view: the folder it serves, which the mod may change, and
+/// what its storage holds.
 #[cfg_attr(
     not(all(feature = "browser", any(target_os = "macos", windows))),
     allow(dead_code)
 )]
 pub(crate) struct Serve {
     pub(crate) root: Arc<Mutex<PathBuf>>,
-    pub(crate) script: String,
-    pub(crate) keep: Option<PathBuf>,
+    pub(crate) keeper: Arc<folder::storage::Keeper>,
 }
 
-/// A folder app's page: its folder, and the file its storage is kept in.
+/// A folder app's page: its folder, and what its storage holds.
 struct AppFolder {
     root: Arc<Mutex<PathBuf>>,
-    keep: Option<PathBuf>,
+    keeper: Arc<folder::storage::Keeper>,
     /// The storage key, as the mod gave it: another one is another page.
     key: Option<String>,
 }
@@ -205,14 +204,10 @@ impl Page {
         self.local
             .store(moonframe_core::is_file_url(&url), Ordering::Relaxed);
         let build = match (&self.folder, &self.document) {
-            (Some(app), _) => {
-                let stored = app.keep.as_deref().map(folder::load).unwrap_or_default();
-                Build::Folder(Serve {
-                    root: app.root.clone(),
-                    script: folder::storage_script(&stored, app.keep.is_some()),
-                    keep: app.keep.clone(),
-                })
-            },
+            (Some(app), _) => Build::Folder(Serve {
+                root: app.root.clone(),
+                keeper: app.keeper.clone(),
+            }),
             (None, Some(_)) => Build::Sealed,
             (None, None) => Build::Web {
                 url,
@@ -437,7 +432,7 @@ pub(crate) struct Browsers {
     events: Receiver<(String, Event)>,
     wake: Arc<dyn Fn() + Send + Sync>,
     /// Where folder apps' storage is kept, by mod and key; none keeps it
-    /// for a load only.
+    /// while each page is open only.
     storage: Option<PathBuf>,
 }
 
@@ -453,7 +448,8 @@ impl Browsers {
         }
     }
 
-    /// Keeps folder apps' storage in `folder`; none keeps it for a load.
+    /// Keeps folder apps' storage in `folder`; none keeps it while each
+    /// page is open only.
     pub(crate) fn keeping_storage(mut self, folder: Option<PathBuf>) -> Self {
         self.storage = folder;
         self
@@ -475,13 +471,16 @@ impl Browsers {
             self.pages.remove(&key);
         }
         self.room(owner)?;
-        let folder = element.folder.as_ref().map(|root| AppFolder {
-            root: Arc::new(Mutex::new(root.clone())),
-            keep: element.storage.as_ref().and_then(|key| {
+        let folder = element.folder.as_ref().map(|root| {
+            let keep = element.storage.as_ref().and_then(|key| {
                 let folder = self.storage.as_deref()?;
-                Some(folder::storage_file(folder, owner, key))
-            }),
-            key: element.storage.clone(),
+                Some(folder::storage::storage_file(folder, owner, key))
+            });
+            AppFolder {
+                root: Arc::new(Mutex::new(root.clone())),
+                keeper: folder::storage::Keeper::new(keep),
+                key: element.storage.clone(),
+            }
         });
         let start = if folder.is_some() {
             Some(folder::start())
@@ -870,11 +869,6 @@ mod tests {
         assert_eq!(
             page.state.borrow().pending.as_deref(),
             Some(super::folder::start().as_str())
-        );
-        let kept = page.folder.as_ref().and_then(|app| app.keep.clone());
-        assert_eq!(
-            kept,
-            Some(std::path::PathBuf::from("/tmp/kept/notes/board.json"))
         );
         let same = browsers.open("notes", &app(Some("board"))).unwrap();
         assert!(Rc::ptr_eq(&page, &same));

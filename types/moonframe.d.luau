@@ -1086,7 +1086,7 @@ export type BrowserProps = {
 	-- and stylesheets from the folder only.
 	folder: string?,
 	-- With `folder`: the key its localStorage is kept under for the mod,
-	-- across loads and launches; without it, it lasts one load.
+	-- across launches; without it, it lasts while the page is open.
 	storage: string?,
 	-- The page's zoom factor, 0.25 to 5.
 	zoom: number?,

@@ -553,11 +553,12 @@ ui.input { id = "docs-address", value = state.page.url, browser = "docs" }  -- i
   from the folder only, inline style is allowed, and nothing reaches the
   network: no `fetch`, forms, fonts or module scripts. Dialogs (`alert`,
   `confirm`) and downloads work. It navigates within the folder only.
-  An opaque origin has no `localStorage`, so the host stands one in: with
-  `storage = "<key>"` (1 to 64 of a-z, A-Z, 0-9, `-`, `_` and `.`) what the
-  page stores is kept for the mod under that key (up to 5 MiB, beside the
-  app's state) and given back on the next load; without it, it lasts one
-  load. A new `folder` reloads the page; another `storage` makes a new
+  An opaque origin has no `localStorage`, so the host stands one in (keys
+  read and set as properties too, as a browser's): what the page stores
+  is kept while it is open, across reloads and the folder's other pages,
+  and with `storage = "<key>"` (1 to 64 of a-z, A-Z, 0-9, `-`, `_` and
+  `.`) for the mod under that key across launches (up to 5 MiB, beside the
+  app's state). `sessionStorage` starts empty each page. A new `folder` reloads the page; another `storage` makes a new
   one. `browser-open` does nothing for a folder app.
 - **Address bar:** `ui.input { browser = "<id>" }` (with `to = "mod"` for
   another mod's) drives the page itself, with nothing in `update`: Enter

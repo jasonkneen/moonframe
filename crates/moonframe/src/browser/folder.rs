@@ -14,8 +14,8 @@
 //!   `fetch`) are refused, as nothing answers them for an opaque origin.
 //! - Its dialogs (`alert`, `confirm`) and downloads work.
 //! - An opaque origin has no `localStorage`, so the host's script stands
-//!   one in ([`storage_script`]). With `storage`, the host keeps what the
-//!   page stores under that key for the mod, and gives it back next load.
+//!   one in ([`storage`]). The host keeps what the page stores while it is
+//!   open, and with `storage` under that key for the mod, across launches.
 //! - It navigates within the folder only; links elsewhere go nowhere.
 
 #![cfg_attr(
@@ -23,8 +23,9 @@
     allow(dead_code, reason = "only the native web views serve folder apps")
 )]
 
+pub(crate) mod storage;
+
 use std::{
-    collections::BTreeMap,
     fs,
     path::{Component, Path, PathBuf},
 };
@@ -44,9 +45,8 @@ pub(crate) fn start() -> String {
     format!("{ORIGIN}/index.html")
 }
 
-/// The biggest file served, and the most a page may keep in storage.
+/// The biggest file served.
 const MAX_FILE: u64 = 64 * 1024 * 1024;
-pub(crate) const MAX_STORAGE: usize = 5 * 1024 * 1024;
 
 /// The policy every response carries.
 pub(crate) fn policy() -> String {
@@ -102,6 +102,16 @@ pub(crate) fn respond(root: &Path, method: &str, path: &str) -> Answer {
         },
         Err(_) => missing(),
     }
+}
+
+/// The answer to a request of a folder app's page: a file of `root`, and
+/// a page of it beginning with what its storage holds.
+pub(crate) fn serve(root: &Path, keeper: &storage::Keeper, method: &str, path: &str) -> Answer {
+    let mut answer = respond(root, method, path);
+    if answer.status == 200 && answer.mime.starts_with("text/html") {
+        answer.body = storage::seeded(&answer.body, &keeper.current());
+    }
+    answer
 }
 
 /// The headers every answer carries: the policy, and no sniffing, referrer
@@ -187,90 +197,6 @@ fn mime(file: &Path) -> &'static str {
         "pdf" => "application/pdf",
         _ => "application/octet-stream",
     }
-}
-
-/// What a page keeps in its `localStorage`.
-pub(crate) type Stored = BTreeMap<String, String>;
-
-/// The host's script for a folder app: a `localStorage` (and an empty
-/// `sessionStorage`) standing in for the ones an opaque origin lacks,
-/// holding `stored` to begin with. With `kept`, each change goes to the host
-/// whole, to keep.
-pub(crate) fn storage_script(stored: &Stored, kept: bool) -> String {
-    let stored = serde_json::to_string(stored).unwrap_or_else(|_| "{}".to_owned());
-    format!(
-        "(() => {{\n\
-         const make = (items, keep) => {{\n\
-           const send = () => {{ if (keep && window.ipc) window.ipc.postMessage(JSON.stringify({{ storage: items }})); }};\n\
-           const storage = {{\n\
-             get length() {{ return Object.keys(items).length; }},\n\
-             key(n) {{ return Object.keys(items)[n] ?? null; }},\n\
-             getItem(key) {{ key = String(key); return Object.prototype.hasOwnProperty.call(items, key) ? items[key] : null; }},\n\
-             setItem(key, value) {{ items[String(key)] = String(value); send(); }},\n\
-             removeItem(key) {{ delete items[String(key)]; send(); }},\n\
-             clear() {{ for (const key of Object.keys(items)) delete items[key]; send(); }},\n\
-           }};\n\
-           return storage;\n\
-         }};\n\
-         const local = make(Object.assign(Object.create(null), {stored}), {kept});\n\
-         const session = make(Object.create(null), false);\n\
-         try {{ Object.defineProperty(window, 'localStorage', {{ value: local, configurable: false }}); }} catch (_) {{}}\n\
-         try {{ Object.defineProperty(window, 'sessionStorage', {{ value: session, configurable: false }}); }} catch (_) {{}}\n\
-         }})();"
-    )
-}
-
-/// What the page sent the host: its whole storage, if that is what it is
-/// and it fits.
-pub(crate) fn reported(body: &str) -> Option<Stored> {
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Report {
-        storage: Stored,
-    }
-    if body.len() > MAX_STORAGE + 1024 {
-        return None;
-    }
-    let report: Report = serde_json::from_str(body).ok()?;
-    let size: usize = report
-        .storage
-        .iter()
-        .map(|(key, value)| key.len() + value.len())
-        .sum();
-    (size <= MAX_STORAGE).then_some(report.storage)
-}
-
-/// Where the mod `owner` keeps the storage `key`, under `folder`.
-pub(crate) fn storage_file(folder: &Path, owner: &str, key: &str) -> PathBuf {
-    let owner: String = owner
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    folder.join(owner).join(format!("{key}.json"))
-}
-
-/// What was kept in `file`; nothing when there is none yet.
-pub(crate) fn load(file: &Path) -> Stored {
-    fs::read(file)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
-}
-
-/// Keeps `stored` in `file`, whole, replacing what was there at once.
-pub(crate) fn save(file: &Path, stored: &Stored) -> Result<(), String> {
-    let folder = file.parent().ok_or("no folder")?;
-    fs::create_dir_all(folder).map_err(|error| error.to_string())?;
-    let json = serde_json::to_vec(stored).map_err(|error| error.to_string())?;
-    let partial = file.with_extension("json.partial");
-    fs::write(&partial, json).map_err(|error| error.to_string())?;
-    fs::rename(&partial, file).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

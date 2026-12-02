@@ -126,7 +126,8 @@ mod platform {
     /// that keeps nothing, the host's storage standing in, and no
     /// navigation out of the folder.
     fn folder_builder(serve: Serve, outbox: Outbox) -> WebViewBuilder<'static> {
-        let Serve { root, script, keep } = serve;
+        let Serve { root, keeper } = serve;
+        let reports = keeper.clone();
         let (title, load) = (outbox.clone(), outbox);
         WebViewBuilder::new()
             .with_url(folder::start())
@@ -134,11 +135,15 @@ mod platform {
             .with_focused(false)
             .with_bounds(Rect::default())
             .with_incognito(true)
-            .with_initialization_script_for_main_only(script, true)
+            .with_initialization_script_for_main_only(folder::storage::script(), true)
             .with_custom_protocol(folder::SCHEME.to_owned(), move |_, request| {
                 let root = root.lock().map(|root| root.clone()).unwrap_or_default();
-                let answer =
-                    folder::respond(&root, request.method().as_str(), request.uri().path());
+                let answer = folder::serve(
+                    &root,
+                    &keeper,
+                    request.method().as_str(),
+                    request.uri().path(),
+                );
                 let mut response = wry::http::Response::builder()
                     .status(answer.status)
                     .header("Content-Type", answer.mime);
@@ -149,13 +154,8 @@ mod platform {
                     .body(Cow::Owned(answer.body))
                     .unwrap_or_else(|_| wry::http::Response::new(Cow::Owned(Vec::new())))
             })
-            .with_ipc_handler(move |request| {
-                if let (Some(file), Some(stored)) = (&keep, folder::reported(request.body()))
-                    && let Err(error) = folder::save(file, &stored)
-                {
-                    tracing::warn!("folder app storage {}: {error}", file.display());
-                }
-            })
+            // Only the latest report is kept, read and saved off this turn.
+            .with_ipc_handler(move |request| reports.report(request.into_body()))
             .with_navigation_handler(|url: String| folder::navigable(&url))
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
             // Downloads go where the system keeps them.

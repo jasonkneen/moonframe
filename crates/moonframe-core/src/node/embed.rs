@@ -70,8 +70,8 @@ pub struct Browser {
     /// network (see the host's `browser::folder`).
     pub folder: Option<PathBuf>,
     /// For a folder app: the key its `localStorage` is kept under by the
-    /// host, for this mod, across loads and launches. Without it the
-    /// storage lasts one load.
+    /// host, for this mod, across launches. Without it the storage lasts
+    /// while the page is open.
     pub storage: Option<String>,
 }
 

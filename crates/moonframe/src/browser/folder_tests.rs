@@ -79,31 +79,3 @@ fn a_folder_app_navigates_within_its_folder_only() {
         assert!(!navigable(elsewhere), "{elsewhere}");
     }
 }
-
-#[test]
-fn storage_is_kept_per_mod_and_key_and_read_back_whole() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = storage_file(dir.path(), "acme:notes", "board");
-    assert_eq!(file, dir.path().join("acme_notes").join("board.json"));
-    assert!(load(&file).is_empty());
-    let stored = Stored::from([("theme".to_owned(), "dark".to_owned())]);
-    save(&file, &stored).unwrap();
-    assert_eq!(load(&file), stored);
-    assert_eq!(
-        reported(r#"{"storage":{"theme":"light"}}"#),
-        Some(Stored::from([("theme".to_owned(), "light".to_owned())]))
-    );
-    assert_eq!(reported(r#"{"other":1}"#), None);
-    let big = format!(r#"{{"storage":{{"a":"{}"}}}}"#, "x".repeat(MAX_STORAGE + 1));
-    assert_eq!(reported(&big), None);
-}
-
-#[test]
-fn the_storage_script_holds_what_was_kept_as_data() {
-    let stored = Stored::from([("</script>".to_owned(), "\"); alert(1); (\"".to_owned())]);
-    let script = storage_script(&stored, true);
-    // The stored text is JSON, data in the script, never code.
-    assert!(script.contains(r#"{"</script>":"\"); alert(1); (\""}"#));
-    assert!(script.contains(", true);"));
-    assert!(storage_script(&Stored::new(), false).contains(", false);"));
-}
