@@ -5,13 +5,29 @@
 //! raw text around them (see `inline`).
 
 // keep-sorted start
+mod blocks;
+mod citations;
+mod files;
 mod frontmatter;
+mod frontmatter_edit;
 mod inline;
 mod web;
 // keep-sorted end
 
 #[cfg(feature = "provider")]
 pub(crate) use web::{is_web, web_links};
+pub use {
+    blocks::{
+        BlockKind, DocumentBlock, Section, append_block, ensure_block_anchor, new_block_id,
+        remove_block, rename_section_heading, replace_block, replace_section, section_body,
+        section_key, sections, split_blocks,
+    },
+    citations::Citation,
+    files::{KeptFile, KeptFileKind, is_kept_path},
+    frontmatter_edit::{
+        add_link_entry, property_link_targets, remove_link_entry, remove_property, set_property,
+    },
+};
 pub(crate) use {frontmatter::with_id, inline::WikiSpan, web::WebLink};
 
 use {
@@ -46,7 +62,7 @@ impl Owner {
         let lower = path.to_lowercase();
         if lower.starts_with("wiki/") || lower == "index.md" || lower == "log.md" {
             Self::Llm
-        } else if lower.starts_with("raw/") {
+        } else if lower.starts_with("raw/") || lower.starts_with("sources/") {
             Self::Source
         } else {
             Self::Human
@@ -90,6 +106,39 @@ impl LinkKind {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EmbedMode {
+    /// `![[Note]]`
+    Full,
+    /// `![[Note#Heading]]`
+    Section,
+    /// `![[Note#^block]]`
+    Block,
+    /// `![[Note|summary]]`
+    Summary,
+}
+
+impl EmbedMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Section => "section",
+            Self::Block => "block",
+            Self::Summary => "summary",
+        }
+    }
+
+    pub fn from_parts(anchor: Option<&str>, display: Option<&str>) -> Self {
+        match anchor {
+            Some(a) if a.starts_with('^') => Self::Block,
+            Some(_) => Self::Section,
+            None if display.is_some_and(|d| d.eq_ignore_ascii_case("summary")) => Self::Summary,
+            None => Self::Full,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Link {
     /// As written, without `#anchor` and `|display`; empty for `[[#Local]]`.
@@ -97,6 +146,10 @@ pub struct Link {
     pub anchor: Option<String>,
     pub display: Option<String>,
     pub kind: LinkKind,
+    /// Frontmatter key this link came from (`"author"`, `"project"`, `"tagged"`, ...), or `None` for prose links.
+    pub property: Option<String>,
+    /// Present when `kind == LinkKind::Embed`.
+    pub embed_mode: Option<EmbedMode>,
     pub line: u32,
     /// The line it is on, for backlinks to show.
     pub context: String,
@@ -129,6 +182,8 @@ pub struct Note {
     pub blocks: Vec<Block>,
     pub links: Vec<Link>,
     pub tasks: Vec<Task>,
+    pub citations: Vec<Citation>,
+    pub kept_files: Vec<KeptFile>,
     /// The text without frontmatter, for full-text search.
     pub body: String,
     /// The first lines of prose, for lists (up to 200 characters).
@@ -156,26 +211,36 @@ pub fn parse(path: &str, source: &str) -> Note {
         .unwrap_or_default();
     let body_start = fenced.as_ref().map_or(0, |fenced| fenced.body_start);
 
-    let (mask, structure, wiki) = analyse(source, &lines, body_start);
-    let mut links: Vec<Link> = wiki
+    let (mask, structure, wiki_with_prop) = analyse(source, &lines, fenced.as_ref(), body_start);
+    let wiki: Vec<WikiSpan> = wiki_with_prop
         .iter()
-        .map(|span| {
+        .map(|(_, span)| span.clone())
+        .collect();
+    let mut links: Vec<Link> = wiki_with_prop
+        .iter()
+        .map(|(property, span)| {
             let line = lines.line(span.span.start);
+            let kind = if span.embed {
+                LinkKind::Embed
+            } else {
+                LinkKind::Wiki
+            };
+            let embed_mode = span
+                .embed
+                .then(|| EmbedMode::from_parts(span.anchor.as_deref(), span.display.as_deref()));
             Link {
                 target: span.target.clone(),
                 anchor: span.anchor.clone(),
                 display: span.display.clone(),
-                kind: if span.embed {
-                    LinkKind::Embed
-                } else {
-                    LinkKind::Wiki
-                },
+                kind,
+                property: property.clone(),
+                embed_mode,
                 line,
                 context: text::clip(lines.text(source, line), CONTEXT),
             }
         })
         .collect();
-    for (span, url) in &structure.markdown_links {
+    for (span, url, _, _) in &structure.markdown_links {
         if let Some((target, anchor)) = local_target(url) {
             let line = lines.line(span.start);
             links.push(Link {
@@ -183,6 +248,8 @@ pub fn parse(path: &str, source: &str) -> Note {
                 anchor,
                 display: None,
                 kind: LinkKind::Markdown,
+                property: None,
+                embed_mode: None,
                 line,
                 context: text::clip(lines.text(source, line), CONTEXT),
             });
@@ -222,12 +289,38 @@ pub fn parse(path: &str, source: &str) -> Note {
         });
     }
 
+    let citations = citations::extract(source, &lines, &mask);
+    let mut kept_files = files::extract(path, source, &lines, &structure.markdown_links, &wiki);
+    if let Some(attachment) = props.get("attachment").and_then(Value::as_str)
+        && is_kept_path(attachment)
+        && !kept_files.iter().any(|file| file.path == attachment)
+    {
+        let label = props
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| attachment.rsplit('/').next().unwrap_or(attachment));
+        kept_files.push(KeptFile {
+            label: label.to_string(),
+            path: attachment.to_string(),
+            kind: KeptFileKind::File,
+            line: 1,
+        });
+    }
+
     let owner = match props.get("owner").and_then(Value::as_str) {
         Some("llm") => Owner::Llm,
         Some("human") => Owner::Human,
         Some("source") => Owner::Source,
         _ => Owner::of_path(path),
     };
+    let kind = props
+        .get("type")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or_else(|| implicit_kind(path));
     let body = source[body_start.min(source.len())..].to_string();
     let words = u32::try_from(body.split_whitespace().count()).unwrap_or(u32::MAX);
     let excerpt = excerpt(&body);
@@ -237,16 +330,15 @@ pub fn parse(path: &str, source: &str) -> Note {
         id: props.get("id").and_then(Value::as_str).map(str::to_string),
         aliases: frontmatter::strings(props.get("aliases").or_else(|| props.get("alias"))),
         tags,
-        kind: props
-            .get("type")
-            .and_then(Value::as_str)
-            .map(str::to_string),
+        kind,
         owner,
         props,
         headings: structure.headings,
         blocks,
         links,
         tasks: structure.tasks,
+        citations,
+        kept_files,
         body,
         excerpt,
         words,
@@ -254,8 +346,39 @@ pub fn parse(path: &str, source: &str) -> Note {
     }
 }
 
+/// Implicit semantic kind from lifecycle folder conventions when `type:` is omitted.
+fn implicit_kind(path: &str) -> Option<String> {
+    let lower = path.to_ascii_lowercase();
+    if let Some(stem) = lower
+        .strip_prefix("journal/")
+        .and_then(|rest| rest.strip_suffix(".md"))
+        && is_iso_date(stem)
+    {
+        return Some("day".to_string());
+    }
+    if lower.starts_with("raw/") || lower.starts_with("sources/") {
+        return Some("source".to_string());
+    }
+    None
+}
+
+fn is_iso_date(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes[0..4].iter().all(u8::is_ascii_digit)
+        && bytes[5..7].iter().all(u8::is_ascii_digit)
+        && bytes[8..10].iter().all(u8::is_ascii_digit)
+}
+
 /// The mask, the markdown structure and the wikilinks of `source`.
-fn analyse(source: &str, lines: &Lines, body_start: usize) -> (Mask, Structure, Vec<WikiSpan>) {
+fn analyse(
+    source: &str,
+    lines: &Lines,
+    fenced: Option<&frontmatter::Fenced<'_>>,
+    body_start: usize,
+) -> (Mask, Structure, Vec<(Option<String>, WikiSpan)>) {
     let mut mask = Mask::default();
     mask.add(0..body_start);
     let mut structure = Structure::default();
@@ -273,9 +396,20 @@ fn analyse(source: &str, lines: &Lines, body_start: usize) -> (Mask, Structure, 
         mask.add(comment);
     }
     mask.seal();
-    // Links in properties count, as in Obsidian (`source: "[[Book]]"`).
-    let mut wiki = inline::wikilinks(&source[..body_start.min(source.len())], &Mask::default());
-    wiki.extend(inline::wikilinks(source, &mask));
+    // Links in properties count, tagged with their YAML key (`source: "[[Book]]"`).
+    let mut wiki: Vec<(Option<String>, WikiSpan)> = fenced
+        .map(|fenced| {
+            frontmatter_edit::property_links(fenced)
+                .into_iter()
+                .map(|(key, span)| (Some(key), span))
+                .collect()
+        })
+        .unwrap_or_default();
+    wiki.extend(
+        inline::wikilinks(source, &mask)
+            .into_iter()
+            .map(|span| (None, span)),
+    );
     (mask, structure, wiki)
 }
 
@@ -288,12 +422,14 @@ pub(crate) struct Spans {
 
 pub(crate) fn spans(source: &str) -> Spans {
     let lines = Lines::new(source);
-    let body_start = frontmatter::find(source).map_or(0, |fenced| fenced.body_start);
-    let (_, structure, wiki) = analyse(source, &lines, body_start);
+    let fenced = frontmatter::find(source);
+    let body_start = fenced.as_ref().map_or(0, |fenced| fenced.body_start);
+    let (_, structure, wiki_with_prop) = analyse(source, &lines, fenced.as_ref(), body_start);
+    let wiki = wiki_with_prop.into_iter().map(|(_, span)| span).collect();
     let markdown = structure
         .markdown_links
         .into_iter()
-        .filter_map(|(span, url)| local_target(&url).map(|(target, _)| (span, target)))
+        .filter_map(|(span, url, _, _)| local_target(&url).map(|(target, _)| (span, target)))
         .collect();
     Spans { wiki, markdown }
 }
@@ -328,8 +464,8 @@ fn url_span(source: &str, span: &Range<usize>) -> Option<Range<usize>> {
 struct Structure {
     headings: Vec<Heading>,
     tasks: Vec<Task>,
-    /// `[text](url)` and `![alt](url)`: where the url is, and the url.
-    markdown_links: Vec<(Range<usize>, String)>,
+    /// `[text](url)` and `![alt](url)`: where the url is, the url, the label/alt, and whether it is an image.
+    markdown_links: Vec<(Range<usize>, String, String, bool)>,
     /// Links leaving for the web (see `web`).
     web: Vec<WebLink>,
 }
@@ -391,14 +527,16 @@ fn walk(node: &Node, source: &str, lines: &Lines, mask: &mut Mask, out: &mut Str
         },
         Node::Link(link) => {
             if let Some(url) = span.as_ref().and_then(|span| url_span(source, span)) {
-                out.markdown_links.push((url, link.url.clone()));
+                out.markdown_links
+                    .push((url, link.url.clone(), node.to_string(), false));
             }
             out.web
                 .extend(span.and_then(|span| web::classify(source, span, &link.url)));
         },
         Node::Image(image) => {
             if let Some(url) = span.as_ref().and_then(|span| url_span(source, span)) {
-                out.markdown_links.push((url, image.url.clone()));
+                out.markdown_links
+                    .push((url, image.url.clone(), image.alt.clone(), true));
             }
         },
         _ => {},

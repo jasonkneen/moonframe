@@ -108,6 +108,88 @@ pub(super) fn act(vault: &mut Vault, message: &Value, today: &str) -> Result<Val
         }
         return Ok(json!({ "action": "today", "ok": true, "path": path }));
     }
+    if let Some(link) = message.get("link") {
+        let path = text(link, "path");
+        let property = text(link, "property");
+        let target = text(link, "target");
+        let saved = vault.link(path, property, target, &stamp())?;
+        return Ok(json!({ "action": "link", "ok": true, "path": path, "saved": saved }));
+    }
+    if let Some(unlink) = message.get("unlink") {
+        let path = text(unlink, "path");
+        let property = text(unlink, "property");
+        let target = text(unlink, "target");
+        let saved = vault.unlink(path, property, target, &stamp())?;
+        return Ok(json!({ "action": "unlink", "ok": true, "path": path, "saved": saved }));
+    }
+    if let Some(prop) = message.get("set_prop") {
+        let path = text(prop, "path");
+        let key = text(prop, "key");
+        let value = prop.get("value").cloned().unwrap_or(Value::Null);
+        let saved = vault.set_property(path, key, &value, &stamp())?;
+        return Ok(json!({ "action": "set_prop", "ok": true, "path": path, "saved": saved }));
+    }
+    if let Some(prop) = message.get("remove_prop") {
+        let path = text(prop, "path");
+        let key = text(prop, "key");
+        let saved = vault.remove_property(path, key, &stamp())?;
+        return Ok(json!({ "action": "remove_prop", "ok": true, "path": path, "saved": saved }));
+    }
+    if let Some(mention) = message.get("link_mention") {
+        let path = text(mention, "path");
+        let target = text(mention, "target");
+        let saved = vault.link_mention(path, target, &stamp())?;
+        return Ok(json!({ "action": "link_mention", "ok": saved.is_some(), "path": path }));
+    }
+    if let Some(sec) = message.get("rename_section") {
+        let renamed =
+            vault.rename_section(text(sec, "path"), text(sec, "from"), text(sec, "to"))?;
+        return Ok(json!({ "action": "rename_section", "ok": true, "renamed": renamed }));
+    }
+    #[cfg(feature = "history")]
+    if let Some(restore) = message.get("restore") {
+        let path = text(restore, "path");
+        let oid = text(restore, "oid");
+        let saved = vault.restore(path, oid, crate::Actor::You)?;
+        return Ok(json!({ "action": "restore", "ok": true, "path": path, "saved": saved }));
+    }
+    if let Some(ingest) = message.get("ingest") {
+        let file_path = Path::new(text(ingest, "file_path"));
+        let bytes = fs::read(file_path)?;
+        let name = file_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "file.bin".to_string());
+        let title = ingest.get("title").and_then(Value::as_str);
+        let mime = ingest.get("mime").and_then(Value::as_str);
+        let extracted = ingest.get("extracted_text").and_then(Value::as_str);
+        let result = vault.ingest_binary(&bytes, &name, title, mime, extracted, today)?;
+        return Ok(
+            json!({ "action": "ingest", "ok": true, "source_path": result.source_path, "attachment": result.attachment }),
+        );
+    }
+    if let Some(attach) = message.get("attach") {
+        let file_path = Path::new(text(attach, "file_path"));
+        let bytes = fs::read(file_path)?;
+        let name = file_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "file.bin".to_string());
+        let stored = vault.store_attachment(&bytes, &name, None)?;
+        return Ok(json!({ "action": "attach", "ok": true, "attachment": stored }));
+    }
+    #[cfg(feature = "history")]
+    if let Some(sync) = message.get("journal_sync") {
+        let date = sync
+            .get("date")
+            .and_then(Value::as_str)
+            .filter(|d| !d.is_empty())
+            .unwrap_or(today);
+        let updated = vault.sync_journal_day(date)?;
+        return Ok(
+            json!({ "action": "journal_sync", "ok": true, "date": date, "updated": updated }),
+        );
+    }
     Err(Error::Invalid(format!(
         "not something the notes provider does: {message}"
     )))

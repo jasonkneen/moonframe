@@ -141,6 +141,17 @@ impl Vault {
         for path in &renamed.rewritten {
             scan::refresh(&self.root, &mut self.index, path)?;
         }
+        #[cfg(feature = "history")]
+        if let Some(history) = &self.history {
+            let mut touched: Vec<&str> = vec![from, &to];
+            for path in &renamed.rewritten {
+                if !touched.contains(&path.as_str()) {
+                    touched.push(path.as_str());
+                }
+            }
+            let message = format!("Rename {from} -> {to}");
+            let _ = history.commit_paths(&touched, crate::history::Actor::You, &message)?;
+        }
         Ok(renamed)
     }
 

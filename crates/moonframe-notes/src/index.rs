@@ -5,13 +5,22 @@
 //! rebuilt, never migrated.
 
 // keep-sorted start
+mod graph;
 mod query;
+mod relations;
 mod resolve;
 // keep-sorted end
 
-pub use query::{
-    Backlink, Hit, Listed, MATCH_END, MATCH_START, Mention, NoteInfo, Order, Outgoing, TagCount,
-    TaskRow, Unresolved,
+pub use {
+    graph::{GraphNode, LocalGraph},
+    query::{
+        Backlink, Hit, Listed, MATCH_END, MATCH_START, Mention, NoteInfo, Order, Outgoing,
+        TagCount, TaskRow, Unresolved,
+    },
+    relations::{
+        CitationRow, EmbedRef, GlossaryTerm, KNOWN_RELATIONS, KeptFileRow, RelationGroup,
+        RelationLink, RelationWords, TagSuggestion, TypeCount, relation_words,
+    },
 };
 
 use {
@@ -22,7 +31,7 @@ use {
 };
 
 /// Bump when the tables change: an index of another version is rebuilt.
-const SCHEMA: i64 = 3;
+const SCHEMA: i64 = 4;
 
 const TABLES: &str = "
 CREATE TABLE notes (
@@ -59,6 +68,8 @@ CREATE TABLE links (
     anchor TEXT,
     display TEXT,
     kind TEXT NOT NULL,
+    property TEXT,
+    embed_mode TEXT,
     line INTEGER NOT NULL,
     context TEXT NOT NULL,
     dst INTEGER REFERENCES notes(id) ON DELETE SET NULL
@@ -67,6 +78,26 @@ CREATE INDEX links_note ON links(note);
 CREATE INDEX links_dst ON links(dst);
 CREATE INDEX links_target_key ON links(target_key);
 CREATE INDEX links_target_name ON links(target_name);
+CREATE INDEX links_property ON links(property);
+CREATE TABLE kept_files (
+    note INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+    label TEXT NOT NULL,
+    path TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    line INTEGER NOT NULL
+);
+CREATE INDEX kept_files_note ON kept_files(note);
+CREATE INDEX kept_files_path ON kept_files(path);
+CREATE TABLE citations (
+    note INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+    label TEXT NOT NULL,
+    raw TEXT NOT NULL,
+    author TEXT,
+    target TEXT,
+    url TEXT,
+    line INTEGER NOT NULL
+);
+CREATE INDEX citations_note ON citations(note);
 CREATE TABLE tags (note INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE, tag TEXT NOT NULL, key TEXT NOT NULL);
 CREATE INDEX tags_key ON tags(key);
 CREATE INDEX tags_note ON tags(note);
@@ -162,11 +193,14 @@ impl Index {
             .db
             .prepare("SELECT path, mtime, size, hash FROM notes")?;
         let rows = statement.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, Stamp {
-                mtime: row.get(1)?,
-                size: row.get(2)?,
-                hash: row.get(3)?,
-            }))
+            Ok((
+                row.get::<_, String>(0)?,
+                Stamp {
+                    mtime: row.get(1)?,
+                    size: row.get(2)?,
+                    hash: row.get(3)?,
+                },
+            ))
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -311,7 +345,7 @@ fn insert(tx: &Transaction, note: &Note, stamp: &Stamp) -> Result<i64, Error> {
     }
     {
         let mut statement = tx.prepare_cached(
-            "INSERT INTO links (note, target, target_key, target_name, anchor, display, kind, line, context) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO links (note, target, target_key, target_name, anchor, display, kind, property, embed_mode, line, context) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         )?;
         for link in &note.links {
             let key = text::key(&link.target);
@@ -324,8 +358,40 @@ fn insert(tx: &Transaction, note: &Note, stamp: &Stamp) -> Result<i64, Error> {
                 link.anchor,
                 link.display,
                 link.kind.as_str(),
+                link.property,
+                link.embed_mode.map(|mode| mode.as_str()),
                 link.line,
                 link.context,
+            ])?;
+        }
+    }
+    {
+        let mut statement = tx.prepare_cached(
+            "INSERT INTO kept_files (note, label, path, kind, line) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+        for file in &note.kept_files {
+            statement.execute(params![
+                id,
+                file.label,
+                file.path,
+                file.kind.as_str(),
+                file.line
+            ])?;
+        }
+    }
+    {
+        let mut statement = tx.prepare_cached(
+            "INSERT INTO citations (note, label, raw, author, target, url, line) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )?;
+        for citation in &note.citations {
+            statement.execute(params![
+                id,
+                citation.label,
+                citation.raw,
+                citation.author,
+                citation.target,
+                citation.url,
+                citation.line,
             ])?;
         }
     }

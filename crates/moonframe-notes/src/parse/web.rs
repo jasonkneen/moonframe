@@ -4,7 +4,7 @@
 //! math or HTML counts, and `%% comments %%` are masked as for the rest.
 
 use {
-    super::{Lines, analyse, body_start, url_span},
+    super::{Lines, analyse, url_span},
     std::ops::Range,
 };
 
@@ -24,7 +24,9 @@ pub(crate) struct WebLink {
 #[cfg_attr(not(feature = "provider"), allow(dead_code))]
 pub(crate) fn web_links(source: &str) -> Vec<WebLink> {
     let lines = Lines::new(source);
-    let (mask, structure, _) = analyse(source, &lines, body_start(source));
+    let fenced = super::frontmatter::find(source);
+    let body_start = fenced.as_ref().map_or(0, |fenced| fenced.body_start);
+    let (mask, structure, _) = analyse(source, &lines, fenced.as_ref(), body_start);
     let mut links: Vec<WebLink> = Vec::new();
     for link in structure.web {
         // A url in a link's text is part of that link.

@@ -61,6 +61,14 @@ use {
 /// How long without a keystroke before an edit is written.
 const QUIET: Duration = Duration::from_millis(500);
 
+/// How long after external edits stop before committing them as `External`.
+#[cfg(feature = "history")]
+const EXTERNAL_QUIET: Duration = Duration::from_secs(2);
+
+/// How long after vault changes stop before refreshing today's `## Changes` in the journal.
+#[cfg(feature = "history")]
+const JOURNAL_QUIET: Duration = Duration::from_secs(3);
+
 /// A whole scan now and then, in case the watcher missed something.
 const RESCAN: Duration = Duration::from_secs(300);
 
@@ -114,6 +122,10 @@ pub(crate) struct Provider {
     last_import: Option<String>,
     scanned: Option<Instant>,
     published: Option<String>,
+    #[cfg(feature = "history")]
+    external_dirty: Option<Instant>,
+    #[cfg(feature = "history")]
+    journal_dirty: Option<Instant>,
 }
 
 impl Provider {
@@ -185,7 +197,8 @@ impl Provider {
             "available": true,
             "vault": { "path": vault.root().display().to_string(), "name": vault.root().file_name().map(|name| name.to_string_lossy().into_owned()) },
             "status": if self.indexing { "indexing" } else { "ready" },
-            "counts": { "all": count(""), "notes": count("notes"), "wiki": count("wiki"), "raw": count("raw"), "journal": count("journal") },
+            "counts": { "all": count(""), "notes": count("notes"), "wiki": count("wiki"), "raw": count("raw"), "journal": count("journal"), "files": index.files(0, 1000).map(|f| f.len()).unwrap_or(0) },
+            "types": index.types(false).unwrap_or_default().into_iter().take(24).collect::<Vec<_>>(),
             "tags": index.tags().unwrap_or_default().into_iter().take(40).collect::<Vec<_>>(),
             "today": today,
             "today_path": format!("journal/{today}.md"),
@@ -325,7 +338,13 @@ impl Provider {
             }
             changed = true;
         }
-        changed |= self.flush(host, false);
+        if self.flush(host, false) {
+            changed = true;
+            #[cfg(feature = "history")]
+            {
+                self.journal_dirty = Some(Instant::now());
+            }
+        }
         // Past midnight: today's views (the journal, Today) move on.
         if self.day != self.today() {
             changed = true;
@@ -339,6 +358,39 @@ impl Provider {
                     continue;
                 }
                 if vault.refresh(path).is_ok() {
+                    changed = true;
+                    #[cfg(feature = "history")]
+                    {
+                        self.external_dirty = Some(Instant::now());
+                    }
+                }
+            }
+        }
+        #[cfg(feature = "history")]
+        if self
+            .external_dirty
+            .is_some_and(|at| at.elapsed() >= EXTERNAL_QUIET)
+            && let Some(vault) = &mut self.vault
+        {
+            self.external_dirty = None;
+            if vault.absorb_external().ok().flatten().is_some() {
+                changed = true;
+                self.journal_dirty = Some(Instant::now());
+            }
+        }
+        #[cfg(feature = "history")]
+        if self
+            .journal_dirty
+            .is_some_and(|at| at.elapsed() >= JOURNAL_QUIET)
+            && self.pending.is_empty()
+        {
+            self.journal_dirty = None;
+            let today = self.today();
+            if let Some(vault) = &mut self.vault {
+                if vault.absorb_external().ok().flatten().is_some() {
+                    changed = true;
+                }
+                if vault.sync_journal_day(&today).unwrap_or(false) {
                     changed = true;
                 }
             }
@@ -376,12 +428,15 @@ impl Provider {
                 .get(&key)
                 .is_some_and(|view| view.query == *watch);
             if !unchanged {
-                self.views.insert(key.clone(), View {
-                    owner: from.to_string(),
-                    id,
-                    query: watch.clone(),
-                    sent: None,
-                });
+                self.views.insert(
+                    key.clone(),
+                    View {
+                        owner: from.to_string(),
+                        id,
+                        query: watch.clone(),
+                        sent: None,
+                    },
+                );
             } else if message
                 .get("again")
                 .and_then(Value::as_bool)
@@ -477,10 +532,17 @@ impl Provider {
             return;
         };
         let answer = actions::act(vault, &message, &today);
+        let ok = answer.is_ok();
+        let is_journal_sync = message.get("journal_sync").is_some();
         let mut answer = match answer {
             Ok(answer) => answer,
             Err(problem) => json!({ "ok": false, "error": problem.to_string() }),
         };
+        #[cfg(feature = "history")]
+        if ok && !is_journal_sync {
+            self.journal_dirty = Some(Instant::now());
+        }
+        let _ = (ok, is_journal_sync);
         if let Some(object) = answer.as_object_mut() {
             object.insert("reply".to_string(), reply);
         }

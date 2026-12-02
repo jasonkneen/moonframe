@@ -87,13 +87,86 @@ pub(super) fn run(vault: &Vault, query: &Value, today: &str) -> Result<Value, Er
         "context" => {
             // Everything a side panel shows of one note, in one answer.
             let path = text(query, "path");
+            #[cfg(feature = "history")]
+            let (history, locks) = (
+                vault.node_history(&path, 30, None).unwrap_or_default(),
+                vault.node_locks(&path).unwrap_or_default(),
+            );
+            #[cfg(not(feature = "history"))]
+            let (history, locks) = (Vec::<Value>::new(), Value::Null);
             json!({
                 "path": path,
                 "info": index.info(&path)?,
                 "backlinks": index.backlinks(&path, 0, limit(query, 50))?,
                 "mentions": index.mentions(&path, 10)?,
                 "outgoing": index.outgoing(&path)?,
+                "relations_out": index.relations_out(&path)?,
+                "relations_in": index.relations_in(&path)?,
+                "embeds_in": index.embeds_of(&path, 20)?,
+                "citations": index.citations(&path)?,
+                "graph": index.local_graph(&path, 12)?,
+                "history": history,
+                "locks": locks,
             })
+        },
+        "types" => {
+            let include_days = query
+                .get("include_days")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            json!({ "rows": index.types(include_days)? })
+        },
+        "by_type" => {
+            let note_type = text(query, "type");
+            let order = if text(query, "order") == "title" {
+                Order::Title
+            } else {
+                Order::Modified
+            };
+            json!({
+                "type": note_type,
+                "rows": index.list_by_type(&note_type, order, offset, limit(query, 100))?,
+                "total": index.count_by_type(&note_type)?,
+                "offset": offset,
+            })
+        },
+        "relations" => {
+            let path = text(query, "path");
+            json!({
+                "path": path,
+                "out": index.relations_out(&path)?,
+                "incoming": index.relations_in(&path)?,
+            })
+        },
+        "graph" => {
+            let path = text(query, "path");
+            json!({ "graph": index.local_graph(&path, limit(query, 12))? })
+        },
+        "files" => {
+            json!({ "rows": index.files(offset, limit(query, 100))?, "offset": offset })
+        },
+        "embed" => {
+            let target = text(query, "target");
+            let from = text(query, "from");
+            let display = query.get("display").and_then(Value::as_str);
+            json!({ "embed": vault.resolve_embed(&target, &from, display)? })
+        },
+        #[cfg(feature = "history")]
+        "history" => {
+            let path = text(query, "path");
+            let before = query.get("before").and_then(Value::as_str);
+            json!({
+                "path": path,
+                "rows": vault.node_history(&path, limit(query, 50), before)?,
+                "locks": vault.node_locks(&path)?,
+            })
+        },
+        #[cfg(feature = "history")]
+        "diff" => {
+            let path = text(query, "path");
+            let from = text(query, "from");
+            let to = query.get("to").and_then(Value::as_str);
+            json!({ "diff": vault.node_diff(&path, &from, to)? })
         },
         "backlinks" => {
             json!({ "rows": index.backlinks(&text(query, "path"), offset, limit(query, 50))? })
@@ -125,7 +198,7 @@ pub(super) fn run(vault: &Vault, query: &Value, today: &str) -> Result<Value, Er
                 }
                 rows.push(day);
             }
-            json!({ "rows": rows })
+            json!({ "rows": rows, "standing": vault.standing_points(None)? })
         },
         other => return Err(Error::Invalid(format!("no view of kind {other:?}"))),
     })
@@ -234,15 +307,13 @@ mod tests {
                 .map(|row| row["date"].as_str().unwrap().to_string())
                 .collect()
         };
-        assert_eq!(dates("2026-11-28"), [
-            "2026-11-28",
-            "2026-11-20",
-            "2026-11-19"
-        ]);
-        assert_eq!(dates("2026-11-20"), [
-            "2026-11-20",
-            "2026-11-19",
-            "2026-11-18"
-        ]);
+        assert_eq!(
+            dates("2026-11-28"),
+            ["2026-11-28", "2026-11-20", "2026-11-19"]
+        );
+        assert_eq!(
+            dates("2026-11-20"),
+            ["2026-11-20", "2026-11-19", "2026-11-18"]
+        );
     }
 }

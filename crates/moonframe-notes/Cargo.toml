@@ -16,9 +16,11 @@ name = "commonplace"
 path = "src/bin/commonplace.rs"
 
 [features]
+default = ["history"]
+# Pure-Rust gitoxide (`gix`) per-node history, diffs, restore, and authorship locks.
+history = ["dep:gix"]
 # The `notes` native provider for Moonframe apps (Commonplace).
 provider = [
-  "dep:chrono",
   "dep:moonframe-core",
   "dep:moonframe-packages",
   "dep:moonframe-providers",
@@ -28,7 +30,8 @@ provider = [
 
 [dependencies]
 base64.workspace      = true
-chrono                = { optional = true, workspace = true }
+chrono.workspace      = true
+gix                   = { optional = true, workspace = true }
 markdown.workspace    = true
 moonframe-core        = { optional = true, workspace = true }
 moonframe-packages    = { optional = true, workspace = true }

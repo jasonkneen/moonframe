@@ -70,6 +70,8 @@ anstream = "1"
 anstyle  = "1"
 block2   = "0.6"
 futures  = "0.3"
+# Pure-Rust git history per note in moonframe-notes (no libgit2 C dependency).
+gix      = { default-features = false, features = ["index", "sha1"], version = "0.91" }
 gpui-kit = "=0.9.1"
 # Vector maps drawn on the GPU, for `map-vector`.
 gpui-maps = { default-features = false, version = "0.8.1" }
