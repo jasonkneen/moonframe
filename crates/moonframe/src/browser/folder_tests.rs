@@ -1,4 +1,4 @@
-use super::*;
+use {super::*, std::path::PathBuf};
 
 /// A folder app with a page, a script, a nested page, and a secret beside
 /// the folder that a link inside leads to.
@@ -12,7 +12,10 @@ fn app() -> (tempfile::TempDir, PathBuf) {
     fs::write(root.join("pages/a b.html"), "<p>spaced</p>").unwrap();
     fs::write(dir.path().join("secret.txt"), "secret").unwrap();
     #[cfg(unix)]
-    std::os::unix::fs::symlink(dir.path().join("secret.txt"), root.join("link.txt")).unwrap();
+    {
+        std::os::unix::fs::symlink(dir.path().join("secret.txt"), root.join("link.txt")).unwrap();
+        std::os::unix::fs::symlink(dir.path(), root.join("dirlink")).unwrap();
+    }
     (dir, root)
 }
 
@@ -34,12 +37,18 @@ fn the_folder_answers_its_own_files_and_nothing_else() {
         "/%2e%2e/secret.txt",
         "/..%2fsecret.txt",
         "/link.txt",
+        "/dirlink/secret.txt",
         "/missing.html",
         "/pages%00.html",
         "/%zz",
     ] {
         assert_eq!(get(outside).status, 404, "{outside}");
     }
+    let head = respond(&root, "HEAD", "/");
+    assert_eq!(
+        (head.status, head.mime, head.body.as_slice()),
+        (200, "text/html; charset=utf-8", b"".as_slice())
+    );
     assert_eq!(respond(&root, "POST", "/").status, 405);
 }
 

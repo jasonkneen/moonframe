@@ -42,6 +42,37 @@ fn each_mod_keeps_its_own_storage_file_however_its_name_is_written() {
         .map(|key| file("notes", key).to_string_lossy().to_ascii_lowercase())
         .collect();
     assert_eq!(folded_keys.len(), keys.len(), "{folded_keys:?}");
+    // Long uppercase instance names hash to a bounded component and still save.
+    let long_a = format!(
+        "{}:{}/{}#{}",
+        "A".repeat(48),
+        "B".repeat(48),
+        "C".repeat(24),
+        "D".repeat(64)
+    );
+    let long_b = format!(
+        "{}:{}/{}#{}",
+        "A".repeat(48),
+        "B".repeat(48),
+        "C".repeat(24),
+        "E".repeat(64)
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path_a = storage_file(dir.path(), &long_a, "board");
+    let path_b = storage_file(dir.path(), &long_b, "board");
+    assert_ne!(path_a, path_b);
+    let component = path_a
+        .parent()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(component.starts_with('_'));
+    assert!(component.len() <= MAX_COMPONENT, "{component}");
+    let stored = Stored::from([("kept".to_owned(), "yes".to_owned())]);
+    save(&path_a, &stored).unwrap();
+    assert_eq!(load(&path_a), stored);
 }
 
 #[test]

@@ -284,6 +284,7 @@ notify.workspace              = true
 rust-embed.workspace          = true
 serde.workspace               = true
 serde_json.workspace          = true
+sha2.workspace                = true
 tempfile.workspace            = true
 tokio-maps                    = { features = ["rt-multi-thread"], optional = true, package = "tokio", version = "1" }
 toml.workspace                = true

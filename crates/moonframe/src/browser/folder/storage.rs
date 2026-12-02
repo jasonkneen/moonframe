@@ -11,14 +11,17 @@
 //! thread of the page's own reads and saves it at most every
 //! [`SETTLE`], so a page writing in a loop costs the window nothing.
 
-use std::{
-    collections::{BTreeMap, HashMap},
-    fmt::Write as _,
-    fs,
-    io::Write as _,
-    path::{Path, PathBuf},
-    sync::{Arc, Condvar, LazyLock, Mutex, PoisonError, Weak},
-    time::{Duration, Instant},
+use {
+    sha2::{Digest as _, Sha256},
+    std::{
+        collections::{BTreeMap, HashMap},
+        fmt::Write as _,
+        fs,
+        io::Write as _,
+        path::{Path, PathBuf},
+        sync::{Arc, Condvar, LazyLock, Mutex, PoisonError, Weak},
+        time::{Duration, Instant},
+    },
 };
 
 /// What a page keeps in its `localStorage`.
@@ -361,17 +364,32 @@ pub(crate) fn reported(body: &str) -> Option<Stored> {
     (size <= MAX_STORAGE).then_some(report.storage)
 }
 
-/// Encodes `text` into a single path component that is reversible and
-/// collision-free even on case-insensitive filesystems (APFS, NTFS):
-/// lowercase ASCII letters, digits and `-` stay as-is; uppercase ASCII
-/// letters and every other byte are percent-encoded (`%XX`).
+/// Longest direct encoded path component; longer ones switch to a fixed-length
+/// SHA-256 digest (`_<64 hex>`) so long mod/instance names never exceed
+/// filesystem component limits (255 bytes on APFS, ext4 and NTFS).
+const MAX_COMPONENT: usize = 128;
+
+/// Encodes `text` into a single path component that is bounded, reversible for
+/// short names, and collision-resistant even on case-insensitive filesystems
+/// (APFS, NTFS): lowercase ASCII letters, digits and `-` stay as-is; uppercase
+/// ASCII letters and every other byte are percent-encoded (`%XX`). Components
+/// exceeding [`MAX_COMPONENT`] bytes hash to `_<sha256-hex>`, which cannot
+/// collide with any direct encoding because `_` is always percent-encoded.
 fn encode_name(text: &str) -> String {
-    let mut name = String::with_capacity(text.len());
+    let mut name = String::with_capacity(text.len().min(MAX_COMPONENT));
     for byte in text.bytes() {
         if byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' {
             name.push(char::from(byte));
         } else {
             let _ = write!(name, "%{byte:02X}");
+        }
+        if name.len() > MAX_COMPONENT {
+            let mut hashed = String::with_capacity(65);
+            hashed.push('_');
+            for byte in Sha256::digest(text.as_bytes()) {
+                let _ = write!(hashed, "{byte:02x}");
+            }
+            return hashed;
         }
     }
     name

@@ -31,8 +31,10 @@
 pub(crate) mod storage;
 
 use std::{
+    ffi::OsString,
     fs,
-    path::{Component, Path, PathBuf},
+    io::Read as _,
+    path::{Component, Path},
     sync::{
         Mutex, PoisonError,
         atomic::{AtomicU8, Ordering},
@@ -223,16 +225,24 @@ pub(crate) fn respond(root: &Path, method: &str, path: &str) -> Answer {
             ..missing()
         };
     }
-    let Some(file) = file(root, path) else {
+    let Some((file, mime)) = open_file(root, path) else {
         return missing();
     };
-    match fs::read(&file) {
-        Ok(body) => Answer {
+    if method == "HEAD" {
+        return Answer {
             status: 200,
-            mime: mime(&file),
-            body,
-        },
-        Err(_) => missing(),
+            mime,
+            body: Vec::new(),
+        };
+    }
+    let mut body = Vec::new();
+    if file.take(MAX_FILE + 1).read_to_end(&mut body).is_err() || body.len() as u64 > MAX_FILE {
+        return missing();
+    }
+    Answer {
+        status: 200,
+        mime,
+        body,
     }
 }
 
@@ -240,7 +250,7 @@ pub(crate) fn respond(root: &Path, method: &str, path: &str) -> Answer {
 /// a page of it beginning with what its storage holds.
 pub(crate) fn serve(root: &Path, keeper: &storage::Keeper, method: &str, path: &str) -> Answer {
     let mut answer = respond(root, method, path);
-    if answer.status == 200 && answer.mime.starts_with("text/html") {
+    if method != "HEAD" && answer.status == 200 && answer.mime.starts_with("text/html") {
         answer.body = storage::seeded(&answer.body, &keeper.current());
     }
     answer
@@ -257,29 +267,101 @@ pub(crate) fn headers() -> [(&'static str, String); 4] {
     ]
 }
 
-/// The file `path` of an address names in `root`: none when it leads out
-/// of the folder, even through a link, or is no file. A folder's own
-/// address is its `index.html`.
-pub(crate) fn file(root: &Path, path: &str) -> Option<PathBuf> {
+/// Normal path components decoded from `path`; none when it contains `..`,
+/// backslashes, Windows prefixes, NUL bytes, or invalid `%xx` escapes.
+fn components(path: &str) -> Option<Vec<OsString>> {
     let path = decode(path)?;
-    let mut inside = PathBuf::new();
+    if path.contains('\\') {
+        return None;
+    }
+    let mut parts = Vec::new();
     for part in Path::new(&path).components() {
         match part {
-            Component::Normal(part) => inside.push(part),
+            Component::Normal(part) => parts.push(part.to_os_string()),
             Component::RootDir | Component::CurDir => {},
             Component::ParentDir | Component::Prefix(_) => return None,
         }
     }
-    if path.contains('\\') {
+    Some(parts)
+}
+
+/// Opens the file `path` names inside `root` without following any symlink
+/// inside `root`, returning the opened handle and its MIME type. Walking
+/// component-by-component with `openat(..., O_NOFOLLOW)` prevents a symlink
+/// swapped in between check and read from escaping `root`.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn open_file(root: &Path, path: &str) -> Option<(fs::File, &'static str)> {
+    use rustix::fs::{self as rfs, FileType, Mode, OFlags};
+
+    let parts = components(path)?;
+    let mut fd = rfs::open(
+        root,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let mut last_name: Option<OsString> = None;
+    for (index, part) in parts.iter().enumerate() {
+        let is_last = index + 1 == parts.len();
+        let mut flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        if !is_last {
+            flags |= OFlags::DIRECTORY;
+        }
+        fd = rfs::openat(&fd, part.as_os_str(), flags, Mode::empty()).ok()?;
+        last_name = Some(part.clone());
+    }
+    let mut stat = rfs::fstat(&fd).ok()?;
+    if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
+        fd = rfs::openat(
+            &fd,
+            "index.html",
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+        )
+        .ok()?;
+        stat = rfs::fstat(&fd).ok()?;
+        last_name = Some(OsString::from("index.html"));
+    }
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
         return None;
     }
-    let root = root.canonicalize().ok()?;
-    let mut found = root.join(&inside).canonicalize().ok()?;
-    if found.is_dir() {
-        found = found.join("index.html").canonicalize().ok()?;
+    let size = u64::try_from(stat.st_size).ok()?;
+    if size > MAX_FILE {
+        return None;
     }
-    let meta = found.metadata().ok()?;
-    (found.starts_with(&root) && meta.is_file() && meta.len() <= MAX_FILE).then_some(found)
+    let mime = mime(Path::new(last_name.as_deref()?));
+    Some((fs::File::from(fd), mime))
+}
+
+/// Opens the file `path` names inside `root` once, refusing symlinks and
+/// checking metadata on the opened handle.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn open_file(root: &Path, path: &str) -> Option<(fs::File, &'static str)> {
+    let parts = components(path)?;
+    let root = root.canonicalize().ok()?;
+    let mut current = root.clone();
+    for part in parts {
+        current.push(part);
+        if current.symlink_metadata().ok()?.file_type().is_symlink() {
+            return None;
+        }
+    }
+    if current.is_dir() {
+        current.push("index.html");
+        if current.symlink_metadata().ok()?.file_type().is_symlink() {
+            return None;
+        }
+    }
+    let found = current.canonicalize().ok()?;
+    if !found.starts_with(&root) {
+        return None;
+    }
+    let opened = fs::File::open(&found).ok()?;
+    let meta = opened.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_FILE {
+        return None;
+    }
+    Some((opened, mime(&found)))
 }
 
 /// `path` with its `%xx` escapes undone; none for one that is not UTF-8 or
