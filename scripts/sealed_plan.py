@@ -34,6 +34,7 @@ FEATURES = set(NATIVES.values()) | {
     "map",
     "markdown",
     "math",
+    "messaging",
     "prose",
     "restart",
     "share",

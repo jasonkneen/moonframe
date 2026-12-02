@@ -36,6 +36,7 @@ const APPS = [
   ["folio","Folio","a quiet place to write, with focus mode"],
   ["orbit","Orbit","a task workspace with connected boards, lists, calendars and timelines"],
   ["chorus","Chorus","a team chat with channels, threads and voice huddles","Needs Python 3, on macOS or Linux."],
+  ["relay","Relay","a private 1-to-1 messenger with voice notes, maps, safety numbers and calls","Needs Python 3, on macOS or Linux."],
   ["commonplace","Commonplace","a second brain of notes, sources and a wiki an LLM keeps, in markdown","Its agent chat needs Claude Code, Codex or Gemini, signed in."],
 ];
 // The apps that ship on their own (a [release] table in their moonframe.toml),

@@ -174,7 +174,7 @@ restart = ["moonframe-providers/restart"]
 # `contact-header`, `safety-number`, `invite-card` and `qr-code`): without
 # it they are left out of `use` and the gallery. Off by default; the
 # starter turns it on.
-messaging = []
+messaging = ["chat-ui-embeds", "chat-ui-messages"]
 # A sealed executable uses staged resources instead of the full toolbox.
 sealed = ["moonframe-packages/sealed"]
 # The `history` native provider (`app.history`): the coding-agent CLI's
