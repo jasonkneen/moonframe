@@ -397,8 +397,8 @@ impl Motion {
                     // of the stack never tells where it was before.
                     let now = handle.offset();
                     handle.set_offset(gpui_kit::point(
-                        x.map_or(now.x, |x| -gpui_kit::px(x)),
-                        y.map_or(now.y, |y| -gpui_kit::px(y)),
+                        x.map_or(now.x, |x| -crate::zoom::px(x)),
+                        y.map_or(now.y, |y| -crate::zoom::px(y)),
                     ));
                     Some(Rc::new(Pending::at(*x, *y)))
                 },

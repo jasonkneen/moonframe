@@ -28,6 +28,8 @@ pub(crate) struct ModWindow {
     name: String,
     titlebar: Titlebar,
     focus: FocusHandle,
+    /// The zoom `app.window` was last told at.
+    zoomed: f32,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -108,6 +110,7 @@ impl ModWindow {
                     name,
                     titlebar: sizing.titlebar,
                     focus,
+                    zoomed: crate::zoom::scale(),
                 };
                 this.sync_window(window, cx);
                 this
@@ -128,6 +131,11 @@ impl ModWindow {
 
 impl Render for ModWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // At another zoom the window's size reads otherwise.
+        if self.zoomed != crate::zoom::scale() {
+            self.zoomed = crate::zoom::scale();
+            self.sync_window(window, cx);
+        }
         let name = self.name.clone();
         let (content, animating) = self
             .app

@@ -167,8 +167,8 @@ pub(super) fn predict(
     let key = format!("{window:?}/{path}");
     let heights = &list.row_height;
     let built = Built::of(list);
-    let height = f32::from(handle.bounds().size.height);
-    let was = (-f32::from(handle.offset().y)).max(0.0);
+    let height = crate::zoom::unscaled(handle.bounds().size.height);
+    let was = crate::zoom::unscaled(-handle.offset().y).max(0.0);
     KEPT.with_borrow(|kept| {
         let entry = kept.get(&key).filter(|entry| entry.id == list.id);
         let (mut scrolled, anchor_delta) = resolve_anchor(
@@ -250,8 +250,8 @@ pub(super) fn place(
     let now = Instant::now();
     let heights = &list.row_height;
     let built = Built::of(list);
-    let height = f32::from(handle.bounds().size.height);
-    let was = (-f32::from(handle.offset().y)).max(0.0);
+    let height = crate::zoom::unscaled(handle.bounds().size.height);
+    let was = crate::zoom::unscaled(-handle.offset().y).max(0.0);
     let placed = KEPT.with_borrow_mut(|kept| {
         kept.retain(|_, entry| {
             entry
@@ -297,7 +297,7 @@ pub(super) fn place(
         }
     });
     if (placed.scrolled - was).abs() > SLACK {
-        handle.set_offset(point(handle.offset().x, px(-placed.scrolled)));
+        handle.set_offset(point(handle.offset().x, crate::zoom::px(-placed.scrolled)));
     }
     placed
 }

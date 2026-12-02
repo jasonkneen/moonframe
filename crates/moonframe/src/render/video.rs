@@ -38,10 +38,10 @@ impl<'w> Draw<'w> for Video {
             (None, None) => frame = frame.size_full().flex_1(),
             (width, height) => {
                 if let Some(width) = width {
-                    frame = frame.w(px(width));
+                    frame = frame.w(crate::zoom::px(width));
                 }
                 if let Some(height) = height {
-                    frame = frame.h(px(height));
+                    frame = frame.h(crate::zoom::px(height));
                 }
             },
         }

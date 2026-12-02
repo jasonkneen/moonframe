@@ -357,8 +357,8 @@ fn restore(key: &str, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App)
     let current = state.read(cx).sizes().clone();
     // A `reset` on either side comes before either starting size.
     let chosen = back.into_iter().flatten().find_map(|sizes| match sizes {
-        (Some(before), _) => Some((index, px(before))),
-        (None, Some(after)) => Some((index + 1, px(after))),
+        (Some(before), _) => Some((index, crate::zoom::px(before))),
+        (None, Some(after)) => Some((index + 1, crate::zoom::px(after))),
         (None, None) => None,
     });
     let (pane, size) =

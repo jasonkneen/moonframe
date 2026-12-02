@@ -913,6 +913,29 @@ end
 return ui.row { table.unpack(buttons) }
 ```
 
+- `app:zoom`, `msg` `{ scale = 1.25 }`: the page zoom of every window, 0.8
+  to 2 (1 is 100%), as a settings page's "Page size" sets it. It is kept
+  across launches (`zoom` in `settings.toml`) and views read it as
+  `app.zoom`. Text, gpui-component controls (their sizes are in rems,
+  which follow the text size) and every length a mod or the stylesheet
+  gives (padding, gaps, sizes, offsets, corners, shadows, font sizes) grow
+  with it; the app's own fixed chrome (Inspect, toasts, dividers) keeps its
+  pixels. What the app tells a mod about sizes and places stays in the
+  mod's own pixels at any zoom: `measure`, list scrolling and `range`,
+  pointer moves, pane sizes, a picture's box, and `app.window.width` and
+  `height` (narrower when zoomed in, as a page's are). GPUI only; Rune
+  ignores it.
+
+```lua
+-- in view(state, app): page size, smaller and larger in steps of 10%
+local percent = math.round(app.zoom * 100)
+return ui.row {
+	ui.button { "−", to = "app:zoom", msg = { scale = math.max(80, percent - 10) / 100 } },
+	ui.text { `{percent}%` },
+	ui.button { "+", to = "app:zoom", msg = { scale = math.min(200, percent + 10) / 100 } },
+}
+```
+
 - `app:theme`, `msg` `{ light = "<theme>", dark = "<theme>" }` (either or
   both): the theme light windows show and the one dark windows show, each
   kept across launches for the app and profile and applied as the

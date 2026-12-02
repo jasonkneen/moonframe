@@ -100,6 +100,7 @@ mod video;
 mod video;
 mod view_access;
 mod web_page;
+mod zoom;
 
 #[cfg(feature = "tokio")]
 pub use moonframe_providers::AsyncHostCapability;

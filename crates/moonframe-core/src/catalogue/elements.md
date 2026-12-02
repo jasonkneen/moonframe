@@ -240,6 +240,10 @@ macOS, ctrl elsewhere) then a key, joined by `-`.
   clears it on screen. `region = "main"` reads a region's mods instead;
   neither, only the selection. `max` cuts each (64,000 characters): what
   an assistant sends with a question.
+- **Page zoom:** `{ to = "app:zoom", msg = { scale = 1.25 } }` zooms
+  every window, 0.8 to 2, kept across launches and read as `app.zoom`:
+  text, controls and every length a mod gives grow; what the app tells
+  mods about sizes stays in their own pixels.
 - **Text edits:** `{ to = "app:edit", msg = { field = "notes", wrap = {
   "**", "**" } } }` edits the mod's `ui.input` with that `id` around its
   selection, keeping undo and focus: `wrap` puts the two around it (or

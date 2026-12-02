@@ -1,8 +1,9 @@
 //! Applying core styles to GPUI elements, as methods that chain like GPUI's
 //! own: `div().look(&look, theme).placed(&frame, &look.base, theme)`.
 
+// Every length here is a mod's or the stylesheet's, at the page zoom.
 use {
-    crate::color::ThemeColor,
+    crate::{color::ThemeColor, zoom::px},
     gpui_kit::{
         component::{
             Theme,
