@@ -333,35 +333,74 @@ fn open_file(root: &Path, path: &str) -> Option<(fs::File, &'static str)> {
     Some((fs::File::from(fd), mime))
 }
 
-/// Opens the file `path` names inside `root` once, refusing symlinks and
-/// checking metadata on the opened handle.
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+/// Opens the file `path` names inside `root` once, then checks the opened
+/// handle's canonical final path (`GetFinalPathNameByHandleW`) against `root`
+/// and checks metadata on that same handle so no concurrent junction or
+/// symlink swap can escape `root`.
+#[cfg(windows)]
+#[allow(
+    unsafe_code,
+    reason = "querying the canonical path of an opened file handle; see SAFETY"
+)]
 fn open_file(root: &Path, path: &str) -> Option<(fs::File, &'static str)> {
+    use std::{
+        ffi::c_void,
+        os::windows::{ffi::OsStringExt as _, io::AsRawHandle as _},
+        path::PathBuf,
+        ptr,
+    };
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFinalPathNameByHandleW(
+            file: *mut c_void,
+            path: *mut u16,
+            path_len: u32,
+            flags: u32,
+        ) -> u32;
+    }
+
+    fn final_path(file: &fs::File) -> Option<PathBuf> {
+        let handle = file.as_raw_handle();
+        // SAFETY: `file` is a live handle; null/0 queries the required UTF-16
+        // buffer length including the trailing NUL.
+        let needed = unsafe { GetFinalPathNameByHandleW(handle, ptr::null_mut(), 0, 0) };
+        if needed == 0 {
+            return None;
+        }
+        let mut buf = vec![0u16; usize::try_from(needed).ok()?];
+        // SAFETY: `buf` has `needed` writable UTF-16 code units.
+        let written = unsafe { GetFinalPathNameByHandleW(handle, buf.as_mut_ptr(), needed, 0) };
+        if written == 0 || written >= needed {
+            return None;
+        }
+        let len = usize::try_from(written).ok()?;
+        Some(PathBuf::from(OsString::from_wide(&buf[..len])))
+    }
+
     let parts = components(path)?;
     let root = root.canonicalize().ok()?;
-    let mut current = root.clone();
+    let mut candidate = root.clone();
     for part in parts {
-        current.push(part);
-        if current.symlink_metadata().ok()?.file_type().is_symlink() {
-            return None;
-        }
+        candidate.push(part);
     }
-    if current.is_dir() {
-        current.push("index.html");
-        if current.symlink_metadata().ok()?.file_type().is_symlink() {
-            return None;
-        }
-    }
-    let found = current.canonicalize().ok()?;
-    if !found.starts_with(&root) {
+    let opened = fs::File::open(&candidate)
+        .or_else(|_| fs::File::open(candidate.join("index.html")))
+        .ok()?;
+    let resolved = final_path(&opened)?;
+    if !resolved.starts_with(&root) {
         return None;
     }
-    let opened = fs::File::open(&found).ok()?;
     let meta = opened.metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_FILE {
         return None;
     }
-    Some((opened, mime(&found)))
+    Some((opened, mime(&resolved)))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+fn open_file(_: &Path, _: &str) -> Option<(fs::File, &'static str)> {
+    None
 }
 
 /// `path` with its `%xx` escapes undone; none for one that is not UTF-8 or
