@@ -1,5 +1,12 @@
 use super::*;
 
+/// An absolute folder on any platform: Windows wants a drive.
+const NOTES: &str = if cfg!(windows) {
+    "C:/tmp/snap/notes"
+} else {
+    "/tmp/snap/notes"
+};
+
 fn map(pairs: &[(&str, Data)]) -> Data {
     Data::Map(
         pairs
@@ -12,7 +19,7 @@ fn map(pairs: &[(&str, Data)]) -> Data {
 #[test]
 fn a_folder_opens_with_scratch_state_a_title_and_a_close_message() {
     let asked = window(&map(&[
-        ("open", Data::from("/tmp/snap/notes")),
+        ("open", Data::from(NOTES)),
         ("state", Data::from("scratch")),
         ("title", Data::from("Notes (trying)")),
         ("closed", Data::from("tried")),
@@ -21,7 +28,7 @@ fn a_folder_opens_with_scratch_state_a_title_and_a_close_message() {
     assert_eq!(
         asked,
         Ok(WindowRequest::Scratch(ScratchWindow {
-            folder: PathBuf::from("/tmp/snap/notes"),
+            folder: PathBuf::from(NOTES),
             title: Some("Notes (trying)".to_owned()),
             send: Some(Data::from("start")),
             place: None,
@@ -35,19 +42,19 @@ fn a_folder_opens_with_scratch_state_a_title_and_a_close_message() {
 fn a_folder_needs_scratch_state_and_its_keys_need_a_folder() {
     for (msg, said) in [
         (
-            map(&[("open", Data::from("/tmp/snap/notes"))]),
+            map(&[("open", Data::from(NOTES))]),
             "state = \"scratch\"",
         ),
         (
             map(&[
-                ("open", Data::from("/tmp/snap/notes")),
+                ("open", Data::from(NOTES)),
                 ("state", Data::from("kept")),
             ]),
             "state = \"scratch\"",
         ),
         (
             map(&[
-                ("open", Data::from("/tmp/snap/notes")),
+                ("open", Data::from(NOTES)),
                 ("state", Data::from("scratch")),
                 ("title", Data::from("")),
             ]),
