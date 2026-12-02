@@ -97,7 +97,7 @@ pub(crate) fn standing_points_in(
     })
 }
 
-#[cfg(feature = "history")]
+#[cfg(all(feature = "history", feature = "provider"))]
 pub(crate) use history_journal::build_journal_sync;
 
 #[cfg(feature = "history")]
@@ -113,6 +113,7 @@ mod history_journal {
     };
 
     const NAMES_SHOWN: usize = 3;
+    const LOG_PAGE: usize = 500;
 
     impl Vault {
         /// Synthesizes a concise summary of vault changes that occurred on `date` (`YYYY-MM-DD`).
@@ -160,7 +161,7 @@ mod history_journal {
         history: &crate::History,
         date: &str,
     ) -> Result<DaySummary, Error> {
-        let entries = history.log_all(500, None)?;
+        let entries = log_through_day(history, date)?;
         let day_path = format!("journal/{date}.md");
 
         let mut captured: Vec<String> = Vec::new();
@@ -250,6 +251,54 @@ mod history_journal {
         })
     }
 
+    /// Vault log, newest first, paged back until it reaches commits older than `date`.
+    fn log_through_day(
+        history: &crate::History,
+        date: &str,
+    ) -> Result<Vec<crate::history::HistoryEntry>, Error> {
+        let mut all: Vec<crate::history::HistoryEntry> = Vec::new();
+        loop {
+            let before = all.last().map(|entry| entry.oid.clone());
+            let page = history.log_all(LOG_PAGE, before.as_deref())?;
+            let done =
+                page.len() < LOG_PAGE || page.iter().any(|e| local_day(e.at_ms).as_str() < date);
+            all.extend(page);
+            if done {
+                return Ok(all);
+            }
+        }
+    }
+
+    /// Lines of the `## Changes` section as the journal last wrote them, to tell
+    /// what a person has changed since.
+    fn generated_changes(history: &crate::History, day_path: &str) -> Vec<String> {
+        let Ok(entries) = history.log_path(day_path, 50, None) else {
+            return Vec::new();
+        };
+        let Some(entry) = entries
+            .iter()
+            .find(|e| e.actor == Some(Actor::Seed) && e.message.starts_with("Journal for "))
+        else {
+            return Vec::new();
+        };
+        let Ok(Some(text)) = history.read(&entry.oid, day_path) else {
+            return Vec::new();
+        };
+        parse::split_blocks(&text)
+            .into_iter()
+            .filter(in_changes)
+            .map(|b| b.text)
+            .collect()
+    }
+
+    fn in_changes(block: &parse::DocumentBlock) -> bool {
+        block
+            .section
+            .as_deref()
+            .is_some_and(|s| parse::section_key(s) == parse::section_key(DAY_CHANGES))
+            && block.kind != parse::BlockKind::Heading
+    }
+
     pub(crate) fn build_journal_sync(
         history: &crate::History,
         day_path: &str,
@@ -261,21 +310,21 @@ mod history_journal {
             return Ok(None);
         }
 
-        // Preserve any anchored blocks inside `## Changes` that a human edited.
+        // Preserve what a person wrote in `## Changes`: anchored blocks they locked,
+        // and any block the journal did not itself write last time.
         let mut preserved: Vec<String> = Vec::new();
-        if !current.is_empty()
-            && let Ok(locks) = history.locks(day_path)
-        {
+        if !current.is_empty() {
+            let locks = history.locks(day_path).ok();
+            let generated = generated_changes(history, day_path);
             for block in parse::split_blocks(current) {
-                if block
-                    .section
+                if !in_changes(&block) {
+                    continue;
+                }
+                let locked = block
+                    .anchor
                     .as_deref()
-                    .is_some_and(|s| parse::section_key(s) == parse::section_key(DAY_CHANGES))
-                    && block
-                        .anchor
-                        .as_deref()
-                        .is_some_and(|id| locks.is_block_locked(id))
-                {
+                    .is_some_and(|id| locks.as_ref().is_some_and(|l| l.is_block_locked(id)));
+                if locked || !generated.contains(&block.text) {
                     preserved.push(block.text);
                 }
             }

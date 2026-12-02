@@ -37,6 +37,7 @@ provider = [
 base64.workspace      = true
 chrono.workspace      = true
 gix                   = { optional = true, workspace = true }
+ignore                = "0.4"
 markdown.workspace    = true
 moonframe-core        = { optional = true, workspace = true }
 moonframe-packages    = { optional = true, workspace = true }

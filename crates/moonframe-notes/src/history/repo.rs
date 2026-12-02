@@ -140,6 +140,17 @@ pub(super) fn blob_at(repo: &Repository, commit_id: ObjectId, rel_path: &str) ->
     Some(blob.data.to_vec())
 }
 
+/// Every file path in `commit_id`'s tree.
+pub(super) fn paths_at(repo: &Repository, commit_id: ObjectId) -> Result<Vec<String>, Error> {
+    let tree = repo
+        .find_commit(commit_id)
+        .map_err(|e| Error::Invalid(format!("git commit: {e}")))?
+        .tree_id()
+        .map_err(|e| Error::Invalid(format!("git tree: {e}")))?
+        .detach();
+    Ok(flatten_tree(repo, tree)?.into_keys().collect())
+}
+
 /// Returns the `(blob_oid, mode)` of `rel_path` inside `commit_id`'s tree.
 pub(super) fn entry_oid_at(
     repo: &Repository,
@@ -162,9 +173,15 @@ pub(super) fn commit_disk_paths(
     at_secs: i64,
 ) -> Result<Option<String>, Error> {
     let mut updates: BTreeMap<String, Option<ObjectId>> = BTreeMap::new();
+    let ignore = IgnoreRules::load(root);
+    let head = head_commit_id(repo);
     for raw in paths {
         let rel = raw.trim().trim_start_matches('/');
         if rel.is_empty() || !is_trackable_path(rel) {
+            continue;
+        }
+        // Ignored files stay out of history, unless history already tracks them.
+        if ignore.is_ignored(rel) && head.and_then(|h| entry_oid_at(repo, h, rel)).is_none() {
             continue;
         }
         let disk = root.join(rel);
@@ -183,6 +200,7 @@ pub(super) fn commit_disk_paths(
         return Ok(None);
     }
 
+    let staged = staged_entries(repo, &updates);
     let parent = head_commit_id(repo);
     let base_tree = parent
         .and_then(|oid| repo.find_commit(oid).ok())
@@ -210,7 +228,7 @@ pub(super) fn commit_disk_paths(
         .map_err(|e| Error::Invalid(format!("git commit: {e}")))?
         .detach();
 
-    sync_index(repo, new_tree)?;
+    sync_index(repo, new_tree, &staged)?;
     Ok(Some(commit_id.to_string()))
 }
 
@@ -505,11 +523,67 @@ fn flatten_rec(
     Ok(())
 }
 
-/// Syncs `.git/index` to match `tree_id` so external `git status` sees a clean worktree.
-fn sync_index(repo: &Repository, tree_id: ObjectId) -> Result<(), Error> {
+type StagedEntry = (
+    gix::index::entry::Stat,
+    ObjectId,
+    gix::index::entry::Flags,
+    gix::index::entry::Mode,
+);
+
+/// Stage-0 index entries of paths this commit does not touch, so their staged
+/// state survives the index rewrite.
+fn staged_entries(
+    repo: &Repository,
+    updates: &BTreeMap<String, Option<ObjectId>>,
+) -> BTreeMap<String, StagedEntry> {
+    let mut out = BTreeMap::new();
+    let Ok(index) = repo.open_index() else {
+        return out;
+    };
+    for entry in index.entries() {
+        if entry.stage_raw() != 0 {
+            continue;
+        }
+        let path = entry.path(&index).to_str_lossy().into_owned();
+        if !updates.contains_key(&path) {
+            out.insert(path, (entry.stat, entry.id, entry.flags, entry.mode));
+        }
+    }
+    out
+}
+
+/// Syncs `.git/index` to match `tree_id` so external `git status` sees a clean
+/// worktree, keeping entries a user staged for paths this commit left alone.
+fn sync_index(
+    repo: &Repository,
+    tree_id: ObjectId,
+    staged: &BTreeMap<String, StagedEntry>,
+) -> Result<(), Error> {
     let mut index = repo
         .index_from_tree(&tree_id)
         .map_err(|e| Error::Invalid(format!("git index_from_tree: {e}")))?;
+    let mut pushed = false;
+    for (path, (stat, id, flags, mode)) in staged {
+        let key = path.as_bytes().as_bstr();
+        match index.entry_index_by_path_and_stage(key, gix::index::entry::Stage::Unconflicted) {
+            Some(i) => {
+                let entry = &mut index.entries_mut()[i];
+                if entry.id != *id {
+                    entry.id = *id;
+                    entry.stat = *stat;
+                    entry.flags = *flags;
+                    entry.mode = *mode;
+                }
+            },
+            None => {
+                index.dangerously_push_entry(*stat, *id, *flags, *mode, key);
+                pushed = true;
+            },
+        }
+    }
+    if pushed {
+        index.sort_entries();
+    }
     index
         .write(gix::index::write::Options::default(), Default::default())
         .map_err(|e| Error::Invalid(format!("git index write: {e}")))?;
@@ -541,7 +615,60 @@ pub(super) fn is_trackable_path(rel: &str) -> bool {
     true
 }
 
+/// The vault's `.gitignore` and `.git/info/exclude`, plus nested `.gitignore` files.
+struct IgnoreRules {
+    root: PathBuf,
+    root_rules: ignore::gitignore::Gitignore,
+}
+
+impl IgnoreRules {
+    fn load(root: &Path) -> Self {
+        let mut builder = ignore::gitignore::GitignoreBuilder::new(root);
+        let _ = builder.add(root.join(".git").join("info").join("exclude"));
+        let _ = builder.add(root.join(".gitignore"));
+        Self {
+            root: root.to_path_buf(),
+            root_rules: builder
+                .build()
+                .unwrap_or_else(|_| ignore::gitignore::Gitignore::empty()),
+        }
+    }
+
+    /// Whether `rel` (or any parent folder) is excluded by an ignore file.
+    fn is_ignored(&self, rel: &str) -> bool {
+        let path = self.root.join(rel);
+        if self
+            .root_rules
+            .matched_path_or_any_parents(&path, false)
+            .is_ignore()
+        {
+            return true;
+        }
+        // Nested `.gitignore` files in the folders above `rel`.
+        let mut dir = self.root.clone();
+        let parts: Vec<&str> = rel.split('/').collect();
+        for part in &parts[..parts.len().saturating_sub(1)] {
+            dir.push(part);
+            let nested = dir.join(".gitignore");
+            if !nested.is_file() {
+                continue;
+            }
+            let mut builder = ignore::gitignore::GitignoreBuilder::new(&dir);
+            if builder.add(&nested).is_some() {
+                continue;
+            }
+            if let Ok(rules) = builder.build()
+                && rules.matched_path_or_any_parents(&path, false).is_ignore()
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 fn collect_trackable_paths(root: &Path) -> Vec<String> {
+    let ignore = IgnoreRules::load(root);
     let mut out = Vec::new();
     if root.join(".gitignore").is_file() {
         out.push(".gitignore".to_string());
@@ -569,7 +696,7 @@ fn collect_trackable_paths(root: &Path) -> Vec<String> {
         let Some(rel) = scan::relative(root, entry.path()) else {
             continue;
         };
-        if is_trackable_path(&rel) {
+        if is_trackable_path(&rel) && !ignore.is_ignored(&rel) {
             out.push(rel);
         }
     }

@@ -119,6 +119,14 @@ impl Vault {
         self.write(path, &updated, Some(&current), stamp)
     }
 
+    /// Locks for `path` after committing any edit made outside Moonbase, so a
+    /// person's fresh change (Obsidian, Vim) is already protected when checked.
+    #[cfg(feature = "history")]
+    fn fresh_locks(&mut self, path: &str) -> Result<crate::history::Locks, Error> {
+        self.absorb_external()?;
+        self.node_locks(path)
+    }
+
     /// Lock-aware property update for a specific actor: refuses to overwrite a
     /// human-locked property when `!actor.is_human()`.
     #[cfg(feature = "history")]
@@ -130,10 +138,37 @@ impl Vault {
         stamp: &str,
         actor: crate::history::Actor,
     ) -> Result<Saved, Error> {
-        if !actor.is_human() && self.node_locks(path)?.is_property_locked(key) {
-            return Err(Error::Locked(format!("property {key:?} in {path}")));
-        }
-        let current = self.read(path)?;
+        let current = if actor.is_human() {
+            self.read(path)?
+        } else {
+            let locks = self.fresh_locks(path)?;
+            if locks.is_property_locked(key) {
+                return Err(Error::Locked(format!("property {key:?} in {path}")));
+            }
+            let current = self.read(path)?;
+            // Link lists lock entry by entry: a whole-value write may neither drop
+            // a link a human kept nor bring back one they refused.
+            let before = parse(path, &current)
+                .props
+                .get(key)
+                .map(parse::property_link_targets)
+                .unwrap_or_default();
+            let after = parse::property_link_targets(value);
+            let wanted =
+                |list: &[String], t: &str| list.iter().any(|x| text::key(x) == text::key(t));
+            let dropped = before
+                .iter()
+                .find(|t| !wanted(&after, t) && locks.is_link_kept(key, t));
+            let revived = after
+                .iter()
+                .find(|t| !wanted(&before, t) && locks.is_link_refused(key, t));
+            if let Some(target) = dropped.or(revived) {
+                return Err(Error::Locked(format!(
+                    "relation {key:?} -> {target:?} in {path}"
+                )));
+            }
+            current
+        };
         let updated = parse::set_property(&current, key, value)?;
         let message = format!("Update {key} in {}", text::stem(path));
         self.write_as(path, &updated, Some(&current), stamp, actor, &message)
@@ -151,7 +186,7 @@ impl Vault {
         actor: crate::history::Actor,
     ) -> Result<Saved, Error> {
         if !actor.is_human() {
-            let locks = self.node_locks(path)?;
+            let locks = self.fresh_locks(path)?;
             if locks.is_property_locked(property) || locks.is_link_refused(property, target) {
                 return Err(Error::Locked(format!(
                     "relation {property:?} -> {target:?} in {path}"
@@ -176,7 +211,7 @@ impl Vault {
         actor: crate::history::Actor,
     ) -> Result<Saved, Error> {
         if !actor.is_human() {
-            let locks = self.node_locks(path)?;
+            let locks = self.fresh_locks(path)?;
             if locks.is_property_locked(property) || locks.is_link_kept(property, target) {
                 return Err(Error::Locked(format!(
                     "relation {property:?} -> {target:?} in {path}"
@@ -200,7 +235,7 @@ impl Vault {
         stamp: &str,
         actor: crate::history::Actor,
     ) -> Result<Saved, Error> {
-        if !actor.is_human() && self.node_locks(path)?.is_block_locked(anchor) {
+        if !actor.is_human() && self.fresh_locks(path)?.is_block_locked(anchor) {
             return Err(Error::Locked(format!("block ^{anchor} in {path}")));
         }
         let current = self.read(path)?;
@@ -219,7 +254,7 @@ impl Vault {
         stamp: &str,
         actor: crate::history::Actor,
     ) -> Result<Saved, Error> {
-        if !actor.is_human() && self.node_locks(path)?.is_block_locked(anchor) {
+        if !actor.is_human() && self.fresh_locks(path)?.is_block_locked(anchor) {
             return Err(Error::Locked(format!("block ^{anchor} in {path}")));
         }
         let current = self.read(path)?;
@@ -264,7 +299,7 @@ impl Vault {
         stamp: &str,
     ) -> Result<Option<Saved>, Error> {
         let current = self.read(src_path)?;
-        let Some(updated) = link_mention_text(&self.index, &current, target_path)? else {
+        let Some(updated) = link_mention_text(&self.index, src_path, &current, target_path)? else {
             return Ok(None);
         };
         let saved = self.write(src_path, &updated, Some(&current), stamp)?;
@@ -303,11 +338,22 @@ impl Vault {
 
 pub(crate) fn link_mention_text(
     index: &Index,
+    src_path: &str,
     current: &str,
     target_path: &str,
 ) -> Result<Option<String>, Error> {
     let Some(info) = index.info(target_path)? else {
         return Err(Error::NotFound(target_path.to_string()));
+    };
+    // `[[Title]]` is only right when it resolves to the target from here; when a
+    // nearer note shares the title, link by the target's path instead.
+    let name = if index.resolve_path(&info.title, src_path)?.as_deref() == Some(target_path) {
+        info.title.clone()
+    } else {
+        target_path
+            .strip_suffix(".md")
+            .unwrap_or(target_path)
+            .to_string()
     };
     let mut candidates = vec![info.title.clone()];
     candidates.extend(info.aliases);
@@ -326,11 +372,10 @@ pub(crate) fn link_mention_text(
             let abs_start = body_start + rel_start;
             let abs_end = body_start + rel_end;
             let matched = &current[abs_start..abs_end];
-            let replacement = if matched.eq_ignore_ascii_case(&info.title) && matched == info.title
-            {
-                format!("[[{}]]", info.title)
+            let replacement = if name == matched {
+                format!("[[{name}]]")
             } else {
-                format!("[[{}|{}]]", info.title, matched)
+                format!("[[{name}|{matched}]]")
             };
             let mut updated = String::with_capacity(current.len() + replacement.len());
             updated.push_str(&current[..abs_start]);

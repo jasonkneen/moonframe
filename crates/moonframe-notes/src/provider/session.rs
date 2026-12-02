@@ -18,7 +18,7 @@ use {
     crate::{
         Error, Index, IndexWriter, IngestedSource, Renamed, Saved, SectionRenamed,
         StoredAttachment, attachments, create_note_file, ops, parse, prepare_vault_root, read_note,
-        rename, scan, stem, trash_note_file, vault_file,
+        rename, scan, trash_note_file, vault_file,
         write::{self, Journal},
     },
     moonframe_providers::{Handle, Origin},
@@ -33,6 +33,9 @@ use {
         time::Duration,
     },
 };
+
+#[cfg(feature = "history")]
+use crate::stem;
 
 /// Bounded wait for worker and writer shutdown when closing a vault.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(250);
@@ -300,7 +303,7 @@ impl VaultSession {
             .as_ref()
             .ok_or_else(|| Error::Invalid("vault session closed".to_string()))?;
         let current = self.read(src_path)?;
-        let Some(updated) = ops::link_mention_text(index, &current, target_path)? else {
+        let Some(updated) = ops::link_mention_text(index, src_path, &current, target_path)? else {
             return Ok(None);
         };
         let saved = self.write(src_path, &updated, Some(&current), stamp)?;

@@ -11,7 +11,7 @@ use {
     serde_json::{Value, json},
     std::{
         fs,
-        path::Path,
+        path::{Path, PathBuf},
         sync::{Arc, Mutex},
     },
 };
@@ -472,7 +472,7 @@ pub(super) fn act(vault: &mut impl VaultOps, message: &Value, today: &str) -> Re
         return Ok(json!({ "action": "restore", "ok": true, "path": path, "saved": saved }));
     }
     if let Some(ingest) = message.get("ingest") {
-        let file_path = Path::new(text(ingest, "file_path"));
+        let file_path = &importable_file(vault.root(), text(ingest, "file_path"))?;
         let bytes = fs::read(file_path)?;
         let name = file_path
             .file_name()
@@ -487,7 +487,7 @@ pub(super) fn act(vault: &mut impl VaultOps, message: &Value, today: &str) -> Re
         );
     }
     if let Some(attach) = message.get("attach") {
-        let file_path = Path::new(text(attach, "file_path"));
+        let file_path = &importable_file(vault.root(), text(attach, "file_path"))?;
         let bytes = fs::read(file_path)?;
         let name = file_path
             .file_name()
@@ -511,6 +511,28 @@ pub(super) fn act(vault: &mut impl VaultOps, message: &Value, today: &str) -> Re
     Err(Error::Invalid(format!(
         "not something the notes provider does: {message}"
     )))
+}
+
+/// Resolves `raw` to a regular file inside the vault, outside hidden folders.
+/// Imports read bytes on the caller's behalf, so they never reach host files
+/// beyond the vault (SSH keys, tokens, other apps' state).
+fn importable_file(root: &Path, raw: &str) -> Result<PathBuf, Error> {
+    let refuse = || Error::Invalid(format!("{raw} is not a file inside the vault"));
+    let root = fs::canonicalize(root)?;
+    let candidate = if Path::new(raw).is_absolute() {
+        PathBuf::from(raw)
+    } else {
+        root.join(raw)
+    };
+    let file = fs::canonicalize(candidate).map_err(|_| refuse())?;
+    let rel = file.strip_prefix(&root).map_err(|_| refuse())?;
+    let hidden = rel
+        .components()
+        .any(|part| part.as_os_str().to_string_lossy().starts_with('.'));
+    if hidden || !file.is_file() {
+        return Err(refuse());
+    }
+    Ok(file)
 }
 
 fn read_or_empty(vault: &impl VaultOps, path: &str) -> Result<String, Error> {

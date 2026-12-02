@@ -61,9 +61,47 @@ pub fn section_key(title: &str) -> String {
     title.nfkc().collect::<String>().trim().to_lowercase()
 }
 
+/// `%% ... %%` comment ranges outside fenced code, whose headings are not structure.
+fn hidden_comments(source: &str) -> Vec<Range<usize>> {
+    if !source.contains("%%") {
+        return Vec::new();
+    }
+    let lines = Lines::new(source);
+    let mut code = inline::Mask::default();
+    let mut line_no = 1;
+    while line_no <= lines.count() {
+        let Some(fence) = fence_marker(lines.text(source, line_no)) else {
+            line_no += 1;
+            continue;
+        };
+        let start = lines.start(line_no);
+        let mut end_line = line_no;
+        line_no += 1;
+        while line_no <= lines.count() {
+            end_line = line_no;
+            line_no += 1;
+            if closes_fence(lines.text(source, end_line), fence) {
+                break;
+            }
+        }
+        code.add(start..line_end_offset(source, &lines, end_line));
+    }
+    code.seal();
+    inline::comments(source, &code)
+}
+
 /// Splits `source`'s body (after frontmatter) into logical Markdown blocks.
 pub fn split_blocks(source: &str) -> Vec<DocumentBlock> {
     let lines = Lines::new(source);
+    let comments = hidden_comments(source);
+    let hidden = |offset: usize| comments.iter().any(|range| range.contains(&offset));
+    let heading_at = |line_no: u32| {
+        let raw = lines.text(source, line_no);
+        if hidden(lines.start(line_no)) {
+            return None;
+        }
+        parse_atx_heading(raw)
+    };
     let start_offset = frontmatter::find(source).map_or(0, |fenced| fenced.body_start);
     let mut blocks = Vec::new();
     let mut current_section: Option<String> = None;
@@ -102,9 +140,20 @@ pub fn split_blocks(source: &str) -> Vec<DocumentBlock> {
                     break;
                 }
             }
+            // A code block's anchor sits on its own line after the closing fence.
+            let mut anchor = None;
+            if line_no <= total {
+                let next = lines.text(source, line_no);
+                if next.trim_start().starts_with('^')
+                    && let Some(id) = inline::anchor(next)
+                {
+                    anchor = Some(id.to_string());
+                    end_line = line_no;
+                    line_no += 1;
+                }
+            }
             let block_end = line_end_offset(source, &lines, end_line);
             let text = source[block_start..block_end].to_string();
-            let anchor = inline::anchor(lines.text(source, end_line)).map(str::to_string);
             blocks.push(DocumentBlock {
                 kind: BlockKind::Code,
                 anchor,
@@ -117,7 +166,7 @@ pub fn split_blocks(source: &str) -> Vec<DocumentBlock> {
         }
 
         // ATX heading.
-        if let Some((level, title)) = parse_atx_heading(raw) {
+        if let Some((level, title)) = heading_at(line_no) {
             let block_end = line_end_offset(source, &lines, line_no);
             let anchor = inline::anchor(raw).map(str::to_string);
             let clean_title = match &anchor {
@@ -259,7 +308,7 @@ pub fn split_blocks(source: &str) -> Vec<DocumentBlock> {
             let next_trimmed = next.trim();
             if next_trimmed.is_empty()
                 || fence_marker(next).is_some()
-                || parse_atx_heading(next).is_some()
+                || heading_at(line_no).is_some()
                 || is_footnote_def(next)
                 || next_trimmed.starts_with('>')
                 || is_list_line(next)
@@ -380,7 +429,7 @@ pub fn ensure_block_anchor(source: &str, line: u32) -> Result<(String, String), 
     let id = new_block_id(&taken);
     let mut out = String::with_capacity(source.len() + id.len() + 2);
     out.push_str(&source[..target.range.end]);
-    out.push_str(&format!(" ^{id}"));
+    out.push_str(&anchor_suffix(&target.text, &id, newline_of(source)));
     out.push_str(&source[target.range.end..]);
     Ok((out, id))
 }
@@ -397,7 +446,7 @@ pub fn append_block(
     let body = markdown.trim();
     let block = match anchor {
         Some(id) if inline::anchor(body.lines().last().unwrap_or("")).is_none() => {
-            format!("{body} ^{id}")
+            format!("{body}{}", anchor_suffix(body, id, newline_of(source)))
         },
         _ => body.to_string(),
     };
@@ -454,7 +503,10 @@ pub fn replace_block(source: &str, anchor: &str, markdown: &str) -> Result<Strin
     let replacement = if inline::anchor(trimmed.lines().last().unwrap_or("")) == Some(anchor) {
         trimmed.to_string()
     } else {
-        format!("{trimmed} ^{anchor}")
+        format!(
+            "{trimmed}{}",
+            anchor_suffix(trimmed, anchor, newline_of(source))
+        )
     };
     let mut out = String::with_capacity(source.len() + replacement.len());
     out.push_str(&source[..target.range.start]);
@@ -554,6 +606,19 @@ pub fn rename_section_heading(
     out.push_str(&replacement);
     out.push_str(&source[line_end..]);
     Some(out)
+}
+
+/// What to append to `block` to anchor it: ` ^id` ending its last line, or, after
+/// a fenced code block (where text on the closing fence would unclose it), `^id` on its own line.
+fn anchor_suffix(block: &str, id: &str, nl: &str) -> String {
+    let last = block.lines().last().unwrap_or("");
+    let first = block.lines().next().unwrap_or("");
+    match (fence_marker(first), fence_marker(last)) {
+        (Some(open), Some(_)) if block.lines().count() > 1 && closes_fence(last, open) => {
+            format!("{nl}^{id}")
+        },
+        _ => format!(" ^{id}"),
+    }
 }
 
 fn newline_of(source: &str) -> &'static str {
@@ -716,5 +781,30 @@ mod tests {
         let renamed = rename_section_heading(&replaced, "Notes", "Log").unwrap();
         assert!(renamed.contains("## Log"));
         assert!(!renamed.contains("## Notes"));
+    }
+
+    #[test]
+    fn code_block_anchors_sit_on_their_own_line() {
+        let doc = "## Code\n\n```rust\nfn main() {}\n```\n\nAfter the code.\n";
+        let (with_id, id) = ensure_block_anchor(doc, 4).unwrap();
+        assert!(with_id.contains(&format!("```\n^{id}\n")), "{with_id}");
+        let blocks = split_blocks(&with_id);
+        let code = blocks.iter().find(|b| b.kind == BlockKind::Code).unwrap();
+        assert_eq!(code.anchor.as_deref(), Some(id.as_str()));
+        assert!(blocks.iter().any(|b| b.text == "After the code."));
+
+        let replaced = replace_block(&with_id, &id, "```\nnew\n```").unwrap();
+        assert!(replaced.contains(&format!("```\n^{id}")));
+        assert!(replaced.contains("After the code."));
+    }
+
+    #[test]
+    fn headings_inside_comments_are_not_sections() {
+        let doc = "## Real\n\nText.\n\n%%\n## Changes\n%%\n\nHuman text.\n";
+        let titles: Vec<String> = sections(doc).into_iter().map(|s| s.title).collect();
+        assert_eq!(titles, vec!["Real"]);
+        let updated = replace_section(doc, "Changes", "Generated.");
+        assert!(updated.contains("Human text."));
+        assert!(updated.contains("%%\n## Changes\n%%"));
     }
 }

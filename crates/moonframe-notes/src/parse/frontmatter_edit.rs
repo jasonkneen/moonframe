@@ -22,7 +22,7 @@ pub(crate) fn property_links(fenced: &Fenced<'_>) -> Vec<(String, WikiSpan)> {
         let stripped = line.trim_end_matches(['\n', '\r']);
         let trimmed = stripped.trim();
         if !trimmed.is_empty() && !trimmed.starts_with('#') {
-            if !stripped.starts_with([' ', '\t']) {
+            if !stripped.starts_with([' ', '\t']) && !is_list_item(stripped) {
                 current_key = parse_top_key(stripped).map(|(key, _)| key.to_string());
             }
             if let Some(key) = &current_key {
@@ -268,9 +268,11 @@ fn key_span(yaml: &str, wanted: &str) -> Option<(usize, usize)> {
     let mut found_start: Option<usize> = None;
     for line in yaml.split_inclusive('\n') {
         let stripped = line.trim_end_matches(['\n', '\r']);
+        // An unindented `- item` continues the key above it.
         let is_top = !stripped.is_empty()
             && !stripped.starts_with([' ', '\t'])
-            && !stripped.starts_with('#');
+            && !stripped.starts_with('#')
+            && !is_list_item(stripped);
         if let Some(start) = found_start {
             if is_top || stripped.starts_with('#') {
                 return Some((start, offset));
@@ -283,8 +285,20 @@ fn key_span(yaml: &str, wanted: &str) -> Option<(usize, usize)> {
     found_start.map(|start| (start, yaml.len()))
 }
 
+/// A YAML block-sequence entry (`- value`), which YAML allows unindented under its key.
+fn is_list_item(line: &str) -> bool {
+    line == "-" || line.starts_with("- ") || line.starts_with("-\t")
+}
+
 fn parse_top_key(line: &str) -> Option<(&str, &str)> {
-    let (key, rest) = line.split_once(':')?;
+    let (key, rest) = match line.strip_prefix(['"', '\'']) {
+        Some(quoted) => {
+            let quote = &line[..1];
+            let (key, rest) = quoted.split_once(quote)?;
+            (key, rest.strip_prefix(':')?)
+        },
+        None => line.split_once(':')?,
+    };
     let key = key.trim();
     if key.is_empty() || key.starts_with('#') {
         return None;
@@ -411,5 +425,26 @@ mod tests {
             ("related", "One"),
             ("related", "Two")
         ]);
+    }
+
+    #[test]
+    fn unindented_lists_and_quoted_keys_edit_whole() {
+        let doc = "---\nrelated:\n- \"[[Alice]]\"\n- \"[[Bob]]\"\n\"type\": project\n---\nBody\n";
+        let fenced = find(doc).unwrap();
+        let keys: Vec<_> = property_links(&fenced)
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(keys, vec!["related", "related"]);
+
+        let set = set_property(doc, "related", &Value::String("[[Carol]]".into())).unwrap();
+        assert!(!set.contains("Alice") && set.contains("Carol"));
+        assert!(validate_yaml(find(&set).unwrap().yaml).is_ok());
+        let gone = remove_property(doc, "related").unwrap();
+        assert!(!gone.contains("Bob") && gone.contains("project"));
+
+        let typed = set_property(doc, "type", &Value::String("note".into())).unwrap();
+        assert_eq!(typed.matches("type").count(), 1);
+        assert!(!remove_property(doc, "type").unwrap().contains("type"));
     }
 }

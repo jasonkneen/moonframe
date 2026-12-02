@@ -344,17 +344,57 @@ impl History {
         from_oid: &str,
         to_oid: Option<&str>,
     ) -> Result<NodeDiff, Error> {
-        let from_text = self.read(from_oid, path)?.unwrap_or_default();
-        let (to_label, to_text) = match to_oid {
-            Some(oid) => (oid.to_string(), self.read(oid, path)?.unwrap_or_default()),
-            None => (
-                "working".to_string(),
-                std::fs::read_to_string(self.root.join(path)).unwrap_or_default(),
-            ),
+        let file = crate::vault_file(&self.root, path)?;
+        let repo = self.open_repo()?;
+        let working = || std::fs::read_to_string(&file).unwrap_or_default();
+        let mut from_text = self.read(from_oid, path)?;
+        let (to_label, mut to_text) = match to_oid {
+            Some(oid) => (oid.to_string(), self.read(oid, path)?),
+            None => ("working".to_string(), Some(working())),
         };
+        // A renamed note has no blob at its current path in older commits:
+        // follow it by its frontmatter `id:`.
+        let id = to_text
+            .iter()
+            .chain(from_text.iter())
+            .find_map(|text| crate::parse(path, text).id);
+        if let Some(id) = id {
+            if from_text.is_none() {
+                from_text = self.read_by_id(&repo, from_oid, &id)?;
+            }
+            if to_text.is_none()
+                && let Some(oid) = to_oid
+            {
+                to_text = self.read_by_id(&repo, oid, &id)?;
+            }
+        }
+        let (from_text, to_text) = (from_text.unwrap_or_default(), to_text.unwrap_or_default());
         Ok(log::diff_texts(
             path, from_oid, &to_label, &from_text, &to_text,
         ))
+    }
+
+    /// The text of the note carrying frontmatter `id` at commit `oid`, wherever it lived then.
+    fn read_by_id(
+        &self,
+        repo: &gix::Repository,
+        oid: &str,
+        id: &str,
+    ) -> Result<Option<String>, Error> {
+        let commit = gix::ObjectId::from_hex(oid.as_bytes())
+            .map_err(|error| Error::Invalid(format!("invalid oid {oid}: {error}")))?;
+        for path in repo::paths_at(repo, commit)? {
+            if !crate::is_note(&path) {
+                continue;
+            }
+            if let Some(bytes) = repo::blob_at(repo, commit, &path) {
+                let text = String::from_utf8_lossy(&bytes).into_owned();
+                if crate::parse(&path, &text).id.as_deref() == Some(id) {
+                    return Ok(Some(text));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// Walks up to `depth` commits of `path` to attribute blocks, properties,
