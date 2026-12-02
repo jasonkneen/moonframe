@@ -24,7 +24,7 @@ pub(crate) struct Scratch {
 
 impl Scratch {
     /// Where its throwaway state is.
-    #[cfg(test)]
+    #[cfg(all(test, unix, feature = "markdown"))]
     pub(crate) fn state(&self) -> &Path {
         self._state.path()
     }
