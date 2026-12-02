@@ -15,9 +15,16 @@ use {
 pub(crate) struct BlockPick {
     pub(crate) asker: String,
     pub(crate) request: PickBlock,
+    /// The window it picks in.
+    pub(crate) window: WindowId,
     pub(crate) hovered: Option<Hovered>,
     /// 0 for the block whole, else the part inside it ↓ stepped to.
     pub(crate) step: usize,
+    /// Where the pointer was last.
+    pub(crate) at: Option<Point<Pixels>>,
+    /// Enter came while the document's blocks were still being read: it
+    /// takes the block once they are.
+    pub(crate) taking: bool,
 }
 
 /// What the pointer frames.
@@ -38,10 +45,18 @@ enum What {
 }
 
 impl Hovered {
-    /// The block under `point` in what the last frame `recorded`.
-    pub(crate) fn at(recorded: &[Placed], point: Point<Pixels>, cx: &App) -> Option<Self> {
+    /// The block under `point` in what the last frame of `window`
+    /// `recorded`. A document whose blocks are not known yet runs `ready`
+    /// once they are, to look again.
+    pub(crate) fn at(
+        window: WindowId,
+        recorded: &[Placed],
+        point: Point<Pixels>,
+        cx: &App,
+        ready: impl FnOnce(&mut App) + 'static,
+    ) -> Option<Self> {
         #[cfg(not(feature = "markdown"))]
-        let _ = cx;
+        let _ = (window, cx, ready);
         let placed = aim::lineage(recorded, point)
             .into_iter()
             .find(|placed| placed.crumb.block.is_some())?;
@@ -56,7 +71,7 @@ impl Hovered {
             Pickable::Text(text) => (placed.visible, placed.corners, What::Text(text.clone())),
             #[cfg(feature = "markdown")]
             Pickable::Markdown => {
-                let block = markdown_blocks::block_at(&placed.path, point, cx)?;
+                let block = markdown_blocks::block_at(window, &placed.path, point, cx, ready)?;
                 let bounds = block.bounds.intersect(&placed.visible);
                 (bounds, Corners::default(), What::Markdown(block))
             },
@@ -120,34 +135,36 @@ impl Hovered {
         }
     }
 
-    /// Highlights step `step` of it in its document (nothing for a text,
-    /// or for none).
-    pub(crate) fn show(hovered: Option<&Self>, step: usize, cx: &mut App) {
+    /// Highlights step `step` of it in its document in `window` (nothing
+    /// for a text, or for none).
+    pub(crate) fn show(window: WindowId, hovered: Option<&Self>, step: usize, cx: &mut App) {
         #[cfg(feature = "markdown")]
         {
             let block = hovered.and_then(|hovered| match &hovered.what {
                 What::Markdown(block) => Some(block),
                 What::Text(_) => None,
             });
-            markdown_blocks::show(block, step, cx);
+            markdown_blocks::show(window, block, step, cx);
         }
         #[cfg(not(feature = "markdown"))]
-        let _ = (hovered, step, cx);
+        let _ = (window, hovered, step, cx);
     }
 }
 
-/// A pick begins: documents say where their blocks are.
-pub(crate) fn begin() {
+/// A pick begins in `window`: its documents say where their blocks are.
+pub(crate) fn begin(window: WindowId) {
     #[cfg(feature = "markdown")]
-    markdown_blocks::begin();
+    markdown_blocks::begin(window);
+    #[cfg(not(feature = "markdown"))]
+    let _ = window;
 }
 
-/// A pick ends: documents go back to how they were drawn.
-pub(crate) fn end(cx: &mut App) {
+/// The pick in `window` ends: its documents go back to how they were drawn.
+pub(crate) fn end(window: WindowId, cx: &mut App) {
     #[cfg(feature = "markdown")]
-    markdown_blocks::end(cx);
+    markdown_blocks::end(window, cx);
     #[cfg(not(feature = "markdown"))]
-    let _ = cx;
+    let _ = (window, cx);
 }
 
 #[cfg(test)]
@@ -156,7 +173,7 @@ mod tests {
     use {
         super::{Hovered, Pickable, Placed},
         crate::inspect::Crumb,
-        gpui_kit::{Bounds, Corners, TestAppContext, point, px, size},
+        gpui_kit::{Bounds, Corners, TestAppContext, WindowId, point, px, size},
         std::rc::Rc,
     };
 
@@ -192,18 +209,17 @@ mod tests {
             ),
             placed("notes/1", None, Some("notes"), 20.),
         ];
+        let window = WindowId::from(1);
         cx.update(|cx| {
-            let hovered = Hovered::at(&recorded, point(px(10.), px(5.)), cx).unwrap();
+            let at = |y| Hovered::at(window, &recorded, point(px(10.), px(y)), cx, |_| {});
+            let hovered = at(5.).unwrap();
             assert_eq!(hovered.steps(), 1);
             let picked = hovered.picked(0).unwrap();
             assert_eq!(
                 (picked.kind, picked.text.as_str(), picked.owner.as_str()),
                 ("text", "Ship the acme release", "notes")
             );
-            assert!(
-                Hovered::at(&recorded, point(px(10.), px(25.)), cx).is_none(),
-                "a node with no text to take"
-            );
+            assert!(at(25.).is_none(), "a node with no text to take");
         });
     }
 }

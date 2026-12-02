@@ -71,7 +71,7 @@ impl<'w> Draw<'w> for Markdown {
             Vec::new()
         };
         let shown = selection::Shown::default();
-        picking::note(&place.path, &shown);
+        picking::note(painter.window, &place.path, &shown);
         let watch = selection::watch(shown.clone(), place.owner, cx);
         let document = Document {
             shown,

@@ -13,8 +13,9 @@ use {
         *,
     },
     std::{
-        cell::{Cell, RefCell},
-        collections::HashMap,
+        cell::RefCell,
+        collections::{HashMap, HashSet},
+        hash::{DefaultHasher, Hash, Hasher},
         ops::Range,
         rc::Rc,
     },
@@ -34,62 +35,87 @@ struct Piece {
 /// Each top-level block of a document: the block itself, then its parts.
 type Pieces = Rc<Vec<Vec<Piece>>>;
 
-thread_local! {
-    /// Whether a block pick is under way.
-    static ACTIVE: Cell<bool> = const { Cell::new(false) };
-    /// Each document drawn while picking, by its element path.
-    static SHOWN: RefCell<HashMap<String, Shown>> = RefCell::default();
+/// How many sources stay split, for a pointer moving between documents.
+const KEPT: usize = 8;
+/// How deep ↓ steps: a list in a list in a quote is a few; a source nested
+/// far deeper is a mod's mistake, or worse.
+const DEEPEST: usize = 32;
+
+/// A block pick under way in one window.
+#[derive(Default)]
+struct Picking {
+    /// Each document drawn, by its element path.
+    shown: HashMap<String, Shown>,
     /// The height each document that does not scroll had when the pick
-    /// began, kept by its view state while its blocks are a list.
-    static HEIGHTS: RefCell<HashMap<EntityId, Pixels>> = RefCell::default();
+    /// began, by its view state, while its blocks are a list.
+    heights: HashMap<EntityId, Pixels>,
     /// The part highlighted, as a range of its document's rendered text.
-    static PICKED: RefCell<Option<(WeakEntity<TextViewState>, Range<usize>)>> =
-        const { RefCell::new(None) };
-    /// The last source split into blocks, which the pointer moves over
-    /// many times.
-    static PARSED: RefCell<Option<(String, Pieces)>> = const { RefCell::new(None) };
+    picked: Option<(WeakEntity<TextViewState>, Range<usize>)>,
 }
 
-/// A pick begins: documents note where they are from the next frame on.
-pub(crate) fn begin() {
-    ACTIVE.set(true);
-    SHOWN.with_borrow_mut(HashMap::clear);
-    HEIGHTS.with_borrow_mut(HashMap::clear);
+/// Sources split into blocks, off the window's thread.
+#[derive(Default)]
+struct Split {
+    /// The latest last.
+    done: Vec<(String, Pieces)>,
+    /// Being split, by the source's hash.
+    pending: HashSet<u64>,
 }
 
-/// A pick ends: documents go back to how they were drawn.
-pub(crate) fn end(cx: &mut App) {
-    ACTIVE.set(false);
-    SHOWN.with_borrow_mut(HashMap::clear);
-    HEIGHTS.with_borrow_mut(HashMap::clear);
-    PARSED.set(None);
-    show(None, 0, cx);
+thread_local! {
+    static PICKS: RefCell<HashMap<WindowId, Picking>> = RefCell::default();
+    static SPLIT: RefCell<Split> = RefCell::default();
 }
 
-/// Notes the document at `path`, while picking.
-pub(super) fn note(path: &str, shown: &Shown) {
-    if ACTIVE.get() {
-        SHOWN.with_borrow_mut(|documents| documents.insert(path.to_owned(), shown.clone()));
+/// A pick begins in `window`: its documents note where they are from the
+/// next frame on.
+pub(crate) fn begin(window: WindowId) {
+    PICKS.with_borrow_mut(|picks| picks.insert(window, Picking::default()));
+}
+
+/// The pick in `window` ends: its documents go back to how they were drawn.
+pub(crate) fn end(window: WindowId, cx: &mut App) {
+    let picked = PICKS.with_borrow_mut(|picks| {
+        let picked = picks.remove(&window).and_then(|picking| picking.picked);
+        if picks.is_empty() {
+            SPLIT.set(Split::default());
+        }
+        picked
+    });
+    if let Some(state) = picked.and_then(|(state, _)| state.upgrade()) {
+        state.update(cx, |_, cx| cx.notify());
     }
 }
 
-/// The range of `state`'s rendered text the pick highlights.
-pub(super) fn highlighted(state: EntityId) -> Option<Range<usize>> {
-    PICKED.with_borrow(|picked| {
-        picked
-            .as_ref()
-            .filter(|(shown, _)| shown.entity_id() == state)
-            .map(|(_, range)| range.clone())
+/// Notes the document at `path`, in a window picking.
+pub(super) fn note(window: Option<WindowId>, path: &str, shown: &Shown) {
+    let Some(window) = window else {
+        return;
+    };
+    PICKS.with_borrow_mut(|picks| {
+        if let Some(picking) = picks.get_mut(&window) {
+            picking.shown.insert(path.to_owned(), shown.clone());
+        }
+    });
+}
+
+/// The range of `state`'s rendered text the pick in `window` highlights.
+pub(super) fn highlighted(window: WindowId, state: EntityId) -> Option<Range<usize>> {
+    PICKS.with_borrow(|picks| {
+        let (shown, range) = picks.get(&window)?.picked.as_ref()?;
+        (shown.entity_id() == state).then(|| range.clone())
     })
 }
 
-/// While picking, the height a document that does not scroll lays its
-/// blocks out in as a list: the height it had when the pick began.
-pub(super) fn listed_height(state: &Entity<TextViewState>, cx: &App) -> Option<Pixels> {
-    if !ACTIVE.get() {
-        return None;
-    }
-    HEIGHTS.with_borrow_mut(|heights| {
+/// While `window` picks, the height a document that does not scroll lays
+/// its blocks out in as a list: the height it had when the pick began.
+pub(super) fn listed_height(
+    window: WindowId,
+    state: &Entity<TextViewState>,
+    cx: &App,
+) -> Option<Pixels> {
+    PICKS.with_borrow_mut(|picks| {
+        let heights = &mut picks.get_mut(&window)?.heights;
         if let Some(height) = heights.get(&state.entity_id()) {
             return Some(*height);
         }
@@ -152,14 +178,22 @@ impl Part {
     }
 }
 
-/// The top-level block of the document at `path` drawn under `point`.
-pub(crate) fn block_at(path: &str, point: Point<Pixels>, cx: &App) -> Option<Block> {
-    let shown = SHOWN.with_borrow(|documents| documents.get(path).cloned())?;
+/// The top-level block of the document at `path` in `window` drawn under
+/// `point`. A source not split yet is split off the window's thread, and
+/// `ready` runs once it is, to look again.
+pub(crate) fn block_at(
+    window: WindowId,
+    path: &str,
+    point: Point<Pixels>,
+    cx: &App,
+    ready: impl FnOnce(&mut App) + 'static,
+) -> Option<Block> {
+    let shown = PICKS.with_borrow(|picks| picks.get(&window)?.shown.get(path).cloned())?;
     let state = shown.borrow().clone()?;
     let view = state.upgrade()?;
     let view = view.read(cx);
     let rendered = view.rendered_text();
-    let blocks = parsed(rendered.source());
+    let blocks = split(rendered.source(), cx, ready)?;
     let list = view.list_state();
     let top = list.logical_scroll_top().item_ix;
     let (index, bounds) = (top..blocks.len().min(list.item_count()))
@@ -177,25 +211,27 @@ pub(crate) fn block_at(path: &str, point: Point<Pixels>, cx: &App) -> Option<Blo
     })
 }
 
-/// Highlights part `step` of `block` (none for the block whole, which its
-/// frame shows), and takes the highlight off the part shown before.
-pub(crate) fn show(block: Option<&Block>, step: usize, cx: &mut App) {
+/// Highlights part `step` of `block` in `window` (none for the block
+/// whole, which its frame shows), and takes the highlight off the part
+/// shown before.
+pub(crate) fn show(window: WindowId, block: Option<&Block>, step: usize, cx: &mut App) {
     let wanted = block.and_then(|block| {
         let part = block.parts.get(step).filter(|_| step > 0)?;
         Some((block.state.clone(), part.shown.clone()?))
     });
-    let unchanged = PICKED.with_borrow(|picked| {
+    let key = |picked: &Option<(WeakEntity<TextViewState>, Range<usize>)>| {
         picked
             .as_ref()
-            .map(|(state, range)| (state.entity_id(), range))
-            == wanted
-                .as_ref()
-                .map(|(state, range)| (state.entity_id(), range))
+            .map(|(state, range)| (state.entity_id(), range.clone()))
+    };
+    let before = PICKS.with_borrow_mut(|picks| {
+        let picking = picks.get_mut(&window)?;
+        (key(&picking.picked) != key(&wanted))
+            .then(|| std::mem::replace(&mut picking.picked, wanted.clone()))
     });
-    if unchanged {
+    let Some(before) = before else {
         return;
-    }
-    let before = PICKED.replace(wanted.clone());
+    };
     for (state, _) in before.into_iter().chain(wanted) {
         if let Some(state) = state.upgrade() {
             state.update(cx, |_, cx| cx.notify());
@@ -203,18 +239,43 @@ pub(crate) fn show(block: Option<&Block>, step: usize, cx: &mut App) {
     }
 }
 
-/// `source`'s blocks, split once for as long as it stays the same.
-fn parsed(source: &str) -> Pieces {
-    PARSED.with_borrow_mut(|parsed| {
-        if let Some((text, pieces)) = parsed.as_ref()
-            && text == source
-        {
-            return pieces.clone();
-        }
-        let pieces = Rc::new(pieces(source));
-        *parsed = Some((source.to_owned(), pieces.clone()));
-        pieces
+/// `source`'s blocks, if it is split; else it is split off the window's
+/// thread, as a mod's source may take long to, and `ready` runs once it is.
+fn split(source: &str, cx: &App, ready: impl FnOnce(&mut App) + 'static) -> Option<Pieces> {
+    let found = SPLIT.with_borrow(|split| {
+        split
+            .done
+            .iter()
+            .find(|(text, _)| text == source)
+            .map(|(_, pieces)| pieces.clone())
+    });
+    if found.is_some() {
+        return found;
+    }
+    let mut hasher = DefaultHasher::new();
+    source.hash(&mut hasher);
+    let key = hasher.finish();
+    if !SPLIT.with_borrow_mut(|split| split.pending.insert(key)) {
+        return None;
+    }
+    let source = source.to_owned();
+    let task = cx.background_spawn(async move {
+        let pieces = pieces(&source);
+        (source, pieces)
+    });
+    cx.spawn(async move |cx| {
+        let (source, pieces) = task.await;
+        SPLIT.with_borrow_mut(|split| {
+            split.pending.remove(&key);
+            if split.done.len() >= KEPT {
+                split.done.remove(0);
+            }
+            split.done.push((source, Rc::new(pieces)));
+        });
+        cx.update(ready);
     })
+    .detach();
+    None
 }
 
 /// Each top-level block of `source`, with the parts inside it ↓ steps
@@ -228,22 +289,25 @@ fn pieces(source: &str) -> Vec<Vec<Piece>> {
         .map(|node| {
             let (kind, level) = kind(node).unwrap_or(("block", None));
             let mut pieces = Vec::from_iter(piece(node, kind, level));
-            parts(node, &mut pieces);
+            parts(node, &mut pieces, 0);
             pieces
         })
         .collect()
 }
 
-/// The parts inside `node`: each list item and table cell at any depth,
-/// and each block straight inside a quote or a footnote.
-fn parts(node: &Node, into: &mut Vec<Piece>) {
+/// The parts inside `node`: each list item and table cell, down to
+/// [`DEEPEST`], and each block straight inside a quote or a footnote.
+fn parts(node: &Node, into: &mut Vec<Piece>, depth: usize) {
+    if depth > DEEPEST {
+        return;
+    }
     let quoting = matches!(node, Node::Blockquote(_) | Node::FootnoteDefinition(_));
     for child in node.children().into_iter().flatten() {
         let taken = quoting || matches!(child, Node::ListItem(_) | Node::TableCell(_));
         if taken && let Some((kind, level)) = kind(child) {
             into.extend(piece(child, kind, level));
         }
-        parts(child, into);
+        parts(child, into, depth + 1);
     }
 }
 

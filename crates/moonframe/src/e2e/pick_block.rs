@@ -6,9 +6,11 @@ use super::*;
 const PAGE: &str = r##"
 local DOC = "# Plan\n\nShip **today**.\n\n- one\n- two *more*\n"
 return mod {
-	init = function() return { log = "" } end,
+	init = function() return { log = "", doc = DOC } end,
 	update = function(state, msg)
-		if msg == "pick" then
+		if msg == "retitle" then
+			state.doc = string.gsub(state.doc, "Plan", "Plot")
+		elseif msg == "pick" then
 			return state, { { to = "app:pick-block", msg = { reply = "took" } } }
 		elseif type(msg) == "table" and msg.msg == "took" then
 			logged(state, `{msg.picked}:{msg.kind or ""}:{msg.level or ""}:{msg.text or ""}:{msg.markdown or ""}:{msg.mod or ""}`)
@@ -18,7 +20,7 @@ return mod {
 		return shell(state, ui.column {
 			ui.row { class = "pick", msg = "pick", ui.text "Pick" },
 			ui.row { class = "plain", ui.text "Ship the acme release" },
-			ui.column { class = "doc", width = 400, ui.markdown { text = DOC } },
+			ui.column { class = "doc", width = 400, ui.markdown { text = state.doc } },
 		})
 	end,
 }
@@ -65,9 +67,15 @@ fn arrows_step_into_a_list_and_enter_takes_the_item(cx: &mut TestAppContext) {
         &mut window,
         point(before.left() + px(20.), before.top() + px(4.)),
     );
+    // Its text changes in place, the same size: Enter takes it as it is.
+    let app = window.app.clone();
+    app.update(window.cx, |app, cx| {
+        app.deliver("shell", moonframe_core::Data::from("retitle"), cx);
+    });
+    window.settle();
     window.keys("down enter");
     assert!(
-        window.log().ends_with("|true:heading:1:Plan:# Plan:shell"),
+        window.log().ends_with("|true:heading:1:Plot:# Plot:shell"),
         "a heading has no parts to step into: {}",
         window.log()
     );
@@ -83,12 +91,9 @@ fn a_click_takes_a_text_whole_and_escape_takes_nothing(cx: &mut TestAppContext) 
     window.click("pick");
     window.keys("escape");
     assert!(window.log().ends_with("|false:::::"), "{}", window.log());
-    // Picking is over: a click reaches the window again.
+    // Picking is over, so a click reaches the window again; but the mod
+    // can't start another at once, keeping the window from the user.
+    let app = window.app.clone();
     window.click("pick");
-    window.keys("escape");
-    assert!(
-        window.log().ends_with("|false:::::|false:::::"),
-        "{}",
-        window.log()
-    );
+    assert!(app.read_with(window.cx, |app, _| app.inspector.blocks.is_none()));
 }

@@ -227,7 +227,7 @@ impl RenderOnce for Document {
         // blocks out as a list too, at the height it had, so each block's
         // place is known.
         let listed = (!self.markdown.scroll && self.markdown.lines.is_none())
-            .then(|| picking::listed_height(&state, cx))
+            .then(|| picking::listed_height(window.window_handle().window_id(), &state, cx))
             .flatten();
         if let Some(height) = listed {
             div()
@@ -481,7 +481,8 @@ impl Kept {
             return;
         };
         let query = self.find.clone().unwrap_or_default();
-        let picked = picking::highlighted(state.entity_id());
+        let window_id = window.window_handle().window_id();
+        let picked = picking::highlighted(window_id, state.entity_id());
         let wanted = Searched {
             text: rendered.clone(),
             query: query.clone(),

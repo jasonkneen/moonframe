@@ -5,7 +5,12 @@ use {
     super::*,
     crate::inspect::blocks::{self, BlockPick, Hovered},
     moonframe_core::{PickBlock, PickedBlock},
+    std::time::Instant,
 };
+
+/// How long a mod the user left a pick of waits to start another: a mod
+/// starting one again at once would keep the window's clicks forever.
+const AGAIN_AFTER: Duration = Duration::from_secs(2);
 
 impl MoonframeApp {
     /// Starts a block pick for the mod `from`. Inspect, or a block pick
@@ -21,54 +26,91 @@ impl MoonframeApp {
         if from.starts_with(moonframe_core::DEMO) {
             return;
         }
+        if let Some((left, at)) = &self.inspector.block_left
+            && left == from
+            && at.elapsed() < AGAIN_AFTER
+        {
+            self.workspace.refuse(
+                from,
+                Error::new(
+                    "`app:pick-block`: the user just left a pick; ask again in a moment, as they act",
+                ),
+            );
+            return;
+        }
         self.finish_block_pick(None, cx);
         if self.inspector.picking || self.inspector.selected.is_some() {
             self.select(None, cx);
         }
         self.inspector.move_to(None);
-        blocks::begin();
+        let main = self.main_window;
+        blocks::begin(main);
         self.inspector.blocks = Some(BlockPick {
             asker: from.to_owned(),
             request,
+            window: main,
             hovered: None,
             step: 0,
+            at: None,
+            taking: false,
         });
         // Once a frame has recorded where things are, frame what is under
         // the pointer already.
-        let app = cx.entity().downgrade();
-        window.on_next_frame(move |window, _| {
-            window.on_next_frame(move |window, cx| {
-                let at = window.mouse_position();
-                app.update(cx, |app, cx| app.point_block(at, cx)).ok();
+        if self.is_main(window) {
+            let app = cx.entity().downgrade();
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |window, cx| {
+                    let at = window.mouse_position();
+                    app.update(cx, |app, cx| app.point_block(at, cx)).ok();
+                });
             });
-        });
+        }
         cx.notify();
     }
 
-    /// Frames the block under `at`.
+    /// Frames the block under `at`, as it is now: its text may have
+    /// changed in place.
     pub(crate) fn point_block(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(window) = self.inspector.blocks.as_ref().map(|pick| pick.window) else {
+            return;
+        };
         let recorded = self.inspector.recorded();
-        let hovered = Hovered::at(&recorded.borrow(), at, cx);
+        // A document whose blocks are not known yet looks again once they are.
+        let app = cx.entity().downgrade();
+        let ready = move |cx: &mut App| {
+            app.update(cx, |app, cx| {
+                let Some(pick) = &app.inspector.blocks else {
+                    return;
+                };
+                let (at, taking) = (pick.at, pick.taking);
+                if let Some(at) = at {
+                    app.point_block(at, cx);
+                }
+                if taking {
+                    app.take_block(cx);
+                }
+            })
+            .ok();
+        };
+        let hovered = Hovered::at(window, &recorded.borrow(), at, cx, ready);
         let Some(pick) = self.inspector.blocks.as_mut() else {
             return;
         };
+        pick.at = Some(at);
         let same = match (&pick.hovered, &hovered) {
             (Some(before), Some(now)) => before.same(now),
-            (before, now) => before.is_none() && now.is_none(),
+            _ => false,
         };
         if same {
-            // The same block, moved by a scroll or a new layout.
-            if let (Some(before), Some(now)) = (&mut pick.hovered, hovered)
-                && before.bounds != now.bounds
-            {
-                *before = now;
-                cx.notify();
-            }
-            return;
+            // The step stays while the block still has it.
+            pick.step = pick
+                .step
+                .min(hovered.as_ref().map_or(1, Hovered::steps) - 1);
+        } else {
+            pick.step = 0;
         }
         pick.hovered = hovered;
-        pick.step = 0;
-        Hovered::show(pick.hovered.as_ref(), 0, cx);
+        Hovered::show(window, pick.hovered.as_ref(), pick.step, cx);
         cx.notify();
     }
 
@@ -88,8 +130,28 @@ impl MoonframeApp {
             return false;
         }
         match keystroke.key.as_str() {
-            "escape" => self.finish_block_pick(None, cx),
-            "enter" => self.take_block(cx),
+            "escape" => {
+                let asker = self
+                    .inspector
+                    .blocks
+                    .as_ref()
+                    .map(|pick| pick.asker.clone());
+                self.finish_block_pick(None, cx);
+                self.inspector.block_left = asker.map(|asker| (asker, Instant::now()));
+            },
+            "enter" => {
+                // What it holds now: a document still being read takes it
+                // once it is.
+                if let Some(at) = self.inspector.blocks.as_ref().and_then(|pick| pick.at) {
+                    self.point_block(at, cx);
+                }
+                if let Some(pick) = self.inspector.blocks.as_mut()
+                    && pick.hovered.is_none()
+                {
+                    pick.taking = true;
+                }
+                self.take_block(cx);
+            },
             "down" | "up" => {
                 let Some(pick) = self.inspector.blocks.as_mut() else {
                     return false;
@@ -101,7 +163,7 @@ impl MoonframeApp {
                     } else {
                         pick.step.saturating_sub(1)
                     };
-                    Hovered::show(Some(hovered), pick.step, cx);
+                    Hovered::show(pick.window, Some(hovered), pick.step, cx);
                     cx.notify();
                 }
             },
@@ -132,7 +194,7 @@ impl MoonframeApp {
         let Some(pick) = self.inspector.blocks.take() else {
             return;
         };
-        blocks::end(cx);
+        blocks::end(pick.window, cx);
         let answer = pick.request.answer(picked);
         self.deliver(&pick.asker, answer, cx);
         cx.notify();
