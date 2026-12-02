@@ -370,7 +370,8 @@ return mod<<State>> {
 		local caps = if chorus and chorus.capabilities then chorus.capabilities else {}
 		local self_id = if chorus and chorus.self and chorus.self.id then chorus.self.id else "alex"
 		local demo_on = not is_campfire and not is_irc and (not chorus or chorus.demo_mode ~= false)
-		local workspace_active = demo_on or is_campfire or is_irc
+		local live = chorus ~= nil and chorus.rail ~= nil and chorus.rail.inbox ~= nil
+		local workspace_active = demo_on or is_campfire or is_irc or live
 		local ws_name = if chorus and chorus.workspace then chorus.workspace.name else "Moonframe HQ"
 		local active_view = if chorus and chorus.view then chorus.view else "feed"
 		local active_drawer = if chorus then chorus.drawer else nil
@@ -628,7 +629,7 @@ return mod<<State>> {
 						max = 340,
 						fixed = true,
 						visible = state.sidebar and workspace_active,
-						ui.mount "sidebar",
+						ui.mount(if chorus and chorus.sidebar_mode == "inbox" then "inbox" else "sidebar"),
 					},
 					ui.pane {
 						min = 420,

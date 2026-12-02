@@ -270,9 +270,11 @@ def _privmsg(be, msg, rt):
     be.rebuild_typing()
     if from_self:
         return
-    mark_activity(be.store, cid, be.store.get("channel_id"))
+    # Only the channel on screen counts as read: a network in the background has none.
+    on_screen = be.store.get("channel_id") if be.visible else None
+    mark_activity(be.store, cid, on_screen)
     if mentioned:
-        add_mention(be.store, cid, author, entry, label)
+        add_mention(be.store, cid, author, entry, label, on_screen)
 
 
 def _tagmsg(be, msg, rt):

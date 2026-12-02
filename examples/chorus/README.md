@@ -101,7 +101,18 @@ and IRCnet has no services), and Chorus says so. The composer takes `/join`,
 `/part`, `/me`, `/msg`, `/query`, `/nick`, `/topic`, `/whois`, `/away`,
 `/list`, and `/quote`; any other `/command` goes to the server as typed. The
 network, nickname, account name, and channels are saved in
-`~/.local/share/moonframe/chorus/irc.json` (mode `0600`); the password never is.
+`~/.local/share/moonframe/chorus/irc/<network>.json` (mode `0600`); the password never is.
+
+## Several connections at once
+
+Demo, every IRC network you connect, and a Campfire server stay open side by
+side. The rail lists the Demo workspaces, then an **IRC** folder with a tile
+per network and a **Campfire** folder; `+` adds another IRC network. The
+**Inbox** tile on top swaps the sidebar for direct messages and mentions from
+all of them, unread first, each row naming its network in the time label
+("Libera.Chat · 10:44 AM"). Networks you used come back on the next launch,
+except those that sign in, whose password is never saved. Each network keeps
+its settings in `~/.local/share/moonframe/chorus/irc/<network>.json`.
 
 ## Tests
 
@@ -109,6 +120,7 @@ network, nickname, account name, and channels are saved in
 cd providers/chorus
 python3 -B test_campfire.py
 python3 -B test_irc.py                       # mock servers, one suite per network
+python3 -B test_connections.py               # several networks, the rail and the Inbox
 CHORUS_IRC_LIVE=1 python3 -B test_irc_live.py  # the real networks, opt in
 ```
 

@@ -1,6 +1,6 @@
 # Chorus's team chat state, scripted Demo Mode engine, and ONCE Campfire and
 # IRC backend adapters, shared as `app.chorus`. Demo state lives in
 # ~/.local/share/moonframe/chorus/state.json, saved Campfire sessions in
-# campfire.json and the saved IRC network in irc.json there (both mode 0600).
+# campfire.json and each IRC network in irc/<network>.json there (mode 0600).
 command = ["python3", "-B", "chorus.py"]
 kind    = "process"

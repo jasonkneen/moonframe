@@ -303,7 +303,7 @@ class IrcNetworkTests(IrcHarness):
             self.assertIn("did not send your password", self.snap()["toast"]["text"])
         self.assertFalse(any("hunter2" in ln for ln in self.state.lines_from_clients if not ln.startswith("AUTHENTICATE")),
                          "the password only ever travels inside SASL")
-        with open(os.path.join(self.tmp.name, "irc.json"), encoding="utf-8") as fh:
+        with open(os.path.join(self.tmp.name, "irc", "irc-127-0-0-1.json"), encoding="utf-8") as fh:
             saved = fh.read()
         self.assertNotIn("hunter2", saved)
 

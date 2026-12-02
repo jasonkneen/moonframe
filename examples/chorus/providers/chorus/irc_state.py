@@ -348,9 +348,9 @@ def mark_activity(store, cid, active):
     ch["unread"] = True
 
 
-def add_mention(store, cid, actor_id, entry, label):
+def add_mention(store, cid, actor_id, entry, label, on_screen):
     ch = store["channels"].get(cid)
-    if ch is not None and cid != store.get("channel_id"):
+    if ch is not None and cid != on_screen:
         ch["mentions"] = int(ch.get("mentions", 0)) + 1
     activity = store.setdefault("activity", [])
     activity.insert(0, {

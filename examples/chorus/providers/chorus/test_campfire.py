@@ -308,8 +308,8 @@ class TestCampfireEndToEnd(unittest.TestCase):
         self.assertTrue(snap["channel"]["is_dm"])
         self.assertEqual(snap["channel"]["name"], "Kenji")
 
-        # 9. Switch to Demo Mode disconnects Campfire cleanly; switching back reconnects via saved cookie
-        self.rt.handle_message({"cmd": "switch_backend", "backend": "demo"})
+        # 9. Disconnecting Campfire keeps the saved cookie; switching back reconnects with it
+        self.rt.handle_message({"cmd": "disconnect_campfire"})
         self.assertEqual(self.rt.snapshot()["backend"], "demo")
         self.assertFalse(self.rt.campfire.connected)
         self.assertIsNone(self.rt.campfire.cable)
@@ -335,8 +335,8 @@ class TestCampfireEndToEnd(unittest.TestCase):
         thread_b = threading.Thread(target=server_b.serve_forever, daemon=True)
         thread_b.start()
         try:
-            # Switch to Demo (disconnects socket while keeping saved session bound to Server A)
-            self.rt.handle_message({"cmd": "switch_backend", "backend": "demo"})
+            # Disconnect (drops the socket while keeping the saved session bound to Server A)
+            self.rt.handle_message({"cmd": "disconnect_campfire"})
             self.assertFalse(self.rt.campfire.connected)
 
             # Changing URL to Server B without credentials must NOT send Server A's cookie

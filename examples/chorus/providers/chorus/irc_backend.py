@@ -85,6 +85,8 @@ class IrcBackend:
         self._failure = None
         self._save_needed = False
         self.saved = self._load_saved()
+        # False while another connection is on screen (set by the runtime each step).
+        self.visible = True
 
     # -- status -----------------------------------------------------------------------------------
 
@@ -112,6 +114,7 @@ class IrcBackend:
         cfg = self.config
         saved = self.saved
         return {
+            "id": getattr(self, "net_id", ""),
             "connected": self.connected,
             "status": self.status,
             "error": self.error,
