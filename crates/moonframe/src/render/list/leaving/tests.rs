@@ -148,3 +148,27 @@ fn a_list_replaced_while_a_row_leaves_drops_it() {
     // Emptied, though, all of it leaves.
     assert_eq!(gone(&before, &[], 0).len(), 3);
 }
+
+#[test]
+fn rows_leaving_together_keep_their_order() {
+    // "b" leaving above "c", then "a" taken out too: "a" stays above "b".
+    let before = [
+        row("a", 0, false),
+        row("b", 1, true),
+        row("c", 1, false),
+        row("d", 2, false),
+    ];
+    assert_eq!(gone(&before, &["c", "d"], 2), [
+        ("a".to_owned(), 0),
+        ("b".to_owned(), 0)
+    ]);
+}
+
+#[test]
+fn the_first_rows_taken_out_together_leave() {
+    let before = [row("a", 0, false), row("b", 1, false), row("c", 2, false)];
+    assert_eq!(gone(&before, &["c"], 1), [
+        ("a".to_owned(), 0),
+        ("b".to_owned(), 0)
+    ]);
+}

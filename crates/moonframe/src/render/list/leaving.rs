@@ -125,12 +125,16 @@ impl<'w> Leaving<'w> {
             });
         }
         let mut gone = Vec::new();
-        let mut went = before
+        // Each with its place top to bottom, those already leaving first,
+        // to finish before new ones start.
+        let mut went: Vec<_> = before
             .map(|before| closed_gaps(&before.rows, &now, list.count))
-            .unwrap_or_default();
-        // Those already leaving first, to finish before new ones start.
-        went.sort_by_key(|(row, _)| !row.leaving);
-        for (row, at) in went {
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+            .collect();
+        went.sort_by_key(|(_, (row, _))| !row.leaving);
+        for (order, (row, at)) in went {
             let (Some(key), Some(leaves)) = (&row.key, &row.leaves) else {
                 continue;
             };
@@ -151,14 +155,14 @@ impl<'w> Leaving<'w> {
                 painter.motion.forget(&keyed.path);
                 continue;
             }
-            gone.push((key.as_str(), leaves, row.height, at, keyed, shown));
+            gone.push((order, key.as_str(), leaves, row.height, at, keyed, shown));
         }
         // A leaving row sits under those leaving above it.
-        gone.sort_by_key(|(_, _, _, at, ..)| *at);
+        gone.sort_by_key(|(order, _, _, _, at, ..)| (*at, *order));
         let leaving = Self {
             gone: gone
                 .into_iter()
-                .map(|(key, leaves, height, at, place, shown)| Gone {
+                .map(|(_, key, leaves, height, at, place, shown)| Gone {
                     key,
                     leaves,
                     height,
@@ -349,7 +353,10 @@ fn closed_gaps<'r>(
                 at_top = false;
             },
             None => {
-                if previous.is_none() && row.index != 0 {
+                // At the top while the rows missing from it were the first
+                // ones, one after another; one already leaving holds no place.
+                let place = run.iter().filter(|row| !row.leaving).count();
+                if previous.is_none() && !row.leaving && row.index != place {
                     at_top = false;
                 }
                 run.push(row);
