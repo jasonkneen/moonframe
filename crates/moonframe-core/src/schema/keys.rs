@@ -136,9 +136,9 @@ fn by_key(key: &str) -> KeyType {
         | "fixed" | "focus" | "follow" | "glide" | "grow" | "hug" | "lazy" | "mono"
         | "multiline" | "open" | "prose" | "scrollbar" | "selected" | "shrink" | "small"
         | "spin" | "spread" | "strike" | "truncate" | "typewriter" | "visible" | "wrap" => Bool,
-        "badge" | "browser" | "class" | "code" | "component" | "copy" | "cwd" | "detail" | "id"
-        | "key" | "label" | "mod" | "name" | "placeholder" | "src" | "state" | "syntax"
-        | "text" | "title" | "to" | "tooltip" | "url" | "value" => String,
+        "badge" | "browser" | "class" | "code" | "component" | "copy" | "cwd" | "detail"
+        | "folder" | "id" | "key" | "label" | "mod" | "name" | "placeholder" | "src" | "state"
+        | "storage" | "syntax" | "text" | "title" | "to" | "tooltip" | "url" | "value" => String,
         "at_end" | "blur" | "capture" | "carry" | "change" | "context" | "dismiss" | "drop"
         | "exit" | "force" | "found" | "hover" | "image" | "link" | "loading" | "measure"
         | "move" | "msg" | "navigate" | "outline" | "outside" | "pointer" | "props" | "resize"

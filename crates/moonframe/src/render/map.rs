@@ -228,11 +228,11 @@ impl<'w> Draw<'w> for Map {
             ));
         }
         element = match self.width {
-            Some(width) => element.w(px(width)),
+            Some(width) => element.w(crate::zoom::px(width)),
             None => element.w_full(),
         };
         element = match self.height {
-            Some(height) => element.h(px(height)),
+            Some(height) => element.h(crate::zoom::px(height)),
             None => element.h_full(),
         };
         if self.grow {

@@ -187,11 +187,11 @@ pub(super) fn reader(
             // From the box's top, how far down the rows it shows: above the
             // first while the list's padding shows.
             let shows = handle.bounds();
-            let scrolled = f32::from(shows.top() - rows.get().top());
-            let height = f32::from(shows.size.height);
+            let scrolled = crate::zoom::unscaled(shows.top() - rows.get().top());
+            let height = crate::zoom::unscaled(shows.size.height);
             let rows = (
                 shown(scrolled, height, &heights, count),
-                (-f32::from(handle.offset().y)).max(0.0).round() as i64,
+                crate::zoom::unscaled(-handle.offset().y).max(0.0).round() as i64,
             );
             match tell(&key, &list, frame, rows, Instant::now()) {
                 Tell::No => {},

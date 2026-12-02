@@ -26,6 +26,7 @@ mod share;
 mod status_item;
 mod text;
 mod window;
+mod zoom;
 // keep-sorted end
 
 pub use {
@@ -46,6 +47,7 @@ pub use {
     status_item::{StatusEntry, StatusIcon, StatusItem, StatusLook},
     text::{Selected, TextOf, TextRequest},
     window::WindowRequest,
+    zoom::{MAX_ZOOM, MIN_ZOOM},
 };
 
 /// How a message names the app rather than a mod: `to = "app:command"`.
@@ -136,6 +138,9 @@ pub enum Request {
     /// `app:text`: the text a mod or a region draws, and the window's most
     /// recent text selection, back to the mod that asked.
     Text(TextRequest),
+    /// `app:zoom`: the page zoom of every window, 0.8 to 2 (1 is 100%);
+    /// kept across launches and shared as `app.zoom`.
+    Zoom(f32),
 }
 
 /// What `app:sound` plays.
@@ -260,6 +265,7 @@ requests! {
     "corner" => |msg| corner::corner(msg).map(Request::Corner),
     "pdf" => |msg| pdf::pdf(msg).map(Request::Pdf),
     "text" => |msg| text::text(msg).map(Request::Text),
+    "zoom" => |msg| zoom::zoom(msg).map(Request::Zoom),
 }
 
 /// Longest address `app:open` opens.

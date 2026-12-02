@@ -65,6 +65,7 @@ impl MoonframeApp {
     fn reload_settings(&mut self, cx: &mut Context<Self>) {
         self.load_measure();
         self.load_inspect_shortcut(cx);
+        self.reload_zoom(cx);
         let mut changed = self.reload_theme(settings::LIGHT_THEME, false);
         changed |= self.reload_theme(settings::DARK_THEME, true);
         if let Some(name) = self.saved_setting(settings::APPEARANCE) {

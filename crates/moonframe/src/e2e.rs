@@ -44,6 +44,7 @@ mod stack_measure;
 mod view_access;
 mod window_size;
 mod windows;
+mod zoom;
 // keep-sorted end
 
 use {

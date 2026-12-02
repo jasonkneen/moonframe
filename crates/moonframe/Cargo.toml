@@ -284,6 +284,7 @@ notify.workspace              = true
 rust-embed.workspace          = true
 serde.workspace               = true
 serde_json.workspace          = true
+sha2.workspace                = true
 tempfile.workspace            = true
 tokio-maps                    = { features = ["rt-multi-thread"], optional = true, package = "tokio", version = "1" }
 toml.workspace                = true
@@ -329,7 +330,8 @@ objc2-web-kit          = { features = ["WKContentRuleList", "WKContentRuleListSt
 # wry has no working GPUI child-view backend on Linux yet; a `ui.browser`
 # there shows its address and opens it in the system browser.
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
-wry = { optional = true, workspace = true }
+# `protocol` answers a folder app's pages from its folder.
+wry = { features = ["protocol"], optional = true, workspace = true }
 
 # The Developer tools read and save relative to a folder opened and checked
 # once, so no link swapped in after the check leads them out of the app.
