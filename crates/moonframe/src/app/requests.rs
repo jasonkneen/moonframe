@@ -76,6 +76,7 @@ impl MoonframeApp {
             Request::Hotkey(request) => self.hotkey_request(from, request, cx),
             Request::Pdf(request) => self.pdf_request(from, request, cx),
             Request::Text(request) => self.text_request(from, request, cx),
+            Request::Zoom(scale) => self.set_zoom(from, scale, cx),
             Request::Open(url) => {
                 if self.alerts.may_open() {
                     cx.open_url(&url);

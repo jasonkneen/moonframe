@@ -296,8 +296,8 @@ impl Typeface {
         let size = mono.size.unwrap_or(FONT_SIZE);
         Self {
             font,
-            size: px(size),
-            line: px((size * mono.line_height.unwrap_or(LINE)).round()),
+            size: crate::zoom::px(size),
+            line: crate::zoom::px((size * mono.line_height.unwrap_or(LINE)).round()),
         }
     }
 }

@@ -247,17 +247,17 @@ impl<'w> Leaving<'w> {
             let amount = gone.shown.moving().unwrap_or(1.0);
             let outer = div()
                 .absolute()
-                .top(px(top))
+                .top(crate::zoom::px(top))
                 .left_0()
                 .right_0()
-                .h(px(gone.height()))
+                .h(crate::zoom::px(gone.height()))
                 .overflow_hidden()
                 .child(
                     div()
                         .flex()
                         .flex_col()
                         .justify_center()
-                        .h(px(gone.height))
+                        .h(crate::zoom::px(gone.height))
                         .child(element),
                 )
                 .child(div().absolute().inset_0().occlude());

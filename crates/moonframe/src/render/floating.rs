@@ -175,8 +175,8 @@ impl RenderOnce for BoundedSheet {
         let height = self.margin.top.unwrap_or(top) + self.margin.bottom.unwrap_or(bottom);
         let viewport = window.viewport_size();
         self.content
-            .max_w((viewport.width - px(width)).max(px(0.)))
-            .max_h((viewport.height - px(height)).max(px(0.)))
+            .max_w((viewport.width - crate::zoom::px(width)).max(px(0.)))
+            .max_h((viewport.height - crate::zoom::px(height)).max(px(0.)))
     }
 }
 
@@ -217,13 +217,13 @@ fn sheet(
         .edges(look.base.border, &look.base, theme)
         .padded(&look.base.padding);
     if let Some(gap) = look.base.gap {
-        sheet = sheet.gap(px(gap));
+        sheet = sheet.gap(crate::zoom::px(gap));
     }
     if let Some(width) = overlay.width {
-        sheet = sheet.w(px(width));
+        sheet = sheet.w(crate::zoom::px(width));
     }
     if let Some(height) = overlay.height {
-        sheet = sheet.h(px(height));
+        sheet = sheet.h(crate::zoom::px(height));
     }
     let Some((amount, kind)) = moving else {
         return sheet;
@@ -240,7 +240,10 @@ fn sheet(
             Placement::Top | Placement::TopStart | Placement::TopEnd => (0., -RISE * away),
             Placement::Center | Placement::BottomStart | Placement::BottomEnd => (0., RISE * away),
         };
-        sheet = sheet.relative().left(px(x)).top(px(y));
+        sheet = sheet
+            .relative()
+            .left(crate::zoom::px(x))
+            .top(crate::zoom::px(y));
     }
     if matches!(kind, TransitionKind::Fade | TransitionKind::SlideFade) {
         sheet = sheet.opacity(look.base.opacity.unwrap_or(1.0) * amount);
