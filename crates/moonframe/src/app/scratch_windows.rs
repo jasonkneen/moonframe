@@ -38,6 +38,13 @@ impl MoonframeApp {
         self.requested_reload = None;
     }
 
+    /// Starts the cooldown now, as an open just did: what a test means by
+    /// "at once", however slowly the machine running it settles.
+    #[cfg(all(test, unix, feature = "markdown"))]
+    pub(crate) fn start_reload_cooldown(&mut self) {
+        self.requested_reload = Some(std::time::Instant::now());
+    }
+
     /// Opens the mod in `request.folder` in a scratch window for `from`,
     /// or raises the one open on that folder.
     pub(super) fn scratch_window(

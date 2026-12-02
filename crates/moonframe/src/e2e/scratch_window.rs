@@ -162,6 +162,7 @@ return mod {
     // 1. Open s0, then immediately try to open s1: rate-limited.
     send(&mut window, "a", &dirs[0].display().to_string());
     assert_eq!(open_count(&mut window), 1);
+    app.update(window.cx, |app, _| app.start_reload_cooldown());
     send(&mut window, "a", &dirs[1].display().to_string());
     assert_eq!(open_count(&mut window), 1);
     assert!(
