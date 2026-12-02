@@ -25,6 +25,9 @@ use {
 
 /// Less than this is layout's rounding, not a row showing.
 const SLACK: f32 = 0.5;
+/// The most rows one list draws leaving at once: more go at once, so a mod
+/// taking rows out every frame cannot pile them up.
+const MAX_LEAVING: usize = 64;
 
 /// Where row `index` of a list at `place` draws: a keyed row under its key,
 /// as it is drawn while leaving, so its state stays its own; another under
@@ -122,14 +125,20 @@ impl<'w> Leaving<'w> {
             });
         }
         let mut gone = Vec::new();
-        for (row, at) in before
+        let mut went = before
             .map(|before| closed_gaps(&before.rows, &now, list.count))
-            .unwrap_or_default()
-        {
+            .unwrap_or_default();
+        // Those already leaving first, to finish before new ones start.
+        went.sort_by_key(|(row, _)| !row.leaving);
+        for (row, at) in went {
             let (Some(key), Some(leaves)) = (&row.key, &row.leaves) else {
                 continue;
             };
             let keyed = place.keyed(key, Direction::Column);
+            if gone.len() == MAX_LEAVING {
+                painter.motion.forget(&keyed.path);
+                continue;
+            }
             // Gone from above what showed: at once, as the list keeps the
             // row read at its top where it was.
             let above = !row.leaving && row.top + row.height <= showed + SLACK;
@@ -283,7 +292,8 @@ impl Now<'_> {
 /// The rows of `before` that went, each with the row it now sits above:
 /// runs of rows missing now whose neighbours are both still there and now
 /// next to each other (or the run was at the top or the bottom of the
-/// list), and rows already leaving wherever they now sit.
+/// list), and rows already leaving wherever they now sit, unless none of
+/// the rows that showed is still there: the list was replaced.
 fn closed_gaps<'r>(
     before: &'r [ListRow],
     now: &Now<'_>,
@@ -296,6 +306,8 @@ fn closed_gaps<'r>(
     let mut run: Vec<&ListRow> = Vec::new();
     let mut previous: Option<usize> = None;
     let mut at_top = true;
+    // Whether any row that showed is found again.
+    let mut stayed = false;
     // Ends the run before a row found at `at`: all of it gone when `closed`,
     // else only the rows already leaving.
     let mut close = |run: &mut Vec<&'r ListRow>, at: Option<usize>, closed: bool| {
@@ -327,6 +339,7 @@ fn closed_gaps<'r>(
             // Called back while leaving: drawn as a row again.
             Some(_) if row.leaving => {},
             Some(index) => {
+                stayed = true;
                 let closed = match previous {
                     Some(previous) => index == previous + 1,
                     None => at_top && index == 0,
@@ -349,6 +362,9 @@ fn closed_gaps<'r>(
         .map(|previous| previous + 1)
         .or(closed.then_some(count));
     close(&mut run, at, closed);
+    if !stayed && count > 0 {
+        gone.clear();
+    }
     gone
 }
 

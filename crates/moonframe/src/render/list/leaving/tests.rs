@@ -139,3 +139,12 @@ fn a_row_without_a_key_not_found_again_leaves_nothing() {
     let before = [row("a", 0, false), plain(1), row("b", 2, false)];
     assert!(gone_from(&before, 0, &[Some("a"), Some("x")], 2).is_empty());
 }
+
+#[test]
+fn a_list_replaced_while_a_row_leaves_drops_it() {
+    // "b" leaving above "c", then the list holds other rows altogether.
+    let before = [row("a", 0, false), row("b", 1, true), row("c", 1, false)];
+    assert!(gone(&before, &["x", "y"], 2).is_empty());
+    // Emptied, though, all of it leaves.
+    assert_eq!(gone(&before, &[], 0).len(), 3);
+}
