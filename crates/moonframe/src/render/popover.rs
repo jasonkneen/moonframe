@@ -100,10 +100,10 @@ impl<'w> Draw<'w> for Popover {
             .edges(look.base.border, &look.base, theme)
             .padded(&look.base.padding);
         sheet = match side {
-            Side::Top => sheet.bottom_full().mb(px(self.gap - shift)),
-            Side::Bottom => sheet.top_full().mt(px(self.gap - shift)),
-            Side::Left => sheet.right_full().mr(px(self.gap - shift)),
-            Side::Right => sheet.left_full().ml(px(self.gap - shift)),
+            Side::Top => sheet.bottom_full().mb(crate::zoom::px(self.gap - shift)),
+            Side::Bottom => sheet.top_full().mt(crate::zoom::px(self.gap - shift)),
+            Side::Left => sheet.right_full().mr(crate::zoom::px(self.gap - shift)),
+            Side::Right => sheet.left_full().ml(crate::zoom::px(self.gap - shift)),
         };
         // Above or below, it lines up with the anchor's left or right edge;
         // beside it, with its top or bottom.
@@ -114,10 +114,10 @@ impl<'w> Draw<'w> for Popover {
             (Side::Left | Side::Right, Anchor::End) => sheet.bottom_0(),
         };
         if let Some(width) = self.width {
-            sheet = sheet.w(px(width));
+            sheet = sheet.w(crate::zoom::px(width));
         }
         if let Some(gap) = look.base.gap {
-            sheet = sheet.gap(px(gap));
+            sheet = sheet.gap(crate::zoom::px(gap));
         }
         if let (Some(amount), Some(TransitionKind::Fade | TransitionKind::SlideFade)) =
             (moving, kind)
@@ -158,7 +158,7 @@ fn fits(
     gap: f32,
     viewport: Size<Pixels>,
 ) -> bool {
-    let gap = px(gap);
+    let gap = crate::zoom::px(gap);
     match side {
         Side::Top => anchor.top() - gap - size.height >= px(0.),
         Side::Bottom => anchor.bottom() + gap + size.height <= viewport.height,

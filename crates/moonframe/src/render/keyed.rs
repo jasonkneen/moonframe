@@ -27,7 +27,7 @@ fn keyed(node: &Node) -> Option<(&Stack, &str)> {
 impl<'w> Place<'w> {
     /// The child keyed `key`, named by its key rather than its index so it
     /// keeps its element state as its siblings move.
-    fn keyed(&self, key: &str, parent: Direction) -> Self {
+    pub(super) fn keyed(&self, key: &str, parent: Direction) -> Self {
         Self {
             path: format!("{}/#{key}", self.path),
             parent,
@@ -155,7 +155,7 @@ impl<'w> Painter<'w, '_> {
 
     /// How a keyed stack comes and goes, if its rules give it a transition
     /// that moves.
-    fn keyed_transition(&self, stack: &Stack, place: &Place<'w>) -> Option<Transition> {
+    pub(super) fn keyed_transition(&self, stack: &Stack, place: &Place<'w>) -> Option<Transition> {
         let part = match stack.direction {
             Direction::Row => Part::Row,
             Direction::Column => Part::Column,

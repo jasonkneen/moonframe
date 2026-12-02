@@ -501,7 +501,7 @@ fn clean_shutdown_drains_queued_writes_and_truncates_wal() {
     let path = dir.path().join("shutdown_truncate.sqlite");
     let wal_path = dir.path().join("shutdown_truncate.sqlite-wal");
 
-    let store = Store::open(&path).unwrap();
+    let mut store = Store::open(&path).unwrap();
     store.save_state("mod:seed", &Data::from("init"));
     store.flush();
 
@@ -517,6 +517,13 @@ fn clean_shutdown_drains_queued_writes_and_truncates_wal() {
     for i in 0..50 {
         store.save_state(&format!("mod:queued-{i}"), &Data::Integer(i));
     }
+    // Under heavy parallel test I/O on Windows NTFS, committing and truncating
+    // can exceed Drop's 2 s budget; wait explicitly so we verify truncation
+    // rather than racing `DROP_SHUTDOWN_TIMEOUT`.
+    assert!(
+        store.shutdown_with_timeout(Duration::from_secs(15)),
+        "clean shutdown must finish within timeout"
+    );
     drop(store);
 
     let wal_len = file_len(&wal_path);

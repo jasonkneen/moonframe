@@ -104,7 +104,7 @@ pub(crate) fn sync(
             .as_deref()
             .and_then(|ends| ends.scroll_end.as_ref())
             .is_some_and(|asked| ends::would_scroll_end(window, &path, asked));
-        let height = f32::from(handle.bounds().size.height);
+        let height = crate::zoom::unscaled(handle.bounds().size.height);
         let height = if height > 0.0 {
             height
         } else {

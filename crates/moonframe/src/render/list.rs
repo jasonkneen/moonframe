@@ -10,6 +10,7 @@ use {
 };
 
 // keep-sorted start
+mod leaving;
 mod range;
 mod scroll;
 mod scrollbar;
@@ -51,6 +52,8 @@ impl<'w> Draw<'w> for List {
         // large page prepended above can push the moved offset past the
         // previous `max_offset` and falsely trigger `follow`.
         let was_at_end = self.frame.follow && super::styling::at_vertical_end(&handle);
+        // How far down its rows the box showed from as the frame began.
+        let showed = crate::zoom::unscaled(-handle.offset().y).max(0.0) - pad.top;
         let placed = scroll::place(self, &handle, pad, painter.window, &place.path);
         let mut scrolled = placed.scrolled;
         painter.animating |= placed.again;
@@ -65,7 +68,7 @@ impl<'w> Draw<'w> for List {
             .ends
             .as_deref()
             .and_then(|ends| super::ends::vertical(ends, &handle, painter, place, cx));
-        let height = f32::from(handle.bounds().size.height);
+        let height = crate::zoom::unscaled(handle.bounds().size.height);
         let height = if height > 0.0 {
             height
         } else {
@@ -75,7 +78,7 @@ impl<'w> Draw<'w> for List {
             // `follow` or `scroll_end` may set `-Pixels::MAX`, which GPUI clamps
             // in prepaint; clamp here too so the bottom rows are requested now.
             let max_scroll = (pad.top + rows_of.total(self.count) + pad.bottom - height).max(0.0);
-            scrolled = (-f32::from(handle.offset().y)).clamp(0.0, max_scroll);
+            scrolled = crate::zoom::unscaled(-handle.offset().y).clamp(0.0, max_scroll);
         }
         let shown = rows_of.shown(scrolled, height, self.count);
         let built = self.start..self.start + self.rows.len();
@@ -87,19 +90,22 @@ impl<'w> Draw<'w> for List {
                     len: shown.len() + 2 * OVERSCAN,
                 }));
         }
+        // Keyed rows that went since the last frame, shrinking away.
+        let leaving = leaving::Leaving::plan(painter, place, self, showed);
         let rows: Vec<AnyElement> = painter.faded(look.base.opacity, |painter| {
-            self.rows
+            let mut rows: Vec<AnyElement> = self
+                .rows
                 .iter()
                 .enumerate()
                 .map(|(offset, node)| {
                     let index = self.start + offset;
-                    let child = node.draw(painter, &place.child(index, Direction::Column), cx);
+                    let child = node.draw(painter, &leaving::row_place(place, node, index), cx);
                     div()
                         .absolute()
-                        .top(px(rows_of.top(index)))
+                        .top(crate::zoom::px(rows_of.top(index) + leaving.offset(index)))
                         .left_0()
                         .right_0()
-                        .h(px(rows_of.height(index)))
+                        .h(crate::zoom::px(rows_of.height(index)))
                         .flex()
                         .flex_col()
                         .justify_center()
@@ -107,7 +113,9 @@ impl<'w> Draw<'w> for List {
                         .child(child)
                         .into_any_element()
                 })
-                .collect()
+                .collect();
+            rows.extend(leaving.draw(painter, rows_of, cx));
+            rows
         });
         // Where the rows sit, under the list's padding, for `range`.
         let laid = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
@@ -138,7 +146,7 @@ impl<'w> Draw<'w> for List {
                     .relative()
                     .flex_shrink_0()
                     .w_full()
-                    .h(px(rows_of.total(self.count)))
+                    .h(crate::zoom::px(rows_of.total(self.count) + leaving.extra()))
                     .children(rows)
                     .children(measure),
             )

@@ -110,6 +110,8 @@ pub struct Workspace {
     appearance: (Appearance, BTreeMap<String, Data>),
     /// The window as views see it, `app.window`.
     window: WindowState,
+    /// The page zoom, `app.zoom`: 1 for 100%.
+    zoom: f32,
     /// Open mod windows, whose views see their own state instead of the shell's.
     mod_windows: BTreeMap<String, WindowState>,
     /// Compile-time host capabilities; separate from provider-published data.
@@ -367,6 +369,7 @@ impl Workspace {
             dark,
             system_dark: None,
             window: WindowState::default(),
+            zoom: 1.,
             mod_windows: BTreeMap::new(),
             capabilities,
             host: BTreeMap::new(),
@@ -614,6 +617,15 @@ impl Workspace {
     pub fn set_system_dark(&mut self, dark: bool) {
         if self.system_dark != Some(dark) {
             self.system_dark = Some(dark);
+            self.redraw();
+        }
+    }
+
+    /// Shares the page zoom as `app.zoom`, drawing the views again when it
+    /// changed.
+    pub fn set_zoom(&mut self, zoom: f32) {
+        if self.zoom != zoom {
+            self.zoom = zoom;
             self.redraw();
         }
     }

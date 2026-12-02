@@ -23,8 +23,8 @@ pub(crate) fn window_state(titlebar: Titlebar, window: &Window, cx: &App) -> Win
     }
 }
 
-/// A window's size in whole points.
+/// A window's size in whole points, as a mod reads them at the zoom.
 fn points(size: Size<Pixels>) -> (u32, u32) {
-    let whole = |length: Pixels| f32::from(length).round().max(0.0) as u32;
+    let whole = |length: Pixels| crate::zoom::unscaled(length).round().max(0.0) as u32;
     (whole(size.width), whole(size.height))
 }

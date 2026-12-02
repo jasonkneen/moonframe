@@ -13,6 +13,7 @@ pub(super) const BUILT: &[&str] = &[
     "mods",
     "regions",
     "window",
+    "zoom",
 ];
 
 impl Workspace {
@@ -167,6 +168,11 @@ impl Workspace {
                 SharedData::new(Data::Map(appearance))
             }),
             ("window".to_owned(), SharedData::new(self.window.data())),
+            (
+                "zoom".to_owned(),
+                // In hundredths, as a percent reads, not as an f32 holds it.
+                SharedData::new(Data::Number((f64::from(self.zoom) * 100.).round() / 100.)),
+            ),
             (
                 "capabilities".to_owned(),
                 SharedData::new(Data::Map(

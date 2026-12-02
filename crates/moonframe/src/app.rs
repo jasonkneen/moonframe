@@ -85,6 +85,7 @@ mod view;
 mod watch;
 mod window_state;
 mod windows;
+mod zooming;
 #[cfg(all(test, unix, feature = "markdown"))]
 pub(crate) use picking::selection_file;
 pub(crate) use {
@@ -259,12 +260,14 @@ impl MoonframeApp {
             cx,
         );
         let theme = cx.theme();
+        // As at 100%: another main window finds the theme already zoomed.
+        let zoom = crate::zoom::scale();
         let defaults = Defaults {
             font_size: DEFAULT_FONT_SIZE,
             font_family: theme.font_family.clone(),
-            mono_font_size: theme.mono_font_size,
+            mono_font_size: theme.mono_font_size / zoom,
             mono_font_family: fonts::default_mono(cx, &theme.mono_font_family),
-            radius: theme.radius,
+            radius: theme.radius / zoom,
         };
         workspace.set_dark(theme.is_dark());
         workspace.set_window(window_state(chrome.titlebar, window, cx));
@@ -334,7 +337,12 @@ impl MoonframeApp {
         let mut app = Self {
             #[cfg(feature = "terminal")]
             terminals,
-            browsers: Browsers::new(crate::browser::wake_on_report(cx)),
+            browsers: Browsers::new(crate::browser::wake_on_report(cx)).keeping_storage(
+                folders
+                    .user
+                    .as_ref()
+                    .map(|_| crate::browser::storage_folder(folders.profile.as_deref())),
+            ),
             inputs: Inputs::default(),
             views,
             workspace,
@@ -386,6 +394,10 @@ impl MoonframeApp {
             selected: None,
         };
         app.load_measure();
+        app.load_zoom(cx);
+        // `app.window` at the zoom just loaded, before the views draw.
+        app.workspace
+            .set_window(window_state(app.chrome.titlebar, window, cx));
         live::ticking(cx);
         app.load_inspect_shortcut(cx);
         app.apply_theme(cx);
@@ -429,17 +441,19 @@ impl MoonframeApp {
         self.terminals.set_palette(scheme.map(Scheme::palette));
         let sheet: &Stylesheet = self.workspace.stylesheet();
         let theme = Theme::global_mut(cx);
-        theme.font_size = sheet.font_size.map_or(self.defaults.font_size, px);
+        // At the page zoom, as every length a mod gives is (`crate::zoom`).
+        let zoom = crate::zoom::scale();
+        theme.font_size = sheet.font_size.map_or(self.defaults.font_size, px) * zoom;
         theme.font_family = sheet
             .font_family
             .clone()
             .map_or_else(|| self.defaults.font_family.clone(), SharedString::from);
-        theme.mono_font_size = sheet.mono.size.map_or(self.defaults.mono_font_size, px);
+        theme.mono_font_size = sheet.mono.size.map_or(self.defaults.mono_font_size, px) * zoom;
         theme.mono_font_family = sheet.mono.family.clone().map_or_else(
             || self.defaults.mono_font_family.clone(),
             SharedString::from,
         );
-        theme.radius = sheet.radius.map_or(self.defaults.radius, px);
+        theme.radius = sheet.radius.map_or(self.defaults.radius, px) * zoom;
         let dark = theme.is_dark();
         let overrides = if scheme.is_some() {
             &[][..]
