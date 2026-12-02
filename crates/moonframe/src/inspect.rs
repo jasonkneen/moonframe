@@ -17,6 +17,7 @@ use {
 };
 
 mod aim;
+pub(crate) mod blocks;
 
 pub(crate) use aim::Target;
 
@@ -38,6 +39,27 @@ pub(crate) struct Crumb {
     /// What clicking, or typing in, the node sends, when it does: written
     /// out only for the pick a report is made of.
     pub(crate) sends: Option<moonframe_core::Sends>,
+    /// What `app:pick-block` can take of the node, if anything.
+    pub(crate) block: Option<Pickable>,
+}
+
+/// A node `app:pick-block` takes whole, or picks a block inside.
+#[derive(Debug)]
+pub(crate) enum Pickable {
+    /// A `ui.text`, and its whole text.
+    Text(String),
+    /// A `ui.markdown`, whose blocks the window's document knows.
+    Markdown,
+}
+
+impl Pickable {
+    fn of(node: &Node) -> Option<Self> {
+        match node {
+            Node::Text(text) => Some(Self::Text(text.text.clone())),
+            Node::Markdown(_) => Some(Self::Markdown),
+            _ => None,
+        }
+    }
 }
 
 impl Crumb {
@@ -49,6 +71,7 @@ impl Crumb {
             path: Some(path.to_owned()),
             parent,
             sends: moonframe_core::Sends::of(node),
+            block: Pickable::of(node),
         })
     }
 
@@ -60,6 +83,7 @@ impl Crumb {
             path: None,
             parent,
             sends: None,
+            block: None,
         })
     }
 
@@ -134,13 +158,22 @@ pub(crate) struct Inspector {
     /// main window when `None`. Picking follows the pointer from one to
     /// another.
     pub(crate) window: Option<WindowId>,
+    /// A block pick a mod asked for (`app:pick-block`), in the main window.
+    pub(crate) blocks: Option<blocks::BlockPick>,
+    /// When the last block pick ended, so no mod can lock the window's clicks.
+    pub(crate) block_left: Option<std::time::Instant>,
 }
 
 impl Inspector {
     /// Whether it picks in, or shows its selection in, the window `id` (the
     /// main window when `None`): only that one records where it draws.
     pub(crate) fn in_window(&self, id: Option<WindowId>) -> bool {
-        (self.picking || self.selected.is_some()) && self.window == id
+        self.recording() && self.window == id
+    }
+
+    /// Whether anything needs where this frame's nodes are drawn.
+    fn recording(&self) -> bool {
+        self.picking || self.selected.is_some() || self.blocks.is_some()
     }
 
     /// Moves picking to the window `id` (the main window when `None`),
@@ -159,7 +192,7 @@ impl Inspector {
 
     /// Where this frame's nodes record themselves, when anything needs them.
     pub(crate) fn sink(&self) -> Option<Sink> {
-        (self.picking || self.selected.is_some()).then(|| {
+        self.recording().then(|| {
             self.frames.set(self.frames.get().wrapping_add(1));
             // Asked more than once a frame: only the first finds a record.
             let mut sink = self.sink.borrow_mut();

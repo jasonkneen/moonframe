@@ -20,6 +20,7 @@ mod icon;
 mod mailto;
 mod pdf;
 mod pick;
+mod pick_block;
 mod selection;
 mod share;
 mod status_item;
@@ -40,6 +41,7 @@ pub use {
     icon::{AppIcon, ICON_TYPES},
     pdf::{Paper, Pdf, PdfSource, public_address},
     pick::{Pick, PickKind},
+    pick_block::{PickBlock, PickedBlock},
     selection::{AccessibilityRequest, FrontApp, FrontSelection, MAX_SELECTION, SelectionRequest},
     share::Share,
     status_item::{StatusEntry, StatusIcon, StatusItem, StatusLook},
@@ -81,6 +83,9 @@ pub enum Request {
     /// `app:pick`: the system's panel to open files, pick folders or
     /// name a file to save; the answer comes back to the mod that asked.
     Pick(Pick),
+    /// `app:pick-block`: the user picks a block of what the window shows
+    /// (a text, a markdown paragraph, list item, table cell...), whole.
+    PickBlock(PickBlock),
     /// `app:edit`: changes the text of one of the sending mod's fields
     /// around its selection, as a formatting toolbar or a completion does.
     Edit(Edit),
@@ -241,6 +246,7 @@ requests! {
     "sound" => |msg| sound(msg).map(Request::Sound),
     "notify" => notify,
     "pick" => |msg| pick::pick(msg).map(Request::Pick),
+    "pick-block" => |msg| pick_block::pick_block(msg).map(Request::PickBlock),
     "edit" => |msg| edit::edit(msg).map(Request::Edit),
     "window" => |msg| window::window(msg).map(Request::Window),
     "guard" => |msg| guard::guard(msg).map(Request::Guard),

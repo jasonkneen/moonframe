@@ -8,6 +8,7 @@ use {
         blocks,
         holding::Holding,
         outline::Outline,
+        picking,
         scrolling::{Applied, Scrolling},
         search, send,
         tooltips::{self, Tips, Titling},
@@ -37,6 +38,8 @@ const FADE_STAGGER: Duration = Duration::from_millis(16);
 pub(super) struct Colors {
     pub(super) find: Hsla,
     pub(super) current: Hsla,
+    /// The part of a block `app:pick-block` steps to.
+    pub(super) pick: Hsla,
 }
 
 /// What the document's custom blocks read as they draw, which happens after
@@ -67,6 +70,7 @@ struct Searched {
     query: String,
     index: Option<usize>,
     colors: Colors,
+    picked: Option<Range<usize>>,
 }
 
 /// What is kept for a document between frames.
@@ -219,7 +223,19 @@ impl RenderOnce for Document {
                     .with_stream_fade_stagger(FADE_STAGGER),
             );
         }
-        if self.markdown.scroll {
+        // While a block is picked, a document that does not scroll lays its
+        // blocks out as a list too, at the height it had, so each block's
+        // place is known.
+        let listed = (!self.markdown.scroll && self.markdown.lines.is_none())
+            .then(|| picking::listed_height(window.window_handle().window_id(), &state, cx))
+            .flatten();
+        if let Some(height) = listed {
+            div()
+                .w_full()
+                .h(height)
+                .child(view.scrollable(true).size_full())
+                .into_any_element()
+        } else if self.markdown.scroll {
             view.size_full().into_any_element()
         } else {
             view.w_full().into_any_element()
@@ -465,17 +481,20 @@ impl Kept {
             return;
         };
         let query = self.find.clone().unwrap_or_default();
+        let window_id = window.window_handle().window_id();
+        let picked = picking::highlighted(window_id, state.entity_id());
         let wanted = Searched {
             text: rendered.clone(),
             query: query.clone(),
             index: self.find_index,
             colors,
+            picked: picked.clone(),
         };
         if self.searched.as_ref() == Some(&wanted) {
             return;
         }
         // Nothing wanted and nothing marked: leave the view alone.
-        if query.is_empty() && self.searched.is_none() {
+        if query.is_empty() && picked.is_none() && self.searched.is_none() {
             return;
         }
         self.searched = Some(wanted);
@@ -492,7 +511,8 @@ impl Kept {
             };
             RangeHighlight::new(range.clone(), color)
         });
-        let marks: Vec<_> = marks.collect();
+        let picked = picked.map(|range| RangeHighlight::new(range, colors.pick));
+        let marks: Vec<_> = marks.chain(picked).collect();
         let moved = current != self.revealed_match;
         self.revealed_match = current;
         state.update(cx, |state, cx| {

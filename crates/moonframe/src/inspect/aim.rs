@@ -233,6 +233,7 @@ mod tests {
             path: Some(path.to_owned()),
             parent: parent.map(|placed| placed.crumb.clone()),
             sends: None,
+            block: None,
         })
     }
 
@@ -278,6 +279,7 @@ mod tests {
             path: None,
             parent: Some(panel.crumb.clone()),
             sends: None,
+            block: None,
         });
         let mut list = placed(
             "list.mail-list",
@@ -293,6 +295,7 @@ mod tests {
             path: Some("mail/1".to_owned()),
             parent: Some(marker),
             sends: None,
+            block: None,
         });
         let mut recorded = vec![panel, header, list.clone()];
         for index in 9..12 {

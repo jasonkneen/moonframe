@@ -300,6 +300,11 @@ impl Ui {
                 self.pick(from, pick, tx);
                 false
             },
+            // Rune picks no blocks yet: the mod hears that none was taken.
+            Request::PickBlock(request) => {
+                self.workspace_mut().send(from, from, request.answer(None));
+                true
+            },
             // Rune's text is not selectable yet: only what mods draw.
             Request::Text(request) => {
                 let mut workspace = self.workspace_mut();

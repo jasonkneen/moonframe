@@ -355,6 +355,36 @@ pick for `feedback` with the dialog closed, and using the pick opens it.
 `app/` topics are the app's: a mod can't publish them, nor send another mod
 a message passing for `app/` or `provider/` topic news.
 
+**A mod can ask for a block, whole.** `{ to = "app:pick-block", msg = {
+reply = "took" } }` lets the user pick one block of the main window: the
+pointer frames the `ui.text`, or the top-level block of a `ui.markdown`,
+under it; ↓ and ↑ step through the parts inside a markdown block (a list's
+items, nested ones too, a table's cells row by row, a quote's blocks),
+highlighted in the text; Enter or a click takes it, Escape leaves, and the
+wheel still scrolls. The mod hears `reply` with `picked = true`, `kind`
+(`text`, `paragraph`, `heading`, `list`, `list-item`, `quote`, `table`,
+`table-cell`, `code`, `definition`, `math`, `html`, `break`, or `block`
+for frontmatter and the like), `level` (a heading's), `text` (its whole
+text as shown), `markdown` (a markdown block's source) and `mod` (the mod
+that drew it), or with `picked = false`. A capture tool starts it from a
+shortcut:
+
+```lua
+update = function(state, msg)
+	if msg == "capture" then
+		return state, { { to = "app:pick-block", msg = { reply = "captured" } } }
+	elseif type(msg) == "table" and msg.msg == "captured" and msg.picked then
+		table.insert(state.clips, { text = msg.text, from = msg.mod })
+	end
+end,
+```
+
+Starting it ends an Inspect pick; while a block pick is already under way,
+another request is refused, and the banner names the mod that asked. While it
+runs, a document that does not scroll lays its blocks out as a list of the
+height it had, so each block's place is exact. Rune answers `picked = false`
+at once.
+
 "Copy for agent" copies that text and closes the card, but the file stays,
 so the selection is still there for you. "Clear" (or Esc) deletes it. The
 Components window's "Copy for agent" copies a request to add that component
