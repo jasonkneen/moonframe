@@ -19,10 +19,11 @@ pub(crate) use unsupported::*;
 #[cfg(all(feature = "browser", any(target_os = "macos", windows)))]
 mod platform {
     use {
-        super::super::{Event, Outbox, Page, sealed},
+        super::super::{Build, Event, Outbox, Page, Serve, folder, sealed},
         gpui_kit::{App, Bounds, Pixels, Window},
         moonframe_core::is_web_url,
         std::{
+            borrow::Cow,
             cell::Cell,
             rc::Rc,
             sync::{
@@ -120,22 +121,68 @@ mod platform {
             })
     }
 
+    /// The builder for a folder app ([`folder`]), reporting to `outbox`: its
+    /// pages answered from its folder under the folder policy, a session
+    /// that keeps nothing, the host's storage standing in, and no
+    /// navigation out of the folder.
+    fn folder_builder(serve: Serve, outbox: Outbox) -> WebViewBuilder<'static> {
+        let Serve { root, script, keep } = serve;
+        let (title, load) = (outbox.clone(), outbox);
+        WebViewBuilder::new()
+            .with_url(folder::start())
+            .with_visible(false)
+            .with_focused(false)
+            .with_bounds(Rect::default())
+            .with_incognito(true)
+            .with_initialization_script_for_main_only(script, true)
+            .with_custom_protocol(folder::SCHEME.to_owned(), move |_, request| {
+                let root = root.lock().map(|root| root.clone()).unwrap_or_default();
+                let answer =
+                    folder::respond(&root, request.method().as_str(), request.uri().path());
+                let mut response = wry::http::Response::builder()
+                    .status(answer.status)
+                    .header("Content-Type", answer.mime);
+                for (name, value) in folder::headers() {
+                    response = response.header(name, value);
+                }
+                response
+                    .body(Cow::Owned(answer.body))
+                    .unwrap_or_else(|_| wry::http::Response::new(Cow::Owned(Vec::new())))
+            })
+            .with_ipc_handler(move |request| {
+                if let (Some(file), Some(stored)) = (&keep, folder::reported(request.body()))
+                    && let Err(error) = folder::save(file, &stored)
+                {
+                    tracing::warn!("folder app storage {}: {error}", file.display());
+                }
+            })
+            .with_navigation_handler(|url: String| folder::navigable(&url))
+            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+            // Downloads go where the system keeps them.
+            .with_download_started_handler(|_, _| true)
+            .with_document_title_changed_handler(move |text| title.report(Event::Title(text)))
+            .with_on_page_load_handler(move |event, url| {
+                load.report(match event {
+                    PageLoadEvent::Started => Event::Started(url),
+                    PageLoadEvent::Finished => Event::Finished(url),
+                });
+            })
+    }
+
     /// Builds `page`'s view on a later turn, outside this frame, and hands it
-    /// to the page; the window draws again to place it. A `sealed` one is a
-    /// document's.
+    /// to the page; the window draws again to place it.
     pub(crate) fn start(
         page: Rc<Page>,
-        url: String,
+        build: Build,
         outbox: Outbox,
-        local: Arc<AtomicBool>,
-        sealed: bool,
         window: &mut Window,
         cx: &mut App,
     ) {
-        let builder = if sealed {
-            sealed_builder(outbox)
-        } else {
-            builder(url, outbox, local)
+        let sealed = matches!(build, Build::Sealed);
+        let builder = match build {
+            Build::Sealed => sealed_builder(outbox),
+            Build::Web { url, local } => builder(url, outbox, local),
+            Build::Folder(serve) => folder_builder(serve, outbox),
         };
         window
             .spawn(cx, async move |cx| {
@@ -532,12 +579,9 @@ mod platform {
 #[cfg(not(all(feature = "browser", any(target_os = "macos", windows))))]
 mod unsupported {
     use {
-        super::super::{Outbox, Page},
+        super::super::{Build, Outbox, Page},
         gpui_kit::{App, Bounds, Pixels, Window},
-        std::{
-            rc::Rc,
-            sync::{Arc, atomic::AtomicBool},
-        },
+        std::rc::Rc,
     };
 
     /// This platform has no web view; the element offers the system browser.
@@ -546,15 +590,7 @@ mod unsupported {
     /// Never built.
     pub(crate) enum Native {}
 
-    pub(crate) fn start(
-        page: Rc<Page>,
-        _: String,
-        _: Outbox,
-        _: Arc<AtomicBool>,
-        _: bool,
-        _: &mut Window,
-        _: &mut App,
-    ) {
+    pub(crate) fn start(page: Rc<Page>, _: Build, _: Outbox, _: &mut Window, _: &mut App) {
         page.built(Err("this platform has no web view".to_owned()));
     }
 

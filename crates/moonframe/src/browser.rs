@@ -16,6 +16,7 @@
 //! `loading` messages it asked for.
 
 mod document;
+mod folder;
 mod native;
 pub(crate) mod sealed;
 
@@ -30,14 +31,50 @@ use {
     std::{
         cell::{Cell, RefCell},
         collections::{BTreeMap, HashMap},
+        path::PathBuf,
         rc::Rc,
         sync::{
-            Arc,
+            Arc, Mutex,
             atomic::{AtomicBool, Ordering},
             mpsc::{self, Receiver, Sender},
         },
     },
 };
+
+/// What a page's view is built to show.
+// Only the native web views build one; Linux has none yet.
+#[cfg_attr(
+    not(all(feature = "browser", any(target_os = "macos", windows))),
+    allow(dead_code)
+)]
+pub(crate) enum Build {
+    /// Web pages, from this address.
+    Web { url: String, local: Arc<AtomicBool> },
+    /// A `ui.document`'s sealed HTML.
+    Sealed,
+    /// A folder app.
+    Folder(Serve),
+}
+
+/// A folder app's view: the folder it serves, which the mod may change,
+/// the host's storage script, and the file the storage is kept in.
+#[cfg_attr(
+    not(all(feature = "browser", any(target_os = "macos", windows))),
+    allow(dead_code)
+)]
+pub(crate) struct Serve {
+    pub(crate) root: Arc<Mutex<PathBuf>>,
+    pub(crate) script: String,
+    pub(crate) keep: Option<PathBuf>,
+}
+
+/// A folder app's page: its folder, and the file its storage is kept in.
+struct AppFolder {
+    root: Arc<Mutex<PathBuf>>,
+    keep: Option<PathBuf>,
+    /// The storage key, as the mod gave it: another one is another page.
+    key: Option<String>,
+}
 
 pub(crate) use native::SUPPORTED;
 
@@ -142,6 +179,8 @@ pub(crate) struct Page {
     /// last given.
     document: Option<RefCell<sealed::State>>,
     dark: Cell<Option<bool>>,
+    /// A folder app's.
+    folder: Option<AppFolder>,
 }
 
 impl Page {
@@ -165,15 +204,22 @@ impl Page {
         };
         self.local
             .store(moonframe_core::is_file_url(&url), Ordering::Relaxed);
-        native::start(
-            self.clone(),
-            url,
-            self.outbox.clone(),
-            self.local.clone(),
-            self.document.is_some(),
-            window,
-            cx,
-        );
+        let build = match (&self.folder, &self.document) {
+            (Some(app), _) => {
+                let stored = app.keep.as_deref().map(folder::load).unwrap_or_default();
+                Build::Folder(Serve {
+                    root: app.root.clone(),
+                    script: folder::storage_script(&stored, app.keep.is_some()),
+                    keep: app.keep.clone(),
+                })
+            },
+            (None, Some(_)) => Build::Sealed,
+            (None, None) => Build::Web {
+                url,
+                local: self.local.clone(),
+            },
+        };
+        native::start(self.clone(), build, self.outbox.clone(), window, cx);
     }
 
     /// Takes the view the platform built, or why it could not.
@@ -211,6 +257,17 @@ impl Page {
             if let Some(view) = &*self.native.borrow() {
                 view.zoom(element.zoom);
             }
+        }
+        if let (Some(app), Some(folder)) = (&self.folder, &element.folder) {
+            let moved = app.root.lock().is_ok_and(|mut root| {
+                let moved = *root != *folder;
+                root.clone_from(folder);
+                moved
+            });
+            if moved {
+                self.go(&mut state, &folder::start());
+            }
+            return;
         }
         if state.asked != element.url {
             state.asked = element.url.clone();
@@ -259,7 +316,10 @@ impl Page {
     /// for `browser-open`.
     fn command(&self, command: BrowserCommand) -> Option<String> {
         if command == BrowserCommand::Open {
-            return self.address().filter(|url| is_web_url(url));
+            // A folder app's address is the host's own.
+            return self
+                .address()
+                .filter(|url| self.folder.is_none() && is_web_url(url));
         }
         let native = self.native.borrow();
         let view = native.as_ref()?;
@@ -349,6 +409,15 @@ impl Page {
     }
 }
 
+/// Where folder apps' storage is kept, beside the app's state: one for
+/// each profile.
+pub(crate) fn storage_folder(profile: Option<&str>) -> PathBuf {
+    crate::paths::state(profile).with_file_name(match profile {
+        Some(profile) => format!("browser-storage-{profile}"),
+        None => "browser-storage".to_owned(),
+    })
+}
+
 /// `msg` with `fields` added: into it when it is a table with string keys,
 /// else as `{ msg = msg, ... }`.
 pub(crate) fn with<const N: usize>(msg: &Data, fields: [(&str, Data); N]) -> Data {
@@ -367,6 +436,9 @@ pub(crate) struct Browsers {
     sender: Sender<(String, Event)>,
     events: Receiver<(String, Event)>,
     wake: Arc<dyn Fn() + Send + Sync>,
+    /// Where folder apps' storage is kept, by mod and key; none keeps it
+    /// for a load only.
+    storage: Option<PathBuf>,
 }
 
 impl Browsers {
@@ -377,7 +449,14 @@ impl Browsers {
             sender,
             events,
             wake,
+            storage: None,
         }
+    }
+
+    /// Keeps folder apps' storage in `folder`; none keeps it for a load.
+    pub(crate) fn keeping_storage(mut self, folder: Option<PathBuf>) -> Self {
+        self.storage = folder;
+        self
     }
 
     /// The page `element` of the mod `owner` shows, made now if it is new,
@@ -386,10 +465,29 @@ impl Browsers {
     pub(crate) fn open(&mut self, owner: &str, element: &Browser) -> Result<Rc<Page>, String> {
         let key = format!("{owner}/{}", element.id);
         if let Some(page) = self.pages.get(&key) {
-            page.update(element);
-            return Ok(page.clone());
+            // A page made for web addresses, or for a folder app with
+            // another storage, is made again: its view was built for that.
+            let made_for = page.folder.as_ref().map(|app| &app.key);
+            if made_for == element.folder.as_ref().map(|_| &element.storage) {
+                page.update(element);
+                return Ok(page.clone());
+            }
+            self.pages.remove(&key);
         }
         self.room(owner)?;
+        let folder = element.folder.as_ref().map(|root| AppFolder {
+            root: Arc::new(Mutex::new(root.clone())),
+            keep: element.storage.as_ref().and_then(|key| {
+                let folder = self.storage.as_deref()?;
+                Some(folder::storage_file(folder, owner, key))
+            }),
+            key: element.storage.clone(),
+        });
+        let start = if folder.is_some() {
+            Some(folder::start())
+        } else {
+            element.url.clone()
+        };
         let page = Rc::new(Page {
             owner: owner.to_owned(),
             outbox: Outbox {
@@ -401,7 +499,7 @@ impl Browsers {
             local: Arc::new(AtomicBool::new(false)),
             state: RefCell::new(State {
                 asked: element.url.clone(),
-                pending: element.url.clone(),
+                pending: start,
                 zoom: element.zoom,
                 navigate: element.navigate.clone(),
                 loading: element.loading.clone(),
@@ -410,6 +508,7 @@ impl Browsers {
             drawn: Cell::new(None),
             document: None,
             dark: Cell::new(None),
+            folder,
         });
         self.pages.insert(key, page.clone());
         Ok(page)
@@ -633,6 +732,8 @@ mod tests {
                 Data::Bool(true),
             )]))),
             loading: Some(Data::String("loading".to_owned())),
+            folder: None,
+            storage: None,
         }
     }
 
@@ -755,6 +856,36 @@ mod tests {
         assert!(!browsers.visit("docs", "b", "a.test"));
         // The mod's address still stands: a new render does not undo it.
         assert_eq!(page.address().as_deref(), Some("https://a.test/"));
+    }
+
+    #[test]
+    fn a_folder_app_starts_on_its_index_and_another_storage_is_another_page() {
+        let mut browsers = browsers().keeping_storage(Some(std::path::PathBuf::from("/tmp/kept")));
+        let app = |storage: Option<&str>| Browser {
+            folder: Some(std::path::PathBuf::from("/tmp/acme")),
+            storage: storage.map(str::to_owned),
+            ..element("board", None)
+        };
+        let page = browsers.open("notes", &app(Some("board"))).unwrap();
+        assert_eq!(
+            page.state.borrow().pending.as_deref(),
+            Some(super::folder::start().as_str())
+        );
+        let kept = page.folder.as_ref().and_then(|app| app.keep.clone());
+        assert_eq!(
+            kept,
+            Some(std::path::PathBuf::from("/tmp/kept/notes/board.json"))
+        );
+        let same = browsers.open("notes", &app(Some("board"))).unwrap();
+        assert!(Rc::ptr_eq(&page, &same));
+        let other = browsers.open("notes", &app(None)).unwrap();
+        assert!(!Rc::ptr_eq(&page, &other));
+        let web = browsers
+            .open("notes", &element("board", Some("https://a.test/")))
+            .unwrap();
+        assert!(web.folder.is_none());
+        // A folder app's address is the host's own, never the system's.
+        assert_eq!(other.command(moonframe_core::BrowserCommand::Open), None);
     }
 
     #[test]

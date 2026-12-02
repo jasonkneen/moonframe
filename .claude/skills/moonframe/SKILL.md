@@ -543,6 +543,22 @@ ui.input { id = "docs-address", value = state.page.url, browser = "docs" }  -- i
   The page itself may follow links only to those (and `about:blank`); a
   link that opens a new window opens in the same page, and downloads are
   refused.
+- **Folder apps:** `ui.browser { id = "board", folder = "/abs/path",
+  storage = "board" }` shows that folder's `index.html` in place of a
+  `url`, under one strict policy, whatever the folder holds. It is served
+  from the folder alone through the host's own scheme (no `file:` address,
+  nothing outside the folder, even through a link), in an opaque origin
+  (a CSP `sandbox` without `allow-same-origin`): it reaches neither the
+  app, nor its storage, nor any other page. Scripts and stylesheets come
+  from the folder only, inline style is allowed, and nothing reaches the
+  network: no `fetch`, forms, fonts or module scripts. Dialogs (`alert`,
+  `confirm`) and downloads work. It navigates within the folder only.
+  An opaque origin has no `localStorage`, so the host stands one in: with
+  `storage = "<key>"` (1 to 64 of a-z, A-Z, 0-9, `-`, `_` and `.`) what the
+  page stores is kept for the mod under that key (up to 5 MiB, beside the
+  app's state) and given back on the next load; without it, it lasts one
+  load. A new `folder` reloads the page; another `storage` makes a new
+  one. `browser-open` does nothing for a folder app.
 - **Address bar:** `ui.input { browser = "<id>" }` (with `to = "mod"` for
   another mod's) drives the page itself, with nothing in `update`: Enter
   loads the text, even the address already shown (`example.com` over

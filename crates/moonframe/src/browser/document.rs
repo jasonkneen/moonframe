@@ -48,6 +48,7 @@ impl Browsers {
             }),
             drawn: Cell::new(None),
             document: Some(RefCell::new(document)),
+            folder: None,
             dark: Cell::new(None),
         });
         self.pages.insert(key, page.clone());

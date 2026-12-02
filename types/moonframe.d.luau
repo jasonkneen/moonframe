@@ -1081,6 +1081,13 @@ export type BrowserProps = {
 	state: string?,
 	id: string?,
 	url: string?,
+	-- A folder app, in place of `url`: an absolute folder whose
+	-- `index.html` shows in an opaque origin with no network, its scripts
+	-- and stylesheets from the folder only.
+	folder: string?,
+	-- With `folder`: the key its localStorage is kept under for the mod,
+	-- across loads and launches; without it, it lasts one load.
+	storage: string?,
 	-- The page's zoom factor, 0.25 to 5.
 	zoom: number?,
 	-- Sent as the page navigates, its title changes or a load starts or

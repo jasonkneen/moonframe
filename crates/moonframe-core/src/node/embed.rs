@@ -65,6 +65,14 @@ pub struct Browser {
     pub navigate: Option<Data>,
     /// Sent as a load starts and finishes, with `loading` and `url` added.
     pub loading: Option<Data>,
+    /// A local folder's `index.html` to show instead of `url`, as a folder
+    /// app: served from the folder alone, in an opaque origin, with no
+    /// network (see the host's `browser::folder`).
+    pub folder: Option<PathBuf>,
+    /// For a folder app: the key its `localStorage` is kept under by the
+    /// host, for this mod, across loads and launches. Without it the
+    /// storage lasts one load.
+    pub storage: Option<String>,
 }
 
 /// A view the app on Moonframe writes in Rust and registers by `name`
