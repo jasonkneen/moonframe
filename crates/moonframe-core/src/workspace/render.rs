@@ -125,8 +125,9 @@ impl Workspace {
         let mut regions: BTreeMap<String, Vec<Data>> = BTreeMap::new();
         let names: BTreeSet<&str> = self
             .mods
-            .values()
-            .filter_map(|slot| slot.meta()?.region.as_deref())
+            .iter()
+            .filter(|(name, _)| !scratch(name))
+            .filter_map(|(_, slot)| slot.meta()?.region.as_deref())
             .collect();
         for region in names {
             regions.insert(
@@ -203,14 +204,18 @@ impl Workspace {
                 component.tab.as_ref()?,
             ))
         });
-        let mods = self.mods.iter().filter_map(|(name, slot)| {
-            let meta = slot.meta()?;
-            Some((
-                format!("mod:{name}"),
-                meta.title.as_ref().unwrap_or(name),
-                meta.tab.as_ref()?,
-            ))
-        });
+        let mods = self
+            .mods
+            .iter()
+            .filter(|(name, _)| !scratch(name))
+            .filter_map(|(name, slot)| {
+                let meta = slot.meta()?;
+                Some((
+                    format!("mod:{name}"),
+                    meta.title.as_ref().unwrap_or(name),
+                    meta.tab.as_ref()?,
+                ))
+            });
         let mut kinds: Vec<(String, Data)> = components
             .chain(mods)
             .map(|(kind, title, tab)| {

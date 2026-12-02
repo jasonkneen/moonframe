@@ -721,6 +721,7 @@ impl Workspace {
         let mut members: Vec<(i64, &str)> = self
             .mods
             .iter()
+            .filter(|(name, _)| !scratch(name))
             .filter_map(|(name, slot)| {
                 let meta = slot.meta()?;
                 (meta.region.as_deref() == Some(region)).then_some((meta.order, name.as_str()))

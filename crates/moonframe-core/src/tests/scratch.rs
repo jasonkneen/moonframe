@@ -150,3 +150,42 @@ return mod {
         "nothing from scratch may reach the store: {kept:?}"
     );
 }
+
+#[test]
+fn a_scratch_mod_is_kept_out_of_kinds_and_regions() {
+    let offering = r#"
+return mod {
+  title = "Scratch Tab",
+  region = "sidebar",
+  tab = { title = "Scratch Tab" },
+  view = function() return ui.text "scratch" end,
+}
+"#;
+    let inspector = r#"
+return mod {
+  view = function(_state, app)
+    local kinds = {}
+    for _, kind in ipairs(app.kinds or {}) do
+      table.insert(kinds, kind.kind)
+    end
+    local sidebar = app.regions and app.regions.sidebar or {}
+    return ui.text("kinds=" .. table.concat(kinds, ",") .. "|sidebar=" .. table.concat(sidebar, ","))
+  end,
+}
+"#;
+    let dir = app(&[("inspector", inspector)]);
+    let outside = tempfile::tempdir().unwrap();
+    write(outside.path(), "offered/main.luau", offering);
+    let mut workspace = Workspace::open(dir.path(), false);
+    let entries = crate::entries::Entries::default();
+    entries
+        .add_scratch("offered", outside.path().join("offered"))
+        .unwrap();
+    workspace.set_roots(entries.apply(workspace.roots().clone()));
+    assert!(workspace.region("sidebar").is_empty());
+    let shown = format!("{:?}", workspace.slot("inspector").and_then(|s| s.view()));
+    assert!(
+        !shown.contains("scratch:offered"),
+        "scratch mod must not appear in app.kinds or app.regions: {shown}"
+    );
+}
