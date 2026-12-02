@@ -413,3 +413,54 @@ fn todays_views_move_on_at_midnight() {
     let summary = last(&seen, "app", |_| true).unwrap();
     assert_eq!(summary["today"], "2026-11-11");
 }
+
+#[test]
+fn a_mod_cannot_watch_unbounded_history_views() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Vault");
+    let (host, seen) = host(&root);
+    let mut provider = Provider::default();
+    provider.start(&host).unwrap();
+    wait_ready(&mut provider, &host, &seen);
+    let refused = |data: Option<Value>| {
+        data.and_then(|data| data["error"].as_str().map(str::to_string))
+            .is_some_and(|error| error.starts_with("too many"))
+    };
+    let watch = |provider: &mut Provider, from: &str, id: &str| {
+        ask(
+            provider,
+            &host,
+            from,
+            json!({ "watch": { "id": id, "kind": "history", "path": "notes/Welcome.md" } }),
+        );
+    };
+
+    for n in 0..8 {
+        watch(&mut provider, "spammer", &format!("h{n}"));
+        assert!(!refused(view(&seen, "spammer", &format!("h{n}"))));
+    }
+    watch(&mut provider, "spammer", "h8");
+    assert!(refused(view(&seen, "spammer", "h8")));
+    assert_eq!(provider.views.len(), 8);
+
+    // Asking again under an id it already has replaces, not adds.
+    ask(
+        &mut provider,
+        &host,
+        "spammer",
+        json!({ "watch": { "id": "h0", "kind": "history", "path": "notes/Inbox ideas.md" } }),
+    );
+    assert!(!refused(view(&seen, "spammer", "h0")));
+
+    // Another mod has its own allowance, and other kinds still fit.
+    watch(&mut provider, "library", "h0");
+    assert!(!refused(view(&seen, "library", "h0")));
+    ask(
+        &mut provider,
+        &host,
+        "spammer",
+        json!({ "watch": { "id": "list", "kind": "list", "folder": "notes" } }),
+    );
+    assert!(!refused(view(&seen, "spammer", "list")));
+    assert_eq!(provider.views.len(), 10);
+}

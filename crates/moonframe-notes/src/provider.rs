@@ -35,6 +35,7 @@
 mod actions;
 mod background;
 mod enhance;
+mod quota;
 mod save;
 mod search;
 mod session;
@@ -496,6 +497,14 @@ impl Provider {
                 .views
                 .get(&key)
                 .is_some_and(|view| view.query == *watch);
+            if !unchanged && let Some(problem) = quota::refusal(&self.views, &key, watch) {
+                send(
+                    host,
+                    from,
+                    json!({ "view": id, "data": { "error": problem } }),
+                );
+                return;
+            }
             if !unchanged {
                 let was_search = self.views.get(&key).is_some_and(|view| {
                     view.query.get("kind").and_then(Value::as_str) == Some("search")
