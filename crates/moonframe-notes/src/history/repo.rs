@@ -185,7 +185,9 @@ pub(super) fn commit_disk_paths(
             continue;
         }
         let disk = root.join(rel);
-        if disk.is_file() {
+        // A symlink (or a path through one) may lead outside the vault: never
+        // read through it, record the path as absent instead.
+        if is_vault_file(root, &disk) {
             let bytes = fs::read(&disk)?;
             let blob_id = repo
                 .write_blob(&bytes)
@@ -615,6 +617,16 @@ pub(super) fn is_trackable_path(rel: &str) -> bool {
     true
 }
 
+/// Whether `disk` is a regular file that really lives inside `root`, with no symlink on the way.
+fn is_vault_file(root: &Path, disk: &Path) -> bool {
+    let plain = fs::symlink_metadata(disk).is_ok_and(|meta| meta.is_file());
+    plain
+        && match (fs::canonicalize(root), fs::canonicalize(disk)) {
+            (Ok(root), Ok(disk)) => disk.starts_with(root),
+            _ => false,
+        }
+}
+
 /// The vault's `.gitignore` and `.git/info/exclude`, plus nested `.gitignore` files.
 struct IgnoreRules {
     root: PathBuf,
@@ -634,17 +646,14 @@ impl IgnoreRules {
         }
     }
 
-    /// Whether `rel` (or any parent folder) is excluded by an ignore file.
+    /// Whether `rel` (or any parent folder) is excluded by an ignore file. As in
+    /// Git, a deeper `.gitignore` overrides a shallower one, and a later rule a earlier one.
     fn is_ignored(&self, rel: &str) -> bool {
         let path = self.root.join(rel);
-        if self
-            .root_rules
-            .matched_path_or_any_parents(&path, false)
-            .is_ignore()
-        {
-            return true;
-        }
-        // Nested `.gitignore` files in the folders above `rel`.
+        let mut verdict = match self.root_rules.matched_path_or_any_parents(&path, false) {
+            ignore::Match::Ignore(_) => true,
+            ignore::Match::Whitelist(_) | ignore::Match::None => false,
+        };
         let mut dir = self.root.clone();
         let parts: Vec<&str> = rel.split('/').collect();
         for part in &parts[..parts.len().saturating_sub(1)] {
@@ -657,13 +666,15 @@ impl IgnoreRules {
             if builder.add(&nested).is_some() {
                 continue;
             }
-            if let Ok(rules) = builder.build()
-                && rules.matched_path_or_any_parents(&path, false).is_ignore()
-            {
-                return true;
+            if let Ok(rules) = builder.build() {
+                match rules.matched_path_or_any_parents(&path, false) {
+                    ignore::Match::Ignore(_) => verdict = true,
+                    ignore::Match::Whitelist(_) => verdict = false,
+                    ignore::Match::None => {},
+                }
             }
         }
-        false
+        verdict
     }
 }
 

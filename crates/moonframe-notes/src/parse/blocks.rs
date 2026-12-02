@@ -16,13 +16,15 @@ use {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BlockKind {
-    Heading,
-    Paragraph,
-    List,
-    Quote,
+    // keep-sorted start
     Code,
     Footnote,
+    Heading,
+    List,
     Other,
+    Paragraph,
+    Quote,
+    // keep-sorted end
 }
 
 /// One logical block in a note's body, with its exact byte range in `source`.
@@ -61,39 +63,10 @@ pub fn section_key(title: &str) -> String {
     title.nfkc().collect::<String>().trim().to_lowercase()
 }
 
-/// `%% ... %%` comment ranges outside fenced code, whose headings are not structure.
-fn hidden_comments(source: &str) -> Vec<Range<usize>> {
-    if !source.contains("%%") {
-        return Vec::new();
-    }
-    let lines = Lines::new(source);
-    let mut code = inline::Mask::default();
-    let mut line_no = 1;
-    while line_no <= lines.count() {
-        let Some(fence) = fence_marker(lines.text(source, line_no)) else {
-            line_no += 1;
-            continue;
-        };
-        let start = lines.start(line_no);
-        let mut end_line = line_no;
-        line_no += 1;
-        while line_no <= lines.count() {
-            end_line = line_no;
-            line_no += 1;
-            if closes_fence(lines.text(source, end_line), fence) {
-                break;
-            }
-        }
-        code.add(start..line_end_offset(source, &lines, end_line));
-    }
-    code.seal();
-    inline::comments(source, &code)
-}
-
 /// Splits `source`'s body (after frontmatter) into logical Markdown blocks.
 pub fn split_blocks(source: &str) -> Vec<DocumentBlock> {
     let lines = Lines::new(source);
-    let comments = hidden_comments(source);
+    let comments = super::comment_ranges(source);
     let hidden = |offset: usize| comments.iter().any(|range| range.contains(&offset));
     let heading_at = |line_no: u32| {
         let raw = lines.text(source, line_no);
@@ -806,5 +779,13 @@ mod tests {
         let updated = replace_section(doc, "Changes", "Generated.");
         assert!(updated.contains("Human text."));
         assert!(updated.contains("%%\n## Changes\n%%"));
+    }
+
+    #[test]
+    fn inline_code_percent_signs_do_not_open_comments() {
+        let doc = "## Changes\n\nThe operator is `%%`.\n\n## Notes\n\nKeep me.\n";
+        let updated = replace_section(doc, "Changes", "New.");
+        assert!(updated.contains("Keep me."), "{updated}");
+        assert_eq!(sections(doc).len(), 2);
     }
 }

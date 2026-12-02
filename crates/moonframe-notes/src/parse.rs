@@ -109,14 +109,16 @@ impl LinkKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EmbedMode {
+    // keep-sorted start
+    /// `![[Note#^block]]`
+    Block,
     /// `![[Note]]`
     Full,
     /// `![[Note#Heading]]`
     Section,
-    /// `![[Note#^block]]`
-    Block,
     /// `![[Note|summary]]`
     Summary,
+    // keep-sorted end
 }
 
 impl EmbedMode {
@@ -372,13 +374,8 @@ fn is_iso_date(text: &str) -> bool {
         && bytes[8..10].iter().all(u8::is_ascii_digit)
 }
 
-/// The mask, the markdown structure and the wikilinks of `source`.
-fn analyse(
-    source: &str,
-    lines: &Lines,
-    fenced: Option<&frontmatter::Fenced<'_>>,
-    body_start: usize,
-) -> (Mask, Structure, Vec<(Option<String>, WikiSpan)>) {
+/// Code, math, HTML and frontmatter masked, and the markdown structure found on the way.
+fn code_mask(source: &str, lines: &Lines, body_start: usize) -> (Mask, Structure) {
     let mut mask = Mask::default();
     mask.add(0..body_start);
     let mut structure = Structure::default();
@@ -389,9 +386,30 @@ fn analyse(
     if let Ok(root) = to_mdast(source, &options) {
         walk(&root, source, lines, &mut mask, &mut structure);
     }
+    mask.seal();
+    (mask, structure)
+}
+
+/// `%% ... %%` comments in `source`, outside code and frontmatter.
+pub(crate) fn comment_ranges(source: &str) -> Vec<Range<usize>> {
+    if !source.contains("%%") {
+        return Vec::new();
+    }
+    let lines = Lines::new(source);
+    let (mask, _) = code_mask(source, &lines, body_start(source));
+    inline::comments(source, &mask)
+}
+
+/// The mask, the markdown structure and the wikilinks of `source`.
+fn analyse(
+    source: &str,
+    lines: &Lines,
+    fenced: Option<&frontmatter::Fenced<'_>>,
+    body_start: usize,
+) -> (Mask, Structure, Vec<(Option<String>, WikiSpan)>) {
+    let (mut mask, structure) = code_mask(source, lines, body_start);
     // Comments are found with code already masked (`%%` in code is text),
     // then masked themselves.
-    mask.seal();
     for comment in inline::comments(source, &mask) {
         mask.add(comment);
     }

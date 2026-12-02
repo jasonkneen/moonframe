@@ -27,12 +27,14 @@ pub const AUTHOR_DOMAIN: &str = "moonbase.local";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Actor {
-    You,
-    External,
+    // keep-sorted start
     Assistant,
     Capture,
+    External,
     Import,
     Seed,
+    You,
+    // keep-sorted end
 }
 
 impl Actor {
@@ -345,6 +347,10 @@ impl History {
         to_oid: Option<&str>,
     ) -> Result<NodeDiff, Error> {
         let file = crate::vault_file(&self.root, path)?;
+        // Content a person removed stays out of reach of the views that show diffs.
+        if !repo_has_file(&file) {
+            return Err(Error::NotFound(path.to_string()));
+        }
         let repo = self.open_repo()?;
         let working = || std::fs::read_to_string(&file).unwrap_or_default();
         let mut from_text = self.read(from_oid, path)?;
@@ -408,6 +414,11 @@ impl History {
     pub fn locks(&self, path: &str) -> Result<Locks, Error> {
         Ok(self.authorship(path, LOCK_HISTORY_DEPTH)?.locks())
     }
+}
+
+/// Whether `file` is a regular, non-symlink file.
+fn repo_has_file(file: &Path) -> bool {
+    std::fs::symlink_metadata(file).is_ok_and(|meta| meta.is_file())
 }
 
 pub(crate) fn now_secs() -> i64 {

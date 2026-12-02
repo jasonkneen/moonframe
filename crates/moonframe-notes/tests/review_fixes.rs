@@ -160,3 +160,42 @@ fn journal_sync_keeps_human_edited_bullets() {
     assert!(after.contains("(my words)"), "{after}");
     assert!(after.contains("Two"), "{after}");
 }
+
+#[test]
+fn nested_gitignore_can_whitelist_a_note() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(temp.path().join(".gitignore"), "*.md\n").unwrap();
+    fs::create_dir_all(temp.path().join("notes")).unwrap();
+    fs::write(temp.path().join("notes/.gitignore"), "!keep.md\n").unwrap();
+    fs::write(temp.path().join("notes/keep.md"), "# Keep\n").unwrap();
+    fs::write(temp.path().join("notes/drop.md"), "# Drop\n").unwrap();
+    let _vault = vault_in(&temp);
+    let tracked = git(temp.path(), &["ls-tree", "-r", "--name-only", "HEAD"]);
+    assert!(tracked.contains("notes/keep.md"), "{tracked}");
+    assert!(!tracked.contains("drop.md"), "{tracked}");
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_notes_are_never_read_into_history() {
+    let temp = tempfile::tempdir().unwrap();
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    fs::write(outside.path(), "private key").unwrap();
+    let mut vault = vault_in(&temp);
+    vault.create("wiki/s.md", "# S\n").unwrap();
+    fs::remove_file(temp.path().join("wiki/s.md")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), temp.path().join("wiki/s.md")).unwrap();
+    vault.absorb_external().unwrap();
+    let log = git(temp.path(), &["log", "-p", "--all"]);
+    assert!(!log.contains("private key"), "{log}");
+}
+
+#[test]
+fn diff_of_a_deleted_note_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut vault = vault_in(&temp);
+    vault.create("old.md", "# Old\n\napi key\n").unwrap();
+    let head = vault.history().unwrap().head_oid().unwrap().unwrap();
+    vault.trash("old.md").unwrap();
+    assert!(vault.node_diff("old.md", &head, None).is_err());
+}
