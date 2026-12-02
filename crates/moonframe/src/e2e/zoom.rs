@@ -59,3 +59,42 @@ fn a_mod_zooms_every_length_it_gives_and_still_reads_its_own(cx: &mut TestAppCon
     assert_eq!(window.bounds("box").size, before.size);
     assert!(window.view().contains("zoom=1 "), "{}", window.view());
 }
+
+#[gpui_kit::test]
+fn a_flood_of_zoom_requests_is_capped(cx: &mut TestAppContext) {
+    const FLOOD: &str = r##"
+return mod {
+	init = function() return { log = "" } end,
+	update = function(state, msg)
+		if msg == "flood" then
+			local sends = {}
+			for i = 1, 20 do
+				table.insert(sends, { to = "app:zoom", msg = { scale = if i % 2 == 1 then 1.25 else 1.5 } })
+			end
+			-- Past the burst cap: must be ignored.
+			table.insert(sends, { to = "app:zoom", msg = { scale = 2 } })
+			return state, sends
+		end
+	end,
+	view = function(state, app)
+		return shell(state, ui.column {
+			ui.text { `zoom={app.zoom}` },
+			ui.row { class = "flood", msg = "flood", ui.text "Flood" },
+		})
+	end,
+}
+"##;
+    crate::zoom::set_scale(1.);
+    let mut window = open(cx, FLOOD);
+    window.click("flood");
+    let view = window.view();
+    assert!(
+        view.contains("zoom=1.25") || view.contains("zoom=1.5"),
+        "initial zoom changes applied before the cap: {view}"
+    );
+    assert!(
+        !view.contains("zoom=2"),
+        "zoom requests past the burst cap were ignored: {view}"
+    );
+    crate::zoom::set_scale(1.);
+}

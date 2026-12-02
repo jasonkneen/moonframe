@@ -385,7 +385,7 @@ impl MoonframeApp {
             selected: None,
         };
         app.load_measure();
-        app.load_zoom();
+        app.load_zoom(cx);
         // `app.window` at the zoom just loaded, before the views draw.
         app.workspace
             .set_window(window_state(app.chrome.titlebar, window, cx));

@@ -67,6 +67,8 @@ pub(crate) struct Hub {
     next: u64,
     launch: Launch,
     history: Option<Arc<Kept>>,
+    /// Rate-limiting and debounced saving for `app:zoom` across every window.
+    pub(super) zoom: zooming::Zoom,
 }
 
 /// A main window, as the hub knows it.
@@ -141,6 +143,7 @@ impl Hub {
             .detach();
             // Processes are told to leave as the app quits, and waited for.
             cx.on_app_quit(|hub, _| {
+                hub.zoom.flush();
                 hub.providers.shutdown();
                 async {}
             })
@@ -169,6 +172,7 @@ impl Hub {
                 next: 0,
                 launch,
                 history,
+                zoom: zooming::Zoom::default(),
             }
         });
         cx.set_global(Installed(hub.clone()));

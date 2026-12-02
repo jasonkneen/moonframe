@@ -21,13 +21,18 @@ pub(crate) fn scale() -> f32 {
     SCALE.get()
 }
 
-/// Sets the zoom, kept within 80% to 200%; whether it changed.
-pub(crate) fn set_scale(scale: f32) -> bool {
-    let scale = if scale.is_finite() {
+/// `scale` kept within 80% to 200%, or 100% if it is not a finite number.
+pub(crate) fn clamp(scale: f32) -> f32 {
+    if scale.is_finite() {
         scale.clamp(MIN_ZOOM, MAX_ZOOM)
     } else {
         1.
-    };
+    }
+}
+
+/// Sets the zoom, kept within 80% to 200%; whether it changed.
+pub(crate) fn set_scale(scale: f32) -> bool {
+    let scale = clamp(scale);
     SCALE.replace(scale) != scale
 }
 
