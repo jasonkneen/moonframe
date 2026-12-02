@@ -28,11 +28,12 @@ mod platform {
             rc::Rc,
             sync::{
                 Arc,
-                atomic::{AtomicBool, Ordering},
+                atomic::{AtomicBool, AtomicUsize, Ordering},
+                mpsc::{self, TrySendError},
             },
         },
         wry::{
-            NewWindowResponse, PageLoadEvent, Rect, WebViewBuilder,
+            NewWindowResponse, PageLoadEvent, Rect, RequestAsyncResponder, WebViewBuilder,
             dpi::{LogicalPosition, LogicalSize},
         },
     };
@@ -121,15 +122,99 @@ mod platform {
             })
     }
 
+    /// Maximum queued custom-protocol requests per folder view before excess
+    /// requests are shed with `429 Too Many Requests`.
+    const MAX_PENDING_REQUESTS: usize = 32;
+    /// Maximum response bytes in flight waiting to be delivered to the web view
+    /// per folder app.
+    const MAX_IN_FLIGHT_BYTES: usize = 64 * 1024 * 1024;
+
+    /// Releases reserved in-flight response bytes once delivery completes or is
+    /// dropped.
+    struct ByteBudget {
+        bytes: usize,
+        in_flight: Arc<AtomicUsize>,
+    }
+
+    impl Drop for ByteBudget {
+        fn drop(&mut self) {
+            self.in_flight.fetch_sub(self.bytes, Ordering::AcqRel);
+        }
+    }
+
+    fn folder_response(answer: folder::Answer) -> wry::http::Response<Cow<'static, [u8]>> {
+        let mut response = wry::http::Response::builder()
+            .status(answer.status)
+            .header("Content-Type", answer.mime);
+        for (name, value) in folder::headers() {
+            response = response.header(name, value);
+        }
+        response
+            .body(Cow::Owned(answer.body))
+            .unwrap_or_else(|_| wry::http::Response::new(Cow::Owned(Vec::new())))
+    }
+
+    fn deliver_folder_response(
+        responder: RequestAsyncResponder,
+        answer: folder::Answer,
+        in_flight: &Arc<AtomicUsize>,
+    ) {
+        let bytes = answer.body.len();
+        in_flight.fetch_add(bytes, Ordering::AcqRel);
+        let budget = ByteBudget {
+            bytes,
+            in_flight: in_flight.clone(),
+        };
+        let response = folder_response(answer);
+        #[cfg(target_os = "macos")]
+        dispatch2::DispatchQueue::main().exec_async(move || {
+            responder.respond(response);
+            drop(budget);
+        });
+        #[cfg(windows)]
+        {
+            responder.respond(response);
+            drop(budget);
+        }
+    }
+
     /// The builder for a folder app ([`folder`]), reporting to `outbox`: its
-    /// pages answered from its folder under the folder policy once the runtime
-    /// opaque-origin probe passes, a session that keeps nothing, the host's
-    /// storage standing in, and no navigation out of the folder.
+    /// pages answered from its folder off the main thread under the folder
+    /// policy once the runtime opaque-origin probe passes, a session that keeps
+    /// nothing, the host's storage standing in, and no navigation out of the
+    /// folder.
     fn folder_builder(serve: Serve, outbox: Outbox) -> WebViewBuilder<'static> {
         let Serve { root, keeper, gate } = serve;
         let reports = keeper.clone();
         let (gate_ipc, gate_title) = (gate.clone(), gate.clone());
         let (title, load, probe_outbox) = (outbox.clone(), outbox.clone(), outbox);
+        let (requests_tx, requests_rx) =
+            mpsc::sync_channel::<(String, String, RequestAsyncResponder)>(MAX_PENDING_REQUESTS);
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let requests = std::thread::Builder::new()
+            .name("folder-app-files".to_owned())
+            .spawn(move || {
+                while let Ok((method, path, responder)) = requests_rx.recv() {
+                    if in_flight.load(Ordering::Acquire) >= MAX_IN_FLIGHT_BYTES {
+                        deliver_folder_response(
+                            responder,
+                            folder::Answer {
+                                status: 429,
+                                mime: "text/plain",
+                                body: Vec::new(),
+                            },
+                            &in_flight,
+                        );
+                        continue;
+                    }
+                    let root = root.lock().map(|root| root.clone()).unwrap_or_default();
+                    let answer = gate.serve(&root, &keeper, &method, &path);
+                    deliver_folder_response(responder, answer, &in_flight);
+                }
+            })
+            .map(|_| requests_tx)
+            .map_err(|error| tracing::warn!("folder app files: {error}"))
+            .ok();
         WebViewBuilder::new()
             .with_url(folder::probe_url())
             .with_visible(false)
@@ -137,24 +222,32 @@ mod platform {
             .with_bounds(Rect::default())
             .with_incognito(true)
             .with_initialization_script_for_main_only(folder::storage::script(), true)
-            .with_custom_protocol(folder::SCHEME.to_owned(), move |_, request| {
-                let root = root.lock().map(|root| root.clone()).unwrap_or_default();
-                let answer = gate.serve(
-                    &root,
-                    &keeper,
-                    request.method().as_str(),
-                    request.uri().path(),
-                );
-                let mut response = wry::http::Response::builder()
-                    .status(answer.status)
-                    .header("Content-Type", answer.mime);
-                for (name, value) in folder::headers() {
-                    response = response.header(name, value);
-                }
-                response
-                    .body(Cow::Owned(answer.body))
-                    .unwrap_or_else(|_| wry::http::Response::new(Cow::Owned(Vec::new())))
-            })
+            .with_asynchronous_custom_protocol(
+                folder::SCHEME.to_owned(),
+                move |_, request, responder| {
+                    let method = request.method().as_str().to_owned();
+                    let path = request.uri().path().to_owned();
+                    let Some(tx) = &requests else {
+                        responder.respond(folder_response(folder::Answer {
+                            status: 503,
+                            mime: "text/plain",
+                            body: Vec::new(),
+                        }));
+                        return;
+                    };
+                    if let Err(
+                        TrySendError::Full((_, _, responder))
+                        | TrySendError::Disconnected((_, _, responder)),
+                    ) = tx.try_send((method, path, responder))
+                    {
+                        responder.respond(folder_response(folder::Answer {
+                            status: 429,
+                            mime: "text/plain",
+                            body: Vec::new(),
+                        }));
+                    }
+                },
+            )
             // Probe messages are short-circuited by prefix; storage reports are
             // only swapped in, read and saved off this turn.
             .with_ipc_handler(move |request| {
