@@ -15,9 +15,13 @@ use {
     },
 };
 
+mod lists;
 mod slow;
 
-pub(crate) use slow::{is_slow, now, set_slow};
+pub(crate) use {
+    lists::{Leaves, ListRow, ListRows, Lists},
+    slow::{is_slow, now, set_slow},
+};
 
 pub(crate) struct Motion {
     panes: Recent<Track>,
@@ -265,33 +269,11 @@ impl Tweens {
 #[derive(Default)]
 pub(crate) struct Keyed {
     pub(crate) containers: HashMap<String, Drawn>,
-    /// The keyed rows each `ui.list` last drew, by list path. Unlike
-    /// containers, kept across frames that do not draw the list (a live
-    /// frame replays it), so a row that goes after one still leaves.
-    pub(crate) lists: HashMap<String, ListRows>,
-}
-
-/// How long a list not drawn keeps its rows for a leave to play.
-const LIST_ROWS_KEPT: Duration = Duration::from_secs(60);
-
-/// A `ui.list`'s keyed rows as last drawn, and those still leaving.
-#[derive(Clone)]
-pub(crate) struct ListRows {
-    pub(crate) rows: Vec<ListRow>,
-    pub(crate) seen: Instant,
-}
-
-#[derive(Clone)]
-pub(crate) struct ListRow {
-    pub(crate) key: String,
-    /// Its row number; for one leaving, that of the row it sits above.
-    pub(crate) index: usize,
-    pub(crate) node: Rc<Node>,
-    /// How it leaves, from its rules; `None` when it goes at once.
-    pub(crate) transition: Option<Transition>,
-    /// Its height at rest, in pixels.
-    pub(crate) height: f32,
-    pub(crate) leaving: bool,
+    /// The rows each `ui.list` with an animated row last drew, by list
+    /// path. Unlike containers, carried over frames that do not draw the
+    /// list (a live frame replays it), so a row that goes after one still
+    /// leaves.
+    pub(crate) lists: Lists,
 }
 
 /// One container's keyed children: every key, and a copy of each animated
@@ -372,19 +354,17 @@ impl Motion {
     pub(crate) fn begin_frame(&mut self) -> Keyed {
         let last = std::mem::take(&mut self.keyed);
         // Lists the coming frame does not draw keep what they showed.
-        let now = now();
-        self.keyed.lists = last
-            .lists
-            .iter()
-            .filter(|(_, rows)| now.saturating_duration_since(rows.seen) < LIST_ROWS_KEPT)
-            .map(|(path, rows)| (path.clone(), rows.clone()))
-            .collect();
+        self.keyed.lists = lists::carry(&last.lists, now());
         last
     }
 
-    /// Records the keyed rows a `ui.list` drew this frame.
-    pub(crate) fn drew_list(&mut self, path: String, rows: ListRows) {
-        self.keyed.lists.insert(path, rows);
+    /// Records the rows a `ui.list` drew this frame; `None` when none of
+    /// them can leave, which keeps nothing for it.
+    pub(crate) fn drew_list(&mut self, path: String, rows: Option<ListRows>) {
+        match rows {
+            Some(rows) => self.keyed.lists.insert(path, Rc::new(rows)),
+            None => self.keyed.lists.remove(&path),
+        };
     }
 
     /// Records what a keyed container drew this frame.

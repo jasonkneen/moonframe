@@ -52,6 +52,8 @@ impl<'w> Draw<'w> for List {
         // large page prepended above can push the moved offset past the
         // previous `max_offset` and falsely trigger `follow`.
         let was_at_end = self.frame.follow && super::styling::at_vertical_end(&handle);
+        // How far down its rows the box showed from as the frame began.
+        let showed = (-f32::from(handle.offset().y)).max(0.0) - pad.top;
         let placed = scroll::place(self, &handle, pad, painter.window, &place.path);
         let mut scrolled = placed.scrolled;
         painter.animating |= placed.again;
@@ -89,7 +91,7 @@ impl<'w> Draw<'w> for List {
                 }));
         }
         // Keyed rows that went since the last frame, shrinking away.
-        let leaving = leaving::Leaving::plan(painter, place, self);
+        let leaving = leaving::Leaving::plan(painter, place, self, showed);
         let rows: Vec<AnyElement> = painter.faded(look.base.opacity, |painter| {
             let mut rows: Vec<AnyElement> = self
                 .rows
@@ -97,7 +99,7 @@ impl<'w> Draw<'w> for List {
                 .enumerate()
                 .map(|(offset, node)| {
                     let index = self.start + offset;
-                    let child = node.draw(painter, &place.child(index, Direction::Column), cx);
+                    let child = node.draw(painter, &leaving::row_place(place, node, index), cx);
                     div()
                         .absolute()
                         .top(px(rows_of.top(index) + leaving.offset(index)))
