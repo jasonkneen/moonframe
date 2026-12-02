@@ -15,9 +15,13 @@ use {
     },
 };
 
+mod lists;
 mod slow;
 
-pub(crate) use slow::{is_slow, now, set_slow};
+pub(crate) use {
+    lists::{Leaves, ListRow, ListRows, Lists},
+    slow::{is_slow, now, set_slow},
+};
 
 pub(crate) struct Motion {
     panes: Recent<Track>,
@@ -265,6 +269,11 @@ impl Tweens {
 #[derive(Default)]
 pub(crate) struct Keyed {
     pub(crate) containers: HashMap<String, Drawn>,
+    /// The rows each `ui.list` with an animated row last drew, by list
+    /// path. Unlike containers, carried over frames that do not draw the
+    /// list (a live frame replays it), so a row that goes after one still
+    /// leaves.
+    pub(crate) lists: Lists,
 }
 
 /// One container's keyed children: every key, and a copy of each animated
@@ -343,7 +352,19 @@ impl Motion {
     /// Starts a frame: what keyed containers drew in the last one, which
     /// the new frame compares against and records anew.
     pub(crate) fn begin_frame(&mut self) -> Keyed {
-        std::mem::take(&mut self.keyed)
+        let last = std::mem::take(&mut self.keyed);
+        // Lists the coming frame does not draw keep what they showed.
+        self.keyed.lists = lists::carry(&last.lists, now());
+        last
+    }
+
+    /// Records the rows a `ui.list` drew this frame; `None` when none of
+    /// them can leave, which keeps nothing for it.
+    pub(crate) fn drew_list(&mut self, path: String, rows: Option<ListRows>) {
+        match rows {
+            Some(rows) => self.keyed.lists.insert(path, Rc::new(rows)),
+            None => self.keyed.lists.remove(&path),
+        };
     }
 
     /// Records what a keyed container drew this frame.
