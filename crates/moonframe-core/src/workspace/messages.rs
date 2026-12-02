@@ -140,7 +140,9 @@ impl Workspace {
                 continue;
             }
             if let Some(topic) = to.strip_prefix(TOPIC) {
-                match self.publish(topic, msg) {
+                // A scratch mod's news is heard, not kept.
+                let kept = !scratch(&from);
+                match self.publish(topic, msg, kept) {
                     Ok(deliveries) => queue.extend(deliveries),
                     Err(error) => {
                         if let Some(slot) = self.slot_mut(&from) {
@@ -203,9 +205,14 @@ impl Workspace {
         }
     }
 
-    /// Keeps `value` as the topic `name`'s, saves it, and returns a message
-    /// for each module that hears it.
-    fn publish(&mut self, name: &str, value: Data) -> Result<Vec<(String, String, Data)>, Error> {
+    /// Keeps `value` as the topic `name`'s, saves it when `kept`, and
+    /// returns a message for each module that hears it.
+    fn publish(
+        &mut self,
+        name: &str,
+        value: Data,
+        kept: bool,
+    ) -> Result<Vec<(String, String, Data)>, Error> {
         let plain = !name.is_empty()
             && name.len() <= MAX_TOPIC
             && name
@@ -217,7 +224,7 @@ impl Workspace {
             )));
         }
         let deliveries = self.deliveries(name, &value);
-        if let Some(persist) = &self.persist {
+        if let Some(persist) = self.persist.as_ref().filter(|_| kept) {
             persist.save_topic(name, &value);
         }
         self.topics.insert(name.to_owned(), value);

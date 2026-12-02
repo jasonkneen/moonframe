@@ -211,7 +211,7 @@ fn look(pointer: &mut Pointer, cx: &mut App) -> bool {
             corner: Some(corner),
         };
         app.update(cx, |app, cx| {
-            app.show_mod_window(&window, Some(place), None, cx)
+            app.show_mod_window(&window, Some(place), None, None, cx)
         });
     }
     CLAIMS.with_borrow(|claims| !claims.is_empty())

@@ -30,6 +30,7 @@ mod page_text;
 mod paste;
 mod regressions;
 mod revision_timeline;
+mod scratch_window;
 mod scroll_end;
 mod scroll_sync;
 mod scroll_to_at;

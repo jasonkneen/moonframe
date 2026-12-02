@@ -2612,7 +2612,24 @@ export type EditMsg = {
 -- key's, and grows it to that size if it is open (never shrinking it);
 -- `{ close = "<mod>" }` closes it. Any mod may ask for any mod's window;
 -- never the shell's.
-export type WindowMsg = string | { open: string, send: Data?, size: { width: number, height: number }? } | { close: string }
+--
+-- `{ open = "/abs/folder", state = "scratch" }` opens the mod in that folder
+-- (outside the app's, read only) in a window of its own as
+-- `scratch:<folder name>`: nothing it keeps is saved, and its provider's
+-- state is thrown away as the window closes. `title` marks the window;
+-- `closed` is what the asking mod hears as it closes.
+export type WindowMsg =
+	string
+	| { open: string, send: Data?, size: { width: number, height: number }? }
+	| {
+		open: string,
+		state: "scratch",
+		title: string?,
+		closed: Data?,
+		send: Data?,
+		size: { width: number, height: number }?,
+	}
+	| { close: string }
 
 -- What the Developer tools (mods/devtools, and only it) ask with
 -- `{ to = "app:devtools", msg = ... }`: where they show; a Luau file of the

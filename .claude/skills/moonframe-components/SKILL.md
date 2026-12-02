@@ -289,7 +289,9 @@ macOS, ctrl elsewhere) then a key, joined by `-`.
   msg = { open = "<mod>", send = <msg> } }` to open it on a page (`send`
   reaches its `update` first) or `{ close = "<mod>" }` to close it. The
   mod sizes it with `mod { window = { size = { width, height }, min_size
-  = { width, height } } }`.
+  = { width, height } } }`. `{ open = "/abs/folder", state = "scratch",
+  title?, closed? }` opens the mod in a folder outside the app in a window
+  of its own whose state is thrown away as it closes.
 - **Extras** (`row`, `column`, `button`, `item`, `text`, `icon`, `image`,
   `badge`):
   - `tooltip = "text"` shows under the pointer, styled by the `tooltip` rule.

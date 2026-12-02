@@ -442,7 +442,7 @@ impl Workspace {
                 homes.insert(key.clone(), home.clone());
             }
             if !self.instances.contains_key(&key) {
-                let restored = if owner.starts_with(DEMO) {
+                let restored = if owner.starts_with(DEMO) || scratch(&owner) {
                     None
                 } else {
                     self.restore(&key)

@@ -103,6 +103,11 @@ pub(super) enum Delivery {
 }
 
 impl Hub {
+    /// The miniapps outside the app's layers, a scratch window's among them.
+    pub(super) fn entries(&self) -> &moonframe_core::entries::Entries {
+        &self.launch.entries
+    }
+
     pub(super) fn entry_roots(&self, roots: Roots) -> Roots {
         self.launch.entries.apply(roots)
     }

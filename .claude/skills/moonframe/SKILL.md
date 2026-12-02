@@ -1196,6 +1196,27 @@ end,
   mod's `window` key does. Close a mod's own window from its
   `update` with `{ close = "<mod>" }`: `app:command` `close-window` runs in
   the main window and would close that.
+- `app:window` with a folder, `{ open = "/abs/path/to/mod", state =
+  "scratch", title?, closed?, send?, size?, display?, fullscreen? }`: the
+  mod in that folder (its `main.luau`, outside the app's folders, read and
+  never written) opens in a window of its own with scratch state, as a
+  "try it first" does: it runs as `scratch:<folder name>` (a number after
+  it when taken), starts with no saved state, and nothing it keeps is
+  saved (its state, what it mounts, the topics it publishes; its
+  provider's state is in a throwaway folder, deleted as the window
+  closes, as the mod is). `title` titles the window, marking it apart
+  (else the mod's own); `closed` is what the asking mod hears as it
+  closes. Asked again for the same folder, the open window comes forward.
+  `state = "scratch"` is required with a folder; a folder without
+  `main.luau` is the sender's error. Close it as any mod's window, with
+  `{ close = "scratch:<name>" }`. Its provider runs as an entry's does by
+  default: prebuilt only, no processes or sockets. GPUI only.
+
+```lua
+-- try a new version of notes, its state thrown away after
+return state, { { to = "app:window", msg = { open = "/tmp/snap/notes",
+	state = "scratch", title = "Notes (trying)", closed = "tried" } } }
+```
 
 ```lua
 -- mods/settings/main.luau: Settings as a window, on the page asked for

@@ -43,7 +43,7 @@ pub use {
     share::Share,
     status_item::{StatusEntry, StatusIcon, StatusItem, StatusLook},
     text::{Selected, TextOf, TextRequest},
-    window::WindowRequest,
+    window::{ScratchWindow, WindowRequest},
 };
 
 /// How a message names the app rather than a mod: `to = "app:command"`.

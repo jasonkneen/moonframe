@@ -43,7 +43,15 @@ pub struct Entry {
     pub path: PathBuf,
     pub root: PathBuf,
     pub policy: RootPolicy,
+    /// Where its provider keeps its state, instead of the app's state
+    /// folder: a scratch window's throwaway folder.
+    pub state: Option<PathBuf>,
 }
+
+/// The namespace of a mod opened from a folder in a window with scratch
+/// state (`app:window` with `state = "scratch"`): the app's own, never an
+/// embedder's.
+pub const SCRATCH: &str = "scratch";
 
 /// A cloneable, thread-safe handle for host-selected entries. Roots set policy;
 /// discovery/filtering belongs to the host, which calls `add_entry` for each.
@@ -146,6 +154,7 @@ impl Entries {
                 path,
                 root,
                 policy,
+                state: None,
             });
             registry.changed.clone()
         };
@@ -153,6 +162,42 @@ impl Entries {
             changed();
         }
         Ok(())
+    }
+
+    /// Adds the mod in `path` as `scratch:<id>`, with its provider's state
+    /// in `state`, and the default policy: no building, processes or
+    /// sockets. Its name, or why not.
+    pub fn add_scratch(
+        &self,
+        id: &str,
+        path: impl Into<PathBuf>,
+        state: impl Into<PathBuf>,
+    ) -> Result<String, String> {
+        if !plain_name(id) {
+            return Err(format!("invalid entry id `{id}`"));
+        }
+        let path = std::path::absolute(path.into()).map_err(|e| e.to_string())?;
+        let name = format!("{SCRATCH}:{id}");
+        let changed = {
+            let mut registry = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            registry.files.forget(SCRATCH, id);
+            registry.entries.insert(name.clone(), Entry {
+                name: name.clone(),
+                namespace: SCRATCH.to_owned(),
+                root: path.clone(),
+                path,
+                policy: RootPolicy::default(),
+                state: Some(state.into()),
+            });
+            registry.changed.clone()
+        };
+        if let Some(changed) = changed {
+            changed();
+        }
+        Ok(name)
     }
 
     pub fn remove_entry(&self, namespace: &str, id: &str) {
@@ -205,14 +250,16 @@ fn valid_namespace(name: &str) -> bool {
     plain_name(name)
         && !matches!(
             name,
-            "app" | "provider" | "topic" | "demo" | "component" | "shell" | "parent"
+            "app" | "provider" | "topic" | "demo" | "component" | "shell" | "parent" | SCRATCH
         )
 }
 
 /// A plain module name, or exactly one namespace and id separated by `:`.
 pub fn module_name(name: &str) -> bool {
     match name.split_once(':') {
-        Some((namespace, id)) => valid_namespace(namespace) && plain_name(id),
+        Some((namespace, id)) => {
+            (namespace == SCRATCH || valid_namespace(namespace)) && plain_name(id)
+        },
         None => crate::style::valid_name(name),
     }
 }

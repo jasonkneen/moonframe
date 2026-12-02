@@ -17,6 +17,9 @@ impl MoonframeApp {
         if closed && name == moonframe_core::DEVTOOLS {
             self.devtools_window_closed(cx);
         }
+        if closed {
+            self.scratch_closed(name, cx);
+        }
     }
 
     /// Whether the window `id` is this app's: its main window, a mod's it
@@ -78,22 +81,23 @@ impl MoonframeApp {
     }
 
     /// Opens the mod `name` in a window of its own, or raises it; `place`
-    /// outranks where the mod's `window` key puts it, and `size` the size
-    /// it opens at. An open window grows to `size`, never shrinks.
+    /// outranks where the mod's `window` key puts it, `size` the size it
+    /// opens at, and `title` its own title. An open window grows to
+    /// `size`, never shrinks.
     pub(super) fn show_mod_window(
         &mut self,
         name: &str,
         place: Option<moonframe_core::WindowPlace>,
         size: Option<(f32, f32)>,
+        title: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let Some(slot) = self.workspace.slot(name) else {
             tracing::warn!("no mod `{name}` to open in a window");
             return;
         };
-        let title = slot
-            .meta()
-            .and_then(|meta| meta.title.clone())
+        let title = title
+            .or_else(|| slot.meta().and_then(|meta| meta.title.clone()))
             .unwrap_or_else(|| name.to_owned());
         let mut sizing = slot.meta().and_then(|meta| meta.window).unwrap_or_default();
         if let Some(place) = place {
@@ -173,7 +177,8 @@ impl MoonframeApp {
             },
             WindowRequest::Open {
                 name, place, size, ..
-            } => self.show_mod_window(&name, place, size, cx),
+            } => self.show_mod_window(&name, place, size, None, cx),
+            WindowRequest::Scratch(request) => self.scratch_window(from, request, cx),
             WindowRequest::Close(name) => {
                 // After this update: the mod may have asked from its own
                 // window, which is busy until it returns. Resolve its

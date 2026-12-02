@@ -75,6 +75,7 @@ mod picking;
 mod problems;
 mod quick_inspect;
 mod requests;
+mod scratch_windows;
 mod selecting;
 mod sharing;
 mod text;
@@ -154,6 +155,8 @@ pub(crate) struct MoonframeApp {
     themes: Option<WindowHandle<component::Root>>,
     /// Mods open in windows of their own (`window = "<mod>"`), by name.
     mod_windows: HashMap<String, WindowHandle<component::Root>>,
+    /// The scratch windows open (`app:window` with a folder), by mod.
+    pub(crate) scratch: HashMap<String, scratch_windows::Scratch>,
     /// The built-in app, the user's folder, and the profile, from which the
     /// app's layers are found again when the user installs a package.
     folders: Folders,
@@ -347,6 +350,7 @@ impl MoonframeApp {
             system_dark: is_dark(window.appearance()),
             themes: None,
             mod_windows: HashMap::new(),
+            scratch: HashMap::new(),
             folders,
             layers: None,
             settings,
@@ -608,7 +612,7 @@ impl MoonframeApp {
         if let Action::Window(name) = action {
             // A preview opens nothing.
             if !from.starts_with(moonframe_core::DEMO) {
-                self.show_mod_window(name, None, None, cx);
+                self.show_mod_window(name, None, None, None, cx);
             }
             return;
         }

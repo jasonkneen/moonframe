@@ -261,6 +261,14 @@ pub const PROVIDER: &str = "provider:";
 /// its app commands, go nowhere.
 pub const DEMO: &str = "demo:";
 
+/// Whether `name` is a scratch mod's (`app:window` with `state =
+/// "scratch"`), or something it mounted: what it keeps lasts as long as its
+/// window, and is never saved.
+pub(crate) fn scratch(name: &str) -> bool {
+    name.strip_prefix(crate::entries::SCRATCH)
+        .is_some_and(|rest| rest.starts_with(':'))
+}
+
 /// A module and what it last drew. A module that fails to load keeps
 /// running its previous version, so a broken edit shows its error beside
 /// the last good view instead of blanking the window.
@@ -387,6 +395,9 @@ impl Workspace {
 
     /// The state `module` saved in an earlier run.
     fn restore(&self, module: &str) -> Option<Data> {
+        if scratch(module) {
+            return None;
+        }
         self.persist.as_ref()?.state(&state_key(module))
     }
 
@@ -399,13 +410,17 @@ impl Workspace {
             .chain(
                 self.mods
                     .iter_mut()
+                    .filter(|(name, _)| !scratch(name))
                     .map(|(name, slot)| (name.as_str(), slot)),
             )
-            // A preview's instances are as passing as the preview.
+            // A preview's instances are as passing as the preview, and a
+            // scratch mod's as its window.
             .chain(
                 self.instances
                     .iter_mut()
-                    .filter(|(_, mounted)| !mounted.owner.starts_with(DEMO))
+                    .filter(|(_, mounted)| {
+                        !mounted.owner.starts_with(DEMO) && !scratch(&mounted.owner)
+                    })
                     .map(|(key, mounted)| (key.as_str(), &mut mounted.slot)),
             );
         for (name, slot) in slots {

@@ -106,6 +106,7 @@ pub fn check_in(path: &Path, policy: &RootPolicy, options: &CheckOptions) -> Vec
         path: path.clone(),
         root: path.parent().unwrap_or(&path).to_owned(),
         policy: policy.clone(),
+        state: None,
     };
     let has_mod = entry.mod_file().is_file();
     if !has_mod && !entry.provider_dir().join("provider.toml").is_file() {

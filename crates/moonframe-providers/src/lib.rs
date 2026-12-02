@@ -681,6 +681,11 @@ impl Providers {
                     dir.clone()
                 },
                 state_file: self.roots.external_entries().get(&name).and_then(|e| {
+                    // A scratch window's provider keeps its state in its
+                    // throwaway folder.
+                    if let Some(state) = &e.state {
+                        return Some(state.join("provider.json"));
+                    }
                     self.options.state_dir.as_ref().map(|root| {
                         root.join(&e.namespace)
                             .join(name.split_once(':').map_or(name.as_str(), |(_, id)| id))
