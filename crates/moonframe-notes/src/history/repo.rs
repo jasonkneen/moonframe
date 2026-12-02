@@ -646,35 +646,41 @@ impl IgnoreRules {
         }
     }
 
-    /// Whether `rel` (or any parent folder) is excluded by an ignore file. As in
-    /// Git, a deeper `.gitignore` overrides a shallower one, and a later rule a earlier one.
+    /// Whether `rel` is excluded. As in Git, each path level is judged by the
+    /// ignore files above it (a deeper `.gitignore` and a later rule win), and a
+    /// file inside an excluded folder stays excluded whatever a deeper file says.
     fn is_ignored(&self, rel: &str) -> bool {
-        let path = self.root.join(rel);
-        let mut verdict = match self.root_rules.matched_path_or_any_parents(&path, false) {
-            ignore::Match::Ignore(_) => true,
-            ignore::Match::Whitelist(_) | ignore::Match::None => false,
-        };
-        let mut dir = self.root.clone();
         let parts: Vec<&str> = rel.split('/').collect();
-        for part in &parts[..parts.len().saturating_sub(1)] {
-            dir.push(part);
-            let nested = dir.join(".gitignore");
-            if !nested.is_file() {
-                continue;
-            }
-            let mut builder = ignore::gitignore::GitignoreBuilder::new(&dir);
-            if builder.add(&nested).is_some() {
-                continue;
-            }
-            if let Ok(rules) = builder.build() {
-                match rules.matched_path_or_any_parents(&path, false) {
+        let mut rules: Vec<ignore::gitignore::Gitignore> = vec![self.root_rules.clone()];
+        let mut dir = self.root.clone();
+        for (at, part) in parts.iter().enumerate() {
+            let path = dir.join(part);
+            let is_dir = at + 1 < parts.len();
+            let mut verdict = false;
+            for set in &rules {
+                match set.matched(&path, is_dir) {
                     ignore::Match::Ignore(_) => verdict = true,
                     ignore::Match::Whitelist(_) => verdict = false,
                     ignore::Match::None => {},
                 }
             }
+            if verdict {
+                return true;
+            }
+            if is_dir {
+                dir = path;
+                let nested = dir.join(".gitignore");
+                if nested.is_file() {
+                    let mut builder = ignore::gitignore::GitignoreBuilder::new(&dir);
+                    if builder.add(&nested).is_none()
+                        && let Ok(built) = builder.build()
+                    {
+                        rules.push(built);
+                    }
+                }
+            }
         }
-        verdict
+        false
     }
 }
 

@@ -199,3 +199,17 @@ fn diff_of_a_deleted_note_is_refused() {
     vault.trash("old.md").unwrap();
     assert!(vault.node_diff("old.md", &head, None).is_err());
 }
+
+#[test]
+fn nested_whitelist_cannot_reopen_an_excluded_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(temp.path().join(".gitignore"), "private/\n").unwrap();
+    fs::create_dir_all(temp.path().join("private")).unwrap();
+    fs::write(temp.path().join("private/.gitignore"), "!keep.md\n").unwrap();
+    fs::write(temp.path().join("private/keep.md"), "# Keep\n").unwrap();
+    fs::write(temp.path().join("open.md"), "# Open\n").unwrap();
+    let _vault = vault_in(&temp);
+    let tracked = git(temp.path(), &["ls-tree", "-r", "--name-only", "HEAD"]);
+    assert!(tracked.contains("open.md"), "{tracked}");
+    assert!(!tracked.contains("private"), "{tracked}");
+}
