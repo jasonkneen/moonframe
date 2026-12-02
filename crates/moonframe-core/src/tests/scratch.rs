@@ -217,3 +217,50 @@ return mod {
         "scratch mod must not appear in app.kinds or app.regions: {shown}"
     );
 }
+
+#[test]
+fn a_scratch_mod_cannot_plain_mount_or_draw_a_region() {
+    let plain_mount = r#"
+return mod {
+  view = function() return ui.mount "tally" end,
+}
+"#;
+    let region_draw = r#"
+return mod {
+  view = function() return ui.region "sidebar" end,
+}
+"#;
+    let dir = app(&[("tally", TALLY)]);
+    let outside = tempfile::tempdir().unwrap();
+    write(outside.path(), "plain/main.luau", plain_mount);
+    write(outside.path(), "reg/main.luau", region_draw);
+    let mut workspace = Workspace::open(dir.path(), false);
+    let entries = crate::entries::Entries::default();
+    entries
+        .add_scratch("plain", outside.path().join("plain"))
+        .unwrap();
+    entries
+        .add_scratch("reg", outside.path().join("reg"))
+        .unwrap();
+    workspace.set_roots(entries.apply(workspace.roots().clone()));
+
+    let plain_err = workspace
+        .slot("scratch:plain")
+        .and_then(|s| s.error())
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+    assert!(
+        plain_err.contains("needs an `id`"),
+        "plain mount in scratch mod must be refused: {plain_err}"
+    );
+
+    let reg_err = workspace
+        .slot("scratch:reg")
+        .and_then(|s| s.error())
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+    assert!(
+        reg_err.contains("cannot draw a `ui.region`"),
+        "ui.region in scratch mod must be refused: {reg_err}"
+    );
+}
