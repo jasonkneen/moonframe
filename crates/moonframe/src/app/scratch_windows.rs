@@ -1,8 +1,8 @@
 //! `app:window` with a folder and `state = "scratch"`: a mod from a folder
 //! outside the app's, read and never written, in a window of its own,
 //! whose state is thrown away as it closes (see `ScratchWindow`). It runs as
-//! the entry `scratch:<id>`, which core never saves, and its provider keeps
-//! its state in a throwaway folder.
+//! the entry `scratch:<id>`, which core never saves; a provider the folder
+//! ships never runs.
 
 use {
     super::*,
@@ -11,23 +11,16 @@ use {
 
 /// Longest id a scratch window's mod takes from its folder's name.
 const LONGEST_ID: usize = 40;
+/// Most scratch windows one mod may have open at once.
+const PER_MOD: usize = 4;
 
 /// A scratch window open, by its mod's name.
 pub(crate) struct Scratch {
+    /// The folder, as the system names it: another path to it is the same.
     folder: PathBuf,
-    /// Its provider's state, deleted as the window closes.
-    _state: tempfile::TempDir,
     /// The mod that opened it, and what it hears as it closes.
     asker: String,
     closed: Option<Data>,
-}
-
-impl Scratch {
-    /// Where its throwaway state is.
-    #[cfg(all(test, unix, feature = "markdown"))]
-    pub(crate) fn state(&self) -> &Path {
-        self._state.path()
-    }
 }
 
 impl MoonframeApp {
@@ -43,11 +36,16 @@ impl MoonframeApp {
             app.workspace
                 .refuse(from, Error::new(format!("`app:window`: {problem}")));
         };
-        let folder = request.folder;
-        if !folder.join("main.luau").is_file() {
-            refuse(self, format!("no main.luau in {}", folder.display()));
-            return;
-        }
+        let folder = match request.folder.canonicalize() {
+            Ok(folder) if folder.join("main.luau").is_file() => folder,
+            _ => {
+                refuse(
+                    self,
+                    format!("no main.luau in {}", request.folder.display()),
+                );
+                return;
+            },
+        };
         let open = self
             .scratch
             .iter()
@@ -56,16 +54,22 @@ impl MoonframeApp {
         let name = match open {
             Some(name) => name,
             None => {
-                let state = match tempfile::Builder::new().prefix("scratch-").tempdir() {
-                    Ok(state) => state,
-                    Err(error) => {
-                        refuse(self, format!("no scratch folder: {error}"));
-                        return;
-                    },
-                };
+                let asker = mod_of(from);
+                let theirs = self
+                    .scratch
+                    .values()
+                    .filter(|scratch| mod_of(&scratch.asker) == asker)
+                    .count();
+                if theirs >= PER_MOD {
+                    refuse(
+                        self,
+                        format!("`{asker}` already has {PER_MOD} scratch windows open"),
+                    );
+                    return;
+                }
                 let id = self.scratch_id(&folder);
                 let entries = self.hub.read(cx).entries().clone();
-                let name = match entries.add_scratch(&id, &folder, state.path()) {
+                let name = match entries.add_scratch(&id, &folder) {
                     Ok(name) => name,
                     Err(problem) => {
                         refuse(self, problem);
@@ -74,7 +78,6 @@ impl MoonframeApp {
                 };
                 self.scratch.insert(name.clone(), Scratch {
                     folder,
-                    _state: state,
                     asker: from.to_owned(),
                     closed: request.closed,
                 });
@@ -91,8 +94,8 @@ impl MoonframeApp {
         self.show_mod_window(&name, request.place, request.size, request.title, cx);
     }
 
-    /// A mod's window closed: a scratch one's mod goes, its state is
-    /// thrown away, and the mod that opened it hears so.
+    /// A mod's window closed: a scratch one's mod goes, with all it kept,
+    /// and the mod that opened it hears so.
     pub(super) fn scratch_closed(&mut self, name: &str, cx: &mut Context<Self>) {
         let Some(scratch) = self.scratch.remove(name) else {
             return;
@@ -145,4 +148,11 @@ impl MoonframeApp {
             .find(|id| !taken(id))
             .unwrap_or(named)
     }
+}
+
+/// The mod `from` is, or an instance of: `notes` for `notes`, `notes#2` or
+/// `shell/notes#2`.
+fn mod_of(from: &str) -> &str {
+    let name = from.rsplit('/').next().unwrap_or(from);
+    name.split('#').next().unwrap_or(name)
 }

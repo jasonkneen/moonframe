@@ -43,9 +43,6 @@ pub struct Entry {
     pub path: PathBuf,
     pub root: PathBuf,
     pub policy: RootPolicy,
-    /// Where its provider keeps its state, instead of the app's state
-    /// folder: a scratch window's throwaway folder.
-    pub state: Option<PathBuf>,
 }
 
 /// The namespace of a mod opened from a folder in a window with scratch
@@ -154,7 +151,6 @@ impl Entries {
                 path,
                 root,
                 policy,
-                state: None,
             });
             registry.changed.clone()
         };
@@ -164,15 +160,10 @@ impl Entries {
         Ok(())
     }
 
-    /// Adds the mod in `path` as `scratch:<id>`, with its provider's state
-    /// in `state`, and the default policy: no building, processes or
-    /// sockets. Its name, or why not.
-    pub fn add_scratch(
-        &self,
-        id: &str,
-        path: impl Into<PathBuf>,
-        state: impl Into<PathBuf>,
-    ) -> Result<String, String> {
+    /// Adds the mod in `path` as `scratch:<id>`: its mod alone, with the
+    /// default policy, and no provider it ships ever runs. Its name, or why
+    /// not.
+    pub fn add_scratch(&self, id: &str, path: impl Into<PathBuf>) -> Result<String, String> {
         if !plain_name(id) {
             return Err(format!("invalid entry id `{id}`"));
         }
@@ -190,7 +181,6 @@ impl Entries {
                 root: path.clone(),
                 path,
                 policy: RootPolicy::default(),
-                state: Some(state.into()),
             });
             registry.changed.clone()
         };

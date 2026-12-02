@@ -2615,8 +2615,8 @@ export type EditMsg = {
 --
 -- `{ open = "/abs/folder", state = "scratch" }` opens the mod in that folder
 -- (outside the app's, read only) in a window of its own as
--- `scratch:<folder name>`: nothing it keeps is saved, and its provider's
--- state is thrown away as the window closes. `title` marks the window;
+-- `scratch:<folder name>`: nothing it keeps is saved, and no provider the
+-- folder ships runs. `title` marks the window;
 -- `closed` is what the asking mod hears as it closes.
 export type WindowMsg =
 	string

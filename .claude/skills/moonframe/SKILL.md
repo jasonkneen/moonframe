@@ -1202,15 +1202,16 @@ end,
   never written) opens in a window of its own with scratch state, as a
   "try it first" does: it runs as `scratch:<folder name>` (a number after
   it when taken), starts with no saved state, and nothing it keeps is
-  saved (its state, what it mounts, the topics it publishes; its
-  provider's state is in a throwaway folder, deleted as the window
-  closes, as the mod is). `title` titles the window, marking it apart
-  (else the mod's own); `closed` is what the asking mod hears as it
-  closes. Asked again for the same folder, the open window comes forward.
+  saved: its state, what it mounts (under its own name, never the app's
+  instances) and the topics it publishes last as long as its window. A
+  provider the folder ships never runs: nothing reviewed it; the mod may
+  still talk to the app's own providers. `title` titles the window,
+  marking it apart (else the mod's own); `closed` is what the asking mod
+  hears as it closes. Asked again for the same folder, however its path is
+  written, the open window comes forward. A mod may have 4 open at once.
   `state = "scratch"` is required with a folder; a folder without
   `main.luau` is the sender's error. Close it as any mod's window, with
-  `{ close = "scratch:<name>" }`. Its provider runs as an entry's does by
-  default: prebuilt only, no processes or sockets. GPUI only.
+  `{ close = "scratch:<name>" }`. GPUI only.
 
 ```lua
 -- try a new version of notes, its state thrown away after

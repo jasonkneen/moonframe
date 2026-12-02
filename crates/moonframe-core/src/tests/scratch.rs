@@ -26,11 +26,7 @@ fn a_scratch_mod_runs_but_neither_its_state_nor_its_news_is_saved() {
     let mut workspace = Workspace::open_with(dir.path(), false, Some(Box::new(memory.clone())));
     let entries = crate::entries::Entries::default();
     let name = entries
-        .add_scratch(
-            "tally",
-            outside.path().join("tally"),
-            outside.path().join("state"),
-        )
+        .add_scratch("tally", outside.path().join("tally"))
         .unwrap();
     assert_eq!(name, "scratch:tally");
     workspace.set_roots(entries.apply(workspace.roots().clone()));
@@ -43,6 +39,63 @@ fn a_scratch_mod_runs_but_neither_its_state_nor_its_news_is_saved() {
     // The app's own mods are saved as ever.
     workspace.send("counter", "counter", Data::from("add"));
     assert!(memory.0.borrow().0.contains_key("mod:counter"));
+}
+
+/// Mounts the app's `tally` as `main`, and passes `add` on to it.
+const MOUNTER: &str = r#"
+return mod {
+  update = function(state, msg)
+    return state, { { to = "tally#main", msg = msg } }
+  end,
+  view = function() return ui.mount { "tally", id = "main" } end,
+}
+"#;
+
+#[test]
+fn what_a_scratch_mod_mounts_is_its_own_and_kept_nowhere() {
+    let dir = app(&[("tally", TALLY)]);
+    let outside = tempfile::tempdir().unwrap();
+    write(outside.path(), "mounter/main.luau", MOUNTER);
+    let memory = Memory::default();
+    let mut workspace = Workspace::open_with(dir.path(), false, Some(Box::new(memory.clone())));
+    let entries = crate::entries::Entries::default();
+    let name = entries
+        .add_scratch("mounter", outside.path().join("mounter"))
+        .unwrap();
+    workspace.set_roots(entries.apply(workspace.roots().clone()));
+    workspace.send(&name, "scratch:mounter/tally#main", Data::from("add"));
+    workspace.flush();
+    let kept = memory.0.borrow().0.clone();
+    // Its instance lives under it, apart from the app's `tally#main`.
+    assert!(workspace.slot("scratch:mounter/tally#main").is_some());
+    assert!(workspace.slot("tally#main").is_none());
+    assert!(
+        kept.keys().all(|key| !key.contains("tally#main")),
+        "{kept:?}"
+    );
+    assert!(!kept.contains_key("topic:tally"), "{kept:?}");
+}
+
+#[test]
+fn a_scratch_mod_runs_no_provider_it_ships() {
+    let outside = tempfile::tempdir().unwrap();
+    write(outside.path(), "tally/main.luau", TALLY);
+    write(
+        outside.path(),
+        "tally/provider/provider.toml",
+        "kind = 'wasm'\nstart = 'always'\n",
+    );
+    let entries = crate::entries::Entries::default();
+    entries
+        .add_scratch("tally", outside.path().join("tally"))
+        .unwrap();
+    let roots = entries.apply(crate::Roots::new(Vec::<PathBuf>::new()));
+    assert!(
+        roots
+            .folders("mods", "main.luau")
+            .contains_key("scratch:tally")
+    );
+    assert!(roots.folders("providers", "provider.toml").is_empty());
 }
 
 #[test]

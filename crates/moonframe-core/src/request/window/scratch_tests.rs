@@ -41,15 +41,9 @@ fn a_folder_opens_with_scratch_state_a_title_and_a_close_message() {
 #[test]
 fn a_folder_needs_scratch_state_and_its_keys_need_a_folder() {
     for (msg, said) in [
+        (map(&[("open", Data::from(NOTES))]), "state = \"scratch\""),
         (
-            map(&[("open", Data::from(NOTES))]),
-            "state = \"scratch\"",
-        ),
-        (
-            map(&[
-                ("open", Data::from(NOTES)),
-                ("state", Data::from("kept")),
-            ]),
+            map(&[("open", Data::from(NOTES)), ("state", Data::from("kept"))]),
             "state = \"scratch\"",
         ),
         (
