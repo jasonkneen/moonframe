@@ -194,6 +194,7 @@ return mod<<State>> {
 					ui.text { "Invite", size = "small" },
 				},
 				demo_popover,
+				ui.mount "feedback",
 				ui.row {
 					class = "rl-bar-btn",
 					align = "center",
@@ -313,11 +314,6 @@ return mod<<State>> {
 			safety_modal,
 			invite_modal,
 			floating_call,
-			ui.row {
-				class = "feedback-corner",
-				float = { at = "bottom-right", inset = 20 },
-				ui.mount "feedback",
-			},
 		}
 	end,
 }
