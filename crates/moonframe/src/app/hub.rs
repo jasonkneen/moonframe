@@ -69,6 +69,9 @@ pub(crate) struct Hub {
     history: Option<Arc<Kept>>,
     /// Rate-limiting and debounced saving for `app:zoom` across every window.
     pub(super) zoom: zooming::Zoom,
+    /// Open scratch windows across all main windows: canonical folder to
+    /// `(entry name, owning window)`.
+    scratch: HashMap<PathBuf, (String, WeakEntity<MoonframeApp>)>,
 }
 
 /// A main window, as the hub knows it.
@@ -112,6 +115,34 @@ impl Hub {
 
     pub(super) fn entry_roots(&self, roots: Roots) -> Roots {
         self.launch.entries.apply(roots)
+    }
+
+    /// The scratch mod name and owning window for an already-open canonical
+    /// `folder`, across every main window.
+    pub(super) fn scratch_owner(&self, folder: &Path) -> Option<(String, Entity<MoonframeApp>)> {
+        let (name, owner) = self.scratch.get(folder)?;
+        Some((name.clone(), owner.upgrade()?))
+    }
+
+    /// Records that `owner` opened `folder` as `name`.
+    pub(super) fn register_scratch(
+        &mut self,
+        folder: PathBuf,
+        name: String,
+        owner: WeakEntity<MoonframeApp>,
+    ) {
+        self.scratch.insert(folder, (name, owner));
+    }
+
+    /// Forgets `folder` when its scratch window `name` closes.
+    pub(super) fn unregister_scratch(&mut self, folder: &Path, name: &str) {
+        if self
+            .scratch
+            .get(folder)
+            .is_some_and(|(current, _)| current == name)
+        {
+            self.scratch.remove(folder);
+        }
     }
 
     /// Makes the app's hub: starts the providers `workspace` wants first
@@ -178,6 +209,7 @@ impl Hub {
                 launch,
                 history,
                 zoom: zooming::Zoom::default(),
+                scratch: HashMap::new(),
             }
         });
         cx.set_global(Installed(hub.clone()));

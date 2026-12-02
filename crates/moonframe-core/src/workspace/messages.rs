@@ -205,8 +205,8 @@ impl Workspace {
         }
     }
 
-    /// Keeps `value` as the topic `name`'s, saves it when `kept`, and
-    /// returns a message for each module that hears it.
+    /// Delivers `value` to each module that hears the topic `name`, and
+    /// keeps and saves it when `kept`.
     fn publish(
         &mut self,
         name: &str,
@@ -224,10 +224,12 @@ impl Workspace {
             )));
         }
         let deliveries = self.deliveries(name, &value);
-        if let Some(persist) = self.persist.as_ref().filter(|_| kept) {
-            persist.save_topic(name, &value);
+        if kept {
+            if let Some(persist) = &self.persist {
+                persist.save_topic(name, &value);
+            }
+            self.topics.insert(name.to_owned(), value);
         }
-        self.topics.insert(name.to_owned(), value);
         Ok(deliveries)
     }
 

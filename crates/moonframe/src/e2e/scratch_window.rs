@@ -211,3 +211,65 @@ return mod {
         error(&mut window, "c")
     );
 }
+
+#[gpui_kit::test]
+fn a_second_main_window_reuses_an_open_scratch_window(cx: &mut TestAppContext) {
+    let outside = tempfile::tempdir().unwrap();
+    let notes = outside.path().join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::write(notes.join("main.luau"), TRIED).unwrap();
+    let again = notes.join("..").join("notes");
+    let dir = folder(&format!(
+        r#"
+return mod {{
+	init = function() return {{ log = "" }} end,
+	update = function(state, msg)
+		if msg == "first" then
+			return state, {{ {{ to = "app:window", msg = {{ open = "{}", state = "scratch", send = "from-one" }} }} }}
+		elseif msg == "second" then
+			return state, {{ {{ to = "app:window", msg = {{ open = "{}", state = "scratch", send = "from-two" }} }} }}
+		end
+	end,
+	view = function(state) return shell(state, ui.text "win") end,
+}}
+"#,
+        notes.display(),
+        again.display(),
+    ));
+    let mut first = open_in(cx, dir);
+    first.cx.update(|_, cx| crate::open_main_window(cx));
+    first.settle();
+    let all = first.cx.update(|_, cx| crate::app::main_windows(cx));
+    assert_eq!(all.len(), 2);
+    let second = all
+        .into_iter()
+        .find(|app| app != &first.app)
+        .expect("second main window");
+    let count = |window: &mut Window<'_>| window.cx.update(|_, cx| cx.windows().len());
+    let before = count(&mut first);
+
+    let first_app = first.app.clone();
+    first_app.update(first.cx, |app, cx| app.deliver("shell", "first".into(), cx));
+    first.settle();
+    assert_eq!(count(&mut first), before + 1);
+
+    // Asking from the second main window raises the existing scratch window
+    // instead of opening a second copy.
+    second.update(first.cx, |app, cx| {
+        app.deliver("shell", "second".into(), cx)
+    });
+    first.settle();
+    assert_eq!(count(&mut first), before + 1);
+    assert!(second.read_with(first.cx, |app, _| app.scratch.is_empty()));
+    let view = first_app.read_with(first.cx, |app, _| {
+        app.workspace
+            .slot("scratch:notes")
+            .and_then(|slot| slot.view())
+            .map(|view| format!("{view:?}"))
+            .unwrap_or_default()
+    });
+    assert!(
+        view.contains("said:from-two"),
+        "existing scratch window should hear send from second main window: {view}"
+    );
+}

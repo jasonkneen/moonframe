@@ -19,7 +19,19 @@ return mod {
 
 #[test]
 fn a_scratch_mod_runs_but_neither_its_state_nor_its_news_is_saved() {
-    let dir = app(&[("counter", COUNTER)]);
+    let listener = r#"
+return mod {
+  subscribe = { "tally" },
+  init = function() return { heard = 0 } end,
+  update = function(state, msg)
+    if type(msg) == "table" and msg.topic == "tally" then
+      state.heard = msg.value
+    end
+  end,
+  view = function(state) return ui.text(`heard {state.heard}`) end,
+}
+"#;
+    let dir = app(&[("counter", COUNTER), ("listener", listener)]);
     let outside = tempfile::tempdir().unwrap();
     write(outside.path(), "tally/main.luau", TALLY);
     let memory = Memory::default();
@@ -33,9 +45,25 @@ fn a_scratch_mod_runs_but_neither_its_state_nor_its_news_is_saved() {
     workspace.send(&name, &name, Data::from("add"));
     workspace.send(&name, &name, Data::from("add"));
     workspace.flush();
+    // Live subscribers heard it, but it is neither retained in memory nor saved.
+    let heard = format!("{:?}", workspace.slot("listener").and_then(|s| s.view()));
+    assert!(heard.contains("heard 2"), "{heard}");
+    assert!(
+        workspace.topic("tally").is_none(),
+        "scratch topic must not stay in workspace.topics"
+    );
     let kept = memory.0.borrow().0.clone();
     assert!(!kept.contains_key("mod:scratch:tally"), "{kept:?}");
     assert!(!kept.contains_key("topic:tally"), "{kept:?}");
+    // A subscriber loaded after the scratch window closes never sees the old value.
+    entries.remove_entry("scratch", "tally");
+    write(dir.path(), "mods/late/main.luau", listener);
+    workspace.set_roots(entries.apply(workspace.roots().clone()));
+    let late = format!("{:?}", workspace.slot("late").and_then(|s| s.view()));
+    assert!(
+        late.contains("heard 0"),
+        "late subscriber must not receive scratch topic: {late}"
+    );
     // The app's own mods are saved as ever.
     workspace.send("counter", "counter", Data::from("add"));
     assert!(memory.0.borrow().0.contains_key("mod:counter"));

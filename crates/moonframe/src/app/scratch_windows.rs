@@ -74,71 +74,89 @@ impl MoonframeApp {
                 return;
             },
         };
-        let open = self
-            .scratch
-            .iter()
-            .find(|(_, scratch)| scratch.folder == folder)
-            .map(|(name, _)| name.clone());
-        let name = match open {
-            Some(name) => name,
-            None => {
-                let asker = mod_of(from);
-                let theirs = self
-                    .scratch
-                    .values()
-                    .filter(|scratch| mod_of(&scratch.asker) == asker)
-                    .count();
-                if theirs >= PER_MOD {
-                    refuse(
-                        self,
-                        format!("`{asker}` already has {PER_MOD} scratch windows open"),
-                    );
-                    return;
-                }
-                let entries = self.hub.read(cx).entries().clone();
-                let total = entries
-                    .snapshot()
-                    .values()
-                    .filter(|entry| entry.namespace == SCRATCH)
-                    .count();
-                if total >= TOTAL {
-                    refuse(
-                        self,
-                        format!("at most {TOTAL} scratch windows may be open at once"),
-                    );
-                    return;
-                }
-                let now = std::time::Instant::now();
-                if self
-                    .requested_reload
-                    .is_some_and(|at| now.duration_since(at) < OPEN_COOLDOWN)
-                {
-                    refuse(
-                        self,
-                        "scratch windows may open at most once a second".to_owned(),
-                    );
-                    return;
-                }
-                let id = self.scratch_id(&folder);
-                let name = match entries.add_scratch(&id, &folder) {
-                    Ok(name) => name,
-                    Err(problem) => {
-                        refuse(self, problem);
-                        return;
-                    },
-                };
-                self.requested_reload = Some(now);
-                self.scratch.insert(name.clone(), Scratch {
-                    folder,
-                    asker: from.to_owned(),
-                    closed: request.closed,
+        let existing = self.hub.read(cx).scratch_owner(&folder);
+        if let Some((name, owner)) = existing {
+            if owner != cx.entity() {
+                let from = from.to_owned();
+                cx.defer(move |cx| {
+                    owner.update(cx, |app, cx| {
+                        if !app.scratch.contains_key(&name) {
+                            return;
+                        }
+                        if let Some(send) = request.send {
+                            app.workspace.send(&from, &name, send);
+                            app.flush(&name, cx);
+                        }
+                        app.show_mod_window(&name, request.place, request.size, request.title, cx);
+                    });
                 });
-                // Loaded now, for the window to show it at once; the other
-                // windows load it as the registry tells them.
-                self.reload_packages(cx);
-                name
+                return;
+            }
+            if let Some(send) = request.send {
+                self.workspace.send(from, &name, send);
+                self.flush(&name, cx);
+            }
+            self.show_mod_window(&name, request.place, request.size, request.title, cx);
+            return;
+        }
+        let asker = mod_of(from);
+        let theirs = self
+            .scratch
+            .values()
+            .filter(|scratch| mod_of(&scratch.asker) == asker)
+            .count();
+        if theirs >= PER_MOD {
+            refuse(
+                self,
+                format!("`{asker}` already has {PER_MOD} scratch windows open"),
+            );
+            return;
+        }
+        let entries = self.hub.read(cx).entries().clone();
+        let snapshot = entries.snapshot();
+        let total = snapshot
+            .values()
+            .filter(|entry| entry.namespace == SCRATCH)
+            .count();
+        if total >= TOTAL {
+            refuse(
+                self,
+                format!("at most {TOTAL} scratch windows may be open at once"),
+            );
+            return;
+        }
+        let now = std::time::Instant::now();
+        if self
+            .requested_reload
+            .is_some_and(|at| now.duration_since(at) < OPEN_COOLDOWN)
+        {
+            refuse(
+                self,
+                "scratch windows may open at most once a second".to_owned(),
+            );
+            return;
+        }
+        let id = self.scratch_id(&folder, &snapshot);
+        let name = match entries.add_scratch(&id, &folder) {
+            Ok(name) => name,
+            Err(problem) => {
+                refuse(self, problem);
+                return;
             },
         };
+        self.requested_reload = Some(now);
+        let this = cx.entity().downgrade();
+        self.hub.update(cx, |hub, _| {
+            hub.register_scratch(folder.clone(), name.clone(), this)
+        });
+        self.scratch.insert(name.clone(), Scratch {
+            folder,
+            asker: from.to_owned(),
+            closed: request.closed,
+        });
+        // Loaded now, for the window to show it at once; the other
+        // windows load it as the registry tells them.
+        self.reload_packages(cx);
         if let Some(send) = request.send {
             self.workspace.send(from, &name, send);
             self.flush(&name, cx);
@@ -152,6 +170,8 @@ impl MoonframeApp {
         let Some(scratch) = self.scratch.remove(name) else {
             return;
         };
+        self.hub
+            .update(cx, |hub, _| hub.unregister_scratch(&scratch.folder, name));
         if let Some(id) = name
             .strip_prefix(SCRATCH)
             .and_then(|id| id.strip_prefix(':'))
@@ -165,7 +185,11 @@ impl MoonframeApp {
 
     /// An id for the mod in `folder`: its folder's name, as an entry id
     /// takes it, and a number after it when that is taken.
-    fn scratch_id(&self, folder: &Path) -> String {
+    fn scratch_id(
+        &self,
+        folder: &Path,
+        entries: &std::collections::BTreeMap<String, moonframe_core::entries::Entry>,
+    ) -> String {
         let named: String = folder
             .file_name()
             .map(|name| name.to_string_lossy().to_lowercase())
@@ -187,7 +211,9 @@ impl MoonframeApp {
         };
         let taken = |id: &str| {
             let name = format!("{SCRATCH}:{id}");
-            self.scratch.contains_key(&name) || self.workspace.slot(&name).is_some()
+            self.scratch.contains_key(&name)
+                || self.workspace.slot(&name).is_some()
+                || entries.contains_key(&name)
         };
         (1..)
             .map(|number| {
