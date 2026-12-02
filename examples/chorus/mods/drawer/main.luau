@@ -25,6 +25,13 @@ type State = {
 	details_member_query: string,
 }
 
+-- Element ids allow only letters, digits, `-` and `_`: escape IRC's `#` and friends.
+local function safe_id(raw: string): string
+	return (string.gsub(raw, "[^%w%-]", function(c: string): string
+		return string.format("_%02x", string.byte(c))
+	end))
+end
+
 local function send_provider(payload: any): { { to: string, msg: any } }
 	return { { to = "provider:chorus", msg = payload } }
 end
@@ -276,7 +283,7 @@ return mod<<State>> {
 			grow = true,
 			gap = "none",
 			channel_details {
-				id = `chorus-details-{ch.id}`,
+				id = string.sub(`chorus-details-{safe_id(ch.id)}`, 1, 64),
 				name = ch.name,
 				kind = ch.kind,
 				tab = state.details_tab,
