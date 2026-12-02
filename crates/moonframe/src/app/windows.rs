@@ -184,10 +184,19 @@ impl MoonframeApp {
             WindowRequest::Close(name) => {
                 // After this update: the mod may have asked from its own
                 // window, which is busy until it returns. Resolve its
-                // handle after any earlier deferred open has run.
-                let app = cx.entity();
+                // handle after any earlier deferred open has run. A scratch
+                // window may belong to another main window, so route to its
+                // owner through the hub.
+                let target = if moonframe_core::entries::is_scratch(&name) {
+                    self.hub
+                        .read(cx)
+                        .scratch_owner_by_name(&name)
+                        .unwrap_or_else(|| cx.entity())
+                } else {
+                    cx.entity()
+                };
                 cx.defer(move |cx| {
-                    let handle = app.update(cx, |app, _| app.mod_windows.remove(&name));
+                    let handle = target.update(cx, |app, _| app.mod_windows.remove(&name));
                     if let Some(handle) = handle {
                         let _ = handle.update(cx, |_, window, _| window.remove_window());
                     }

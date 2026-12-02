@@ -124,6 +124,15 @@ impl Hub {
         Some((name.clone(), owner.upgrade()?))
     }
 
+    /// The owning window for an open scratch mod `name`, across every main
+    /// window.
+    pub(super) fn scratch_owner_by_name(&self, name: &str) -> Option<Entity<MoonframeApp>> {
+        self.scratch
+            .values()
+            .find(|(current, _)| current == name)
+            .and_then(|(_, owner)| owner.upgrade())
+    }
+
     /// Records that `owner` opened `folder` as `name`.
     pub(super) fn register_scratch(
         &mut self,

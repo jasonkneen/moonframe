@@ -228,6 +228,8 @@ return mod {{
 			return state, {{ {{ to = "app:window", msg = {{ open = "{}", state = "scratch", send = "from-one" }} }} }}
 		elseif msg == "second" then
 			return state, {{ {{ to = "app:window", msg = {{ open = "{}", state = "scratch", send = "from-two" }} }} }}
+		elseif msg == "close" then
+			return state, {{ {{ to = "app:window", msg = {{ close = "scratch:notes" }} }} }}
 		end
 	end,
 	view = function(state) return shell(state, ui.text "win") end,
@@ -272,4 +274,12 @@ return mod {{
         view.contains("said:from-two"),
         "existing scratch window should hear send from second main window: {view}"
     );
+
+    // Closing from the second main window closes the first window's scratch window.
+    second.update(first.cx, |app, cx| app.deliver("shell", "close".into(), cx));
+    first.settle();
+    assert_eq!(count(&mut first), before);
+    assert!(first_app.read_with(first.cx, |app, _| {
+        app.scratch.is_empty() && app.workspace.slot("scratch:notes").is_none()
+    }));
 }
