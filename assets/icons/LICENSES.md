@@ -17,6 +17,8 @@ Brand and agent marks are their owners' trademarks and identify the product
 only; these licenses grant no trademark rights.
 
 `agent-*` names an AI coding agent (the CLI you run), `brand-*` a company or
-service. Add an icon by putting its SVG here and its name in `ICONS`
-(`crates/moonframe-core/src/node/icon.rs`, sorted) and `IconName`
-(`types/moonframe.d.luau`); a test checks every name has a file.
+service. Moonframe embeds the full Lucide catalog via `gpui-kit-assets::AllAssets`
+(and `crates/moonframe-rune/icons/` for Rune), layered under this folder. Add a
+custom icon by putting its SVG here and adding its name to
+`crates/moonframe-core/src/node/icons.txt` (sorted) and `IconName`
+(`types/moonframe.d.luau`); tests check every name has a file in both GPUI and Rune.

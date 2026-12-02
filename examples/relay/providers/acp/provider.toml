@@ -1,0 +1,9 @@
+# Make it yours: the built-in `acp` provider, for the agent the sparkles
+# start (the built-in mods/feedback, kept in moonframe.toml).
+interval = 0.25
+kind     = "native"
+
+[settings]
+agent    = "claude"
+allow    = { feedback = "app" }
+starters = ["feedback"]

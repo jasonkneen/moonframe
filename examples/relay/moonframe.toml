@@ -1,0 +1,9 @@
+[app]
+# Relay: a 1-to-1 private messaging demo app (Signal / Telegram / iMessage
+# style) built on Moonframe's `messaging` and `chat-ui` components plus local
+# prototype components for missing 1-to-1 primitives.
+# `moonframe --profile relay` opens it.
+keep     = ["feedback"]
+name     = "relay"
+requires = []
+title    = "Relay"

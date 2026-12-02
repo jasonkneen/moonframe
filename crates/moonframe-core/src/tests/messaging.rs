@@ -364,3 +364,43 @@ return mod { view = function() return qr_code { text = "hi" } end }
             .any(|component| component.name == "qr-code")
     );
 }
+
+#[test]
+fn promoted_messaging_components_draw_cleanly() {
+    let pinned = view(
+        r#"(use "pinned-banner") { sender = "Ana", text = "Gate 4", jump = "jump", unpin = "unpin" }"#,
+    );
+    assert!(texts(&pinned).contains(&"Pinned · Ana".to_owned()));
+    assert!(texts(&pinned).contains(&"Gate 4".to_owned()));
+
+    let request =
+        view(r#"(use "message-request-bar") { name = "Mateo", accept = "ok", block = "no" }"#);
+    assert!(texts(&request).contains(&"Accept Request".to_owned()));
+    assert!(texts(&request).contains(&"Block".to_owned()));
+
+    let recorder = view(r#"(use "voice-recorder") { seconds = 65, cancel = "c", send = "s" }"#);
+    assert!(texts(&recorder).contains(&"1:05".to_owned()));
+
+    let call = view(
+        r#"(use "call-pip") { name = "Ana", kind = "video", seconds = 125, camera = true, hangup = "end" }"#,
+    );
+    assert!(texts(&call).contains(&"Ana".to_owned()));
+    assert!(texts(&call).contains(&"Video · 02:05".to_owned()));
+
+    let inspector = view(
+        r#"(use "contact-inspector") { chat = { id = "ana", name = "Ana", verified = true, disappearing = "24h" } }"#,
+    );
+    assert!(texts(&inspector).contains(&"Contact Info".to_owned()));
+    assert!(texts(&inspector).contains(&"Safety Number".to_owned()));
+
+    let thread = view(
+        r#"(use "rich-thread") { disappearing = "24h", messages = {
+        { id = "1", day = "Today", mine = false, text = "Hello", time = "9:30" },
+        { id = "2", day = "Today", mine = true, text = "Hi!", time = "9:31", state = "read" },
+    } }"#,
+    );
+    let words = texts(&thread);
+    assert!(words.contains(&"Hello".to_owned()));
+    assert!(words.contains(&"Hi!".to_owned()));
+    assert!(words.contains(&"Read".to_owned()));
+}
