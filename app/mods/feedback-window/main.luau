@@ -132,6 +132,8 @@ return mod {
 				text = if #options > 0 then text else "",
 				change = "type",
 				send = { send = true, context = context },
+				-- Several versions of the pick, side by side, before any change.
+				variants = if #options > 0 then { send = true, variants = true, context = context } else nil,
 				note = note,
 				error = dialog.error,
 				runs = ours(acp),

@@ -676,6 +676,7 @@ diagram_card { diagram = { agent = "claude", document = { direction = "right", e
 | `to` | mod its own messages go to, if not the drawing one |
 | `undo` | show Undo these changes under an open conversation whose runs changed the app (`changed`, not yet `undone`): it sends `{ undo_thread = id }`; send the provider `{ undo = run }` for each of its runs, newest first |
 | `value` | the text; set it to "" after sending to clear the field |
+| `variants` | show Build variants beside Send, which sends this msg: an agent builds several versions of the attached element (or what the text names) and shows them side by side; usable with text or an attached element |
 
 **Styles:** `.feedback` `.feedback-action` `.feedback-action:hover` `.feedback-attached` `.feedback-body` `.feedback-chip` `.feedback-chip-at` `.feedback-chip-element` `.feedback-detail` `.feedback-done` `.feedback-error` `.feedback-failed` `.feedback-heading` `.feedback-history` `.feedback-item` `.feedback-item-head` `.feedback-item-head:hover` `.feedback-muted` `.feedback-note` `.feedback-reply` `.feedback-request` `.feedback-run` `.feedback-running` `.feedback-said` `.feedback-title` `.feedback-waiting`
 

@@ -161,6 +161,12 @@ or written, and terminals are only the run's own shells. The pictures are
 shown in a grid of tiles, as a browser shows all its tabs: a click zooms
 one, with **Pick**, **Try live** and **More like these**.
 
+The sparkles' "Make it yours" window has a **Build variants** button: it
+starts an agent on the element the user picked with Inspect (or what they
+wrote) with these steps, and the agent shows the result in the Variants
+tab. An agent started that way runs the commands as the app's check
+command does: the same executable and folders, `variants ...` after them.
+
 ### Write them
 
 ```sh

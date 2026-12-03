@@ -96,6 +96,28 @@ This continues a conversation: `conversation` in the context has the user's earl
 			else ""
 end
 
+-- How the agent builds variants instead of changing the app: versions of
+-- the picked element (or what the user names), each the real app with only
+-- its changed files laid over it, drawn and shown side by side by
+-- `moonframe variants` in a Variants tab of the user's window.
+local function variant_instructions(): string
+	return [[
+The user of this Moonframe app pressed "Build variants" in the app's "Make it yours" window. They want to see several versions of part of the app side by side before choosing one. Build them as whole-app variants and show them all at once. Do not change the app itself.
+
+What to vary: the element picked with Inspect (`inspect_element_selection` in the context), or, when nothing was picked, what their words name. Their words, if any, also say what kind of versions they want and how many.
+
+How to work:
+- `moonframe variants` is run as the check command in "This app" is, with `--check` taken out and `variants <command> ...` put at the end, after the app's folder if it names one: `"/path/to/moonframe" --user /u /app variants new DIR`.
+- Start the folder with `variants new <workdir>/design/<short-name>.variants --count N --ask "<what they asked for>"`: N is as many as they ask for, else 6. Variant A stays "Now", the app as it is, to compare against.
+- Make the others really differ: layout, density, hierarchy, color, what shows at all; not one idea at different paddings. Name each in two or three words and give it a one-line `note` in variants.toml saying what it tries and what it gives up.
+- In each variant's folder put copies of only the files it changes, laid out like the app's folder, and change the copies. A mod or provider replaces the one of the same name whole, so copy its entire folder; a style.luau merges over the app's, so write only the rules it changes. Never edit the app's own files.
+- Run `variants check DIR` until it reports no problem for any variant.
+- Then run `variants open DIR`: it draws each variant as the app runs and shows them in a Variants tab of the user's window. If it says the build draws no pictures and the workdir has a justfile with a `variants` recipe (Moonframe's own checkout), run `just variants open DIR` there instead. Otherwise stop and tell the user this build cannot draw variants.
+- Read two or three of the pictures in DIR/shots before you end: a picture of an error or an empty window is a broken variant to fix and draw again (`variants open DIR` again).
+- Do not commit, push, build, or stop the user's running app.
+- End with one line per variant (letter, name, what it tries), then: pick one in the Variants tab (Pick copies which) and ask here to apply it, which `variants apply DIR <letter>` does.]]
+end
+
 -- Starts the agent ahead of the request, while the user writes it, so the
 -- run that follows takes it without waiting for it to start.
 local function warm(agent: string?): any
@@ -298,8 +320,12 @@ local function handle(state: State, msg: any): { any }?
 		-- The Send button can't read the field, so it carries no `value`;
 		-- ⌘↩ does.
 		local text = msg.value or state.text
-		if string.match(text or "", "^%s*$") then
+		local blank = string.match(text or "", "^%s*$") ~= nil
+		if blank and not (msg.variants and state.attached) then
 			return nil
+		elseif msg.variants and blank then
+			-- Build variants of the pick, with nothing more said.
+			text = `Build variants of {state.attached.element}`
 		end
 		local context = msg.context or {}
 		context.main_tab = context.main_tab or state.tab
@@ -323,7 +349,7 @@ local function handle(state: State, msg: any): { any }?
 					id = req_id,
 					agent = state.agent,
 					app = true,
-					instructions = instructions(state.pid, false),
+					instructions = if msg.variants then variant_instructions() else instructions(state.pid, false),
 					context = context,
 				},
 			},

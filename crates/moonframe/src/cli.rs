@@ -216,6 +216,18 @@ fn parse_args(
                     args = rest.into_iter();
                 }
             },
+            // After DIR, as an agent runs it with the check command's
+            // folders: `moonframe --user U DIR variants open X`.
+            "variants" | "variant" if variants.is_none() => {
+                let rest: Vec<String> = args.by_ref().collect();
+                if !rest
+                    .first()
+                    .is_some_and(|word| crate::variants::COMMANDS.contains(&word.as_str()))
+                {
+                    return Err(format!("unexpected argument: {arg}"));
+                }
+                variants = Some(rest);
+            },
             "init" if builtin.is_none() => init = Some(args.by_ref().collect()),
             "bundle" if builtin.is_none() => bundle = Some(args.by_ref().collect()),
             "pane" | "panes" if builtin.is_none() => panes = Some(args.by_ref().collect()),

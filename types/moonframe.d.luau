@@ -5826,6 +5826,7 @@ type UseFeedbackProps = {
 	read follow: boolean?,
 	read reply: string?,
 	read actions: { any }?,
+	read variants: any,
 	read inspect: boolean?,
 	read attached: { read element: string, read at: string?, read report: string? }?,
 	read detach: any,

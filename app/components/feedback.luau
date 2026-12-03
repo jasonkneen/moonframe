@@ -36,6 +36,10 @@ type Props = {
 	reply: string?,
 	-- Elements on the footer's left (an agent picker).
 	actions: { any }?,
+	-- A Build variants button beside Send: sent to have an agent build
+	-- several versions of the attached element (or what the text names)
+	-- and show them side by side. Usable with text or an attached element.
+	variants: any,
 	-- An Inspect button: the app's Inspect Element, for the mod to attach
 	-- what the user picks (it hears it on `app/inspect`).
 	inspect: boolean?,
@@ -340,6 +344,7 @@ return component {
 		["follow"] = "show a box to reply in under the open conversation: Reply sends `{ follow = id }` (⌘↩ with `value`), each edit `{ follow_type = id, value }`; start the follow-up with `thread = id`",
 		["reply"] = "the reply the mod has from `follow_type`; Reply is greyed out while it is blank",
 		["actions"] = "elements on the footer's left, such as an agent `dropdown`",
+		["variants"] = "show Build variants beside Send, which sends this msg: an agent builds several versions of the attached element (or what the text names) and shows them side by side; usable with text or an attached element",
 		["inspect"] = "show an Inspect button that starts Inspect Element for the mod (`command = \"inspect\"`); the pick comes back on the topic `app/inspect`",
 		["attached"] = "the element attached to the request, `{ element, at, report }`, shown as a chip; with a `report`, a Copy button beside the chip puts it on the clipboard",
 		["detach"] = "msg the chip's × sends",
@@ -393,6 +398,7 @@ feedback { open = state.open, dismiss = "close", value = state.text, text = stat
 		dismiss = "close",
 		text = "",
 		inspect = true,
+		variants = "variants",
 		attached = {
 			element = 'text.status-text "⎇ main +29"',
 			at = "/code/moonframe/app/mods/status/main.luau:33",
@@ -455,6 +461,20 @@ feedback { open = state.open, dismiss = "close", value = state.text, text = stat
 		end
 		table.insert(footer, ui.spacer())
 		table.insert(footer, ui.button { "Cancel", variant = "outline", msg = props.dismiss, to = props.to })
+		if props.variants ~= nil then
+			table.insert(
+				footer,
+				ui.button {
+					"Build variants",
+					icon = "layout-grid",
+					variant = "outline",
+					msg = props.variants,
+					to = props.to,
+					disabled = blank and props.attached == nil,
+					tooltip = "An agent builds several versions of the picked element, or of what you wrote, and shows them side by side",
+				}
+			)
+		end
 		table.insert(
 			footer,
 			ui.button { "Send", variant = "primary", msg = props.send, to = props.to, disabled = blank }
