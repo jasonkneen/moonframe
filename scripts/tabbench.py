@@ -63,9 +63,9 @@ def isolated_env(root):
     return env
 
 
-def link_app(binary, user, env):
+def link_app(binary, user, env, folder=REPO / "examples/tabbench"):
     subprocess.run(
-        [binary, "--user", str(user), "app", "link", str(REPO / "examples/tabbench"), "--yes"],
+        [binary, "--user", str(user), "app", "link", str(folder), "--yes"],
         env=env,
         check=True,
         stdout=subprocess.DEVNULL,
@@ -170,8 +170,9 @@ def clean_up(env, backend):
         if ours and ours != theirs:
             subprocess.run(["hc", "server", "stop"], env=env, capture_output=True)
     if shutil.which("tmux"):
-        # TMUX_TMPDIR in env is the run's own: this never reaches the user's server.
-        subprocess.run(["tmux", "-L", NAMESPACE, "kill-server"], env=env, capture_output=True)
+        # Every server in the run's own TMUX_TMPDIR, never the user's.
+        for socket in Path(env["TMUX_TMPDIR"]).glob("tmux-*/*"):
+            subprocess.run(["tmux", "-S", str(socket), "kill-server"], env=env, capture_output=True)
 
 
 # Histograms are [[ns, count], ...] totals since launch; a phase is the

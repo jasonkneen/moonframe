@@ -15,6 +15,29 @@
   If no desktop was available to capture them, say so in the PR instead of
   leaving the section out. Skip them for changes nothing on screen shows.
 
+## Performance
+
+Performance is a feature, and a critical one: the app must be as fast as it
+can be. The window draws at the display's full rate, 120 Hz on a ProMotion
+Mac, so every frame's work fits in 8.33 ms, and input shows on the next one.
+
+- Never make the main thread or a frame wait: no file, socket, process or
+  backend call (herdr-core, tmux, git) and no long-held lock on it. Do the
+  work on a thread or task, show what is there meanwhile, and wake the window
+  when the result arrives.
+- Draw only when something visible changed, and only what changed. Work in
+  something hidden (a background tab, a closed panel) must not redraw the
+  window, and an idle window draws no frames: no polling, no timers or
+  animations running when nothing moves.
+- Measure, never guess. `just tabbench` times switching ten busy terminal
+  tabs against 8.33 ms; the `profiler` feature's `MOONFRAME_FRAME_LOG` logs
+  any app's frames; `RUST_LOG=moonframe::perf=debug` names slow frames,
+  messages and views. A frame draws only while the window is on screen, so
+  run with `--foreground` or in a Sheprd VM.
+- A change to a hot path (rendering, layout, terminals, providers, Luau
+  views) states its before and after numbers in its PR, both builds run back
+  to back on the same machine, and adds a benchmark where none covers it.
+
 ## Code Layout
 
 - **File size limit: 1,000 lines.** No Rust, Python, shell, Swift, or Luau
