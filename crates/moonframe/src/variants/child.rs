@@ -16,6 +16,10 @@ pub(crate) const APP: &str = "--variant-app";
 pub(crate) const SIZE: &str = "--variant-size";
 pub(crate) const LOOK: &str = "--variant-look";
 pub(crate) const TITLE: &str = "--variant-title";
+/// `I/N`: a live window, in cell I (from 0) of a grid of N over the screen.
+pub(crate) const CELL: &str = "--variant-cell";
+/// A file every live window of one variants folder zooms together by.
+pub(crate) const SYNC: &str = "--variant-sync";
 
 /// What this run was told.
 #[derive(Clone, Debug, Default)]
@@ -25,6 +29,8 @@ pub(crate) struct Child {
     size: Option<(f32, f32)>,
     dark: Option<bool>,
     title: Option<String>,
+    cell: Option<(usize, usize)>,
+    sync: Option<PathBuf>,
 }
 
 static CHILD: OnceLock<Child> = OnceLock::new();
@@ -32,7 +38,7 @@ static CHILD: OnceLock<Child> = OnceLock::new();
 impl Child {
     /// Whether `flag` is one of the options a variant run takes.
     pub(crate) fn owns(flag: &str) -> bool {
-        [OVERLAY, APP, SIZE, LOOK, TITLE].contains(&flag)
+        [OVERLAY, APP, SIZE, LOOK, TITLE, CELL, SYNC].contains(&flag)
     }
 
     /// Takes the option `flag` and its value, if it is one of ours.
@@ -52,6 +58,8 @@ impl Child {
                     other => return Err(format!("{LOOK} is light or dark, not {other}")),
                 });
             },
+            CELL => self.cell = Some(cell(&value)?),
+            SYNC => self.sync = Some(PathBuf::from(value)),
             _ => self.title = Some(value),
         }
         Ok(true)
@@ -67,6 +75,17 @@ impl Child {
             app: self.app.clone(),
         });
         let _ = CHILD.set(self);
+    }
+}
+
+/// `3/10`: cell 3 of 10.
+fn cell(value: &str) -> Result<(usize, usize), String> {
+    let parsed = value
+        .split_once('/')
+        .and_then(|(index, count)| Some((index.parse().ok()?, count.parse().ok()?)));
+    match parsed {
+        Some((index, count)) if index < count && count <= 26 => Ok((index, count)),
+        _ => Err(format!("{CELL} is INDEX/COUNT, such as 0/4, not {value}")),
     }
 }
 
@@ -110,6 +129,16 @@ pub(crate) fn title(app: String) -> String {
     }
 }
 
+/// The grid cell of a live window: `(index, count)`.
+pub(crate) fn cell_asked() -> Option<(usize, usize)> {
+    child().and_then(|child| child.cell)
+}
+
+/// The file live windows of one folder zoom together by.
+pub(crate) fn sync_file() -> Option<&'static std::path::Path> {
+    child().and_then(|child| child.sync.as_deref())
+}
+
 /// Whether the window is only drawn to a picture, never shown: a variant
 /// run told to capture itself.
 pub(crate) fn hidden() -> bool {
@@ -131,6 +160,9 @@ mod tests {
         assert!(child.take(SIZE, Some("big".into())).is_err());
         assert!(child.take(LOOK, Some("dim".into())).is_err());
         assert!(child.take(OVERLAY, None).is_err());
+        assert!(child.take(CELL, Some("2/4".into()))?);
+        assert_eq!(child.cell, Some((2, 4)));
+        assert!(child.take(CELL, Some("4/4".into())).is_err());
         Ok(())
     }
 }

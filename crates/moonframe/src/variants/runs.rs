@@ -118,7 +118,7 @@ fn app_options(words: impl IntoIterator<Item = String>) -> Vec<String> {
             "--no-user" => kept.push(word),
             // Options of this run alone, with a value to drop too.
             "--component" | "--variant-overlay" | "--variant-app" | "--variant-size"
-            | "--variant-look" | "--variant-title" => {
+            | "--variant-look" | "--variant-title" | "--variant-cell" | "--variant-sync" => {
                 words.next();
             },
             flag if flag.starts_with('-') => {},
@@ -271,10 +271,23 @@ pub(super) fn try_live(
     variant: &Variant,
     state: &Path,
 ) -> Result<u32, String> {
+    launch(base, spec, variant, state, &[])
+}
+
+/// Starts `variant` live with `extra` options (its grid cell, the zoom it
+/// shares), its state in `state`; returns its process id at once.
+pub(super) fn launch(
+    base: &Base,
+    spec: &Spec,
+    variant: &Variant,
+    state: &Path,
+    extra: &[String],
+) -> Result<u32, String> {
     std::fs::create_dir_all(state).map_err(|error| format!("{}: {error}", state.display()))?;
     let (_, out, err) = log_in(state)?;
     let child = base
         .command(spec, variant, None, state)
+        .args(extra)
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err)

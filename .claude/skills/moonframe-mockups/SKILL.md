@@ -154,17 +154,26 @@ else.
 ## 7. Variants: versions of the whole app
 
 A variant is the real app with **only the files it changes** laid over it:
-a folder per variant, laid out like the app's folder. Each is run as the
-real app, hidden, with its providers and data, at one window size, and
-drawn to a picture in light and dark; nothing of the user's state is read
-or written, and terminals are only the run's own shells. The pictures are
-shown in a grid of tiles, as a browser shows all its tabs: a click zooms
-one, with **Pick**, **Try live** and **More like these**.
+a folder per variant, laid out like the app's folder. Each runs as the
+real app, with its providers and data; nothing of the user's state is read
+or written, and terminals are only the run's own shells.
+
+**Show them live** (the default): `variants show DIR` opens every variant
+as the real app in a window of its own, all in a grid over the screen like
+a browser's tab overview, each zoomed out to show its whole size. They are
+real and clickable, and reload as their files change. In one: ⌘= and ⌘−
+zoom it, ⇧⌘= and ⇧⌘− zoom them all, ⌘0 fits it back, ⇧⌘↩ shows it on the
+whole screen at 100%. `variants close` closes them. Any build can do this.
+
+**As pictures**, to share or to show in Sheprd: `variants page DIR --open`
+draws each in light and dark into a grid of tiles (a click zooms one, with
+**Pick**, **Try live** and **More like these**); `variants open DIR` shows
+the same in a Variants tab. Drawing needs a build with `capture`.
 
 The sparkles' "Make it yours" window has a **Build variants** button: it
 starts an agent on the element the user picked with Inspect (or what they
-wrote) with these steps, and the agent shows the result in the Variants
-tab. An agent started that way runs the commands as the app's check
+wrote) with these steps, and the agent shows them live with `variants
+show`. An agent started that way runs the commands as the app's check
 command does: the same executable and folders, `variants ...` after them.
 
 ### Write them
@@ -231,14 +240,17 @@ moonframe variants check DIR                  # the installed app (or --profile 
 ```
 
 Fix every problem it lists against a variant (problems every variant has
-are the app's own). Then draw and show:
+are the app's own). Then show them:
 
 ```sh
-just variants page DIR --open   # the grid in a Sheprd tab, beside your terminal
-just variants open DIR          # the grid in a Variants tab of the user's window
+moonframe variants show DIR     # live, the real app in a grid of windows
+just variants page DIR --open   # pictures in a Sheprd tab, beside your terminal
+just variants open DIR          # pictures in a Variants tab of the user's window
 ```
 
-Running in Herdr, do both. Drawing needs a build with the `capture` feature,
+Live is what the user asked for when they want to use and zoom the
+variants; pictures when they want to compare at a glance or share them.
+Drawing pictures needs a build with the `capture` feature,
 which `just variants` makes; an installed `moonframe` without it says so.
 `--only b,c` draws only those, `--light` or `--dark` one appearance,
 `--jobs N` how many run at once. Read a few of `DIR/shots/*.png` yourself

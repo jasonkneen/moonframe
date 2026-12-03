@@ -102,6 +102,7 @@ pub(crate) use {
     listeners::display_number,
     main_window::MainWindow,
     window_state::window_state,
+    zooming::zoom_every,
 };
 // keep-sorted end
 

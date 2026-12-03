@@ -12,12 +12,18 @@
 
 mod apply;
 mod child;
+mod grid;
 mod live;
 mod page;
 mod runs;
 mod spec;
+mod windows;
 
-pub(crate) use child::{Child, dark_asked, hidden, running, size_asked, title};
+pub(crate) use {
+    child::{Child, dark_asked, hidden, running, size_asked, title},
+    grid::MIN_ZOOM,
+    windows::{Step, VariantZoom, live, next_zoom, place, share_zoom, start},
+};
 use {
     moonframe_core::Roots,
     runs::{Base, Shot},
@@ -31,13 +37,17 @@ use {
 
 /// The words `moonframe variants` takes first.
 pub(crate) const COMMANDS: &[&str] = &[
-    "apply", "check", "close", "draw", "help", "new", "open", "page", "try", "watch",
+    "apply", "check", "close", "draw", "help", "new", "open", "page", "show", "try", "watch",
 ];
 
 const USAGE: &str = "\
 Usage: moonframe variants new DIR [--count N] [--ask TEXT]
                                     start a variants folder: variants.toml and a/,
                                     the app as it is
+       moonframe variants show DIR [--only b,c]
+                                    open every variant live, the real app in a
+                                    window of its own, all in a grid over the
+                                    screen, each zoomed out to show all of it
        moonframe variants check DIR
                                     load each variant as the app would, and say
                                     what is wrong with it
@@ -57,7 +67,7 @@ Usage: moonframe variants new DIR [--count N] [--ask TEXT]
                                     open one variant live, in a window of its own
        moonframe variants apply DIR LETTER [--into FOLDER] [--dry-run]
                                     copy the variant's files over the app's
-       moonframe variants close     close the Variants tab and remove its mod
+       moonframe variants close     close the live windows and the Variants tab
 
 DIR holds variants.toml (ask, size, and one [[variant]] per version: name,
 note, folder, app, binary) and a folder per variant with only the files it
@@ -92,7 +102,28 @@ fn command(roots: &Roots, own: Option<&Path>, words: &[String]) -> Result<(), St
             println!("{USAGE}");
             Ok(())
         },
-        [command] if command == "close" => live::close(own),
+        [command] if command == "close" => {
+            let closed = windows::close(None);
+            if closed > 0 {
+                println!("closed {closed} live window(s)");
+            }
+            live::close(own)
+        },
+        [command, dir, rest @ ..] if command == "show" => {
+            let spec = Spec::read(Path::new(dir))?;
+            let flags = Flags::read(rest, false)?;
+            if let Some(only) = &flags.only {
+                for letter in only {
+                    spec.variant(letter)?;
+                }
+            }
+            let wanted: Vec<&Variant> = spec
+                .variants
+                .iter()
+                .filter(|variant| flags.wants(variant))
+                .collect();
+            windows::show(&base()?, &spec, &wanted)
+        },
         [command, dir, rest @ ..] if command == "new" => new(Path::new(dir), rest),
         [command, dir] if command == "check" => check(&base()?, &Spec::read(Path::new(dir))?),
         [command, dir, rest @ ..] if command == "draw" => {

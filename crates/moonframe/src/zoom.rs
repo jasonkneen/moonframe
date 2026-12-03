@@ -21,10 +21,16 @@ pub(crate) fn scale() -> f32 {
     SCALE.get()
 }
 
-/// `scale` kept within 80% to 200%, or 100% if it is not a finite number.
+/// `scale` kept within 80% (25% in a live variant window, zoomed out to
+/// show all of it) to 200%, or 100% if it is not a finite number.
 pub(crate) fn clamp(scale: f32) -> f32 {
+    let min = if crate::variants::running() {
+        crate::variants::MIN_ZOOM
+    } else {
+        MIN_ZOOM
+    };
     if scale.is_finite() {
-        scale.clamp(MIN_ZOOM, MAX_ZOOM)
+        scale.clamp(min, MAX_ZOOM)
     } else {
         1.
     }

@@ -738,6 +738,7 @@ pub(crate) fn main(mut launch: Moonframe) -> ExitCode {
         crate::app::list_fonts_ahead(cx);
         gpui_kit::init(cx);
         crate::actions::bind_keys(cx);
+        crate::variants::start(cx);
         crate::host_menus::install(&[], cx);
         // A panel app has no Dock icon, from before its window opens.
         if let Some(owner) = &panel {
@@ -835,25 +836,36 @@ pub(crate) fn main(mut launch: Moonframe) -> ExitCode {
             ),
             None => (width, height),
         };
-        // Where the window last was, if it still fits a screen; else
-        // the shell's size, centered.
-        let (window_bounds, display_id) = placement
-            .as_ref()
-            .and_then(|(_, saved)| crate::placement::reopen(saved.as_ref()?, cx))
-            .map_or_else(
-                || {
-                    let size = size(px(width), px(height));
-                    (
-                        WindowBounds::Windowed(Bounds::centered(None, size, cx)),
-                        None,
-                    )
-                },
-                |(bounds, display)| (bounds, Some(display)),
-            );
+        // A live variant's cell in the grid; else where the window last
+        // was, if it still fits a screen; else the shell's size, centered.
+        let cell =
+            crate::variants::place(cx.primary_display().map(|display| display.visible_bounds()));
+        let (window_bounds, display_id) = match cell {
+            Some(cell) => (WindowBounds::Windowed(cell), None),
+            None => placement
+                .as_ref()
+                .and_then(|(_, saved)| crate::placement::reopen(saved.as_ref()?, cx))
+                .map_or_else(
+                    || {
+                        let size = size(px(width), px(height));
+                        (
+                            WindowBounds::Windowed(Bounds::centered(None, size, cx)),
+                            None,
+                        )
+                    },
+                    |(bounds, display)| (bounds, Some(display)),
+                ),
+        };
+        // A live variant's cell can be smaller than an app window may be.
+        let smallest = if cell.is_some() {
+            (160., 100.)
+        } else {
+            (640., 400.)
+        };
         let options = WindowOptions {
             window_bounds: Some(window_bounds),
             display_id,
-            window_min_size: Some(size(px(640.), px(400.))),
+            window_min_size: Some(size(px(smallest.0), px(smallest.1))),
             app_id: Some(crate::app_id()),
             focus: !background && !panel,
             show: !panel && !crate::variants::hidden(),

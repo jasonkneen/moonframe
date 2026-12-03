@@ -78,6 +78,7 @@ fn build_variants_of_a_pick_asks_for_variants_with_the_pick() {
     let start = started(&mut workspace).expect("an agent run");
     assert_eq!(text(&start, "start"), "Build variants of text.status-text");
     assert!(text(&start, "instructions").contains("moonframe variants"));
+    assert!(text(&start, "instructions").contains("variants show DIR"));
     let context = start.get("context").expect("a context");
     assert_eq!(
         text(context, "inspect_element_selection"),

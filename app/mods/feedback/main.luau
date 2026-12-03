@@ -98,8 +98,8 @@ end
 
 -- How the agent builds variants instead of changing the app: versions of
 -- the picked element (or what the user names), each the real app with only
--- its changed files laid over it, drawn and shown side by side by
--- `moonframe variants` in a Variants tab of the user's window.
+-- its changed files laid over it, opened live side by side by
+-- `moonframe variants show`: real windows in a grid over the screen.
 local function variant_instructions(): string
 	return [[
 The user of this Moonframe app pressed "Build variants" in the app's "Make it yours" window. They want to see several versions of part of the app side by side before choosing one. Build them as whole-app variants and show them all at once. Do not change the app itself.
@@ -112,10 +112,9 @@ How to work:
 - Make the others really differ: layout, density, hierarchy, color, what shows at all; not one idea at different paddings. Name each in two or three words and give it a one-line `note` in variants.toml saying what it tries and what it gives up.
 - In each variant's folder put copies of only the files it changes, laid out like the app's folder, and change the copies. A mod or provider replaces the one of the same name whole, so copy its entire folder; a style.luau merges over the app's, so write only the rules it changes. Never edit the app's own files.
 - Run `variants check DIR` until it reports no problem for any variant.
-- Then run `variants open DIR`: it draws each variant as the app runs and shows them in a Variants tab of the user's window. If it says the build draws no pictures and the workdir has a justfile with a `variants` recipe (Moonframe's own checkout), run `just variants open DIR` there instead. Otherwise stop and tell the user this build cannot draw variants.
-- Read two or three of the pictures in DIR/shots before you end: a picture of an error or an empty window is a broken variant to fix and draw again (`variants open DIR` again).
+- Then run `variants show DIR`: it opens every variant live, the real app in a window of its own, all in a grid over the user's screen, each zoomed out to show all of it. The windows reload as a variant's files change, so fix a broken one in place.
 - Do not commit, push, build, or stop the user's running app.
-- End with one line per variant (letter, name, what it tries), then: pick one in the Variants tab (Pick copies which) and ask here to apply it, which `variants apply DIR <letter>` does.]]
+- End with one line per variant (letter, name, what it tries), then how to use them: click and use any window; ⌘= and ⌘− zoom one, ⇧⌘= and ⇧⌘− zoom them all, ⌘0 fits one back, ⇧⌘↩ shows one on the whole screen at 100%. Ask here to apply one (`variants apply DIR <letter>`, then `variants close`).]]
 end
 
 -- Starts the agent ahead of the request, while the user writes it, so the

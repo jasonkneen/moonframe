@@ -123,7 +123,12 @@ impl MoonframeApp {
     pub(super) fn load_zoom(&mut self, cx: &mut Context<Self>) {
         let already_loaded = self.hub.read(cx).zoom.loaded;
         if !already_loaded {
-            let saved = self.saved_zoom();
+            // A variant run keeps the zoom it was placed at, not the user's.
+            let saved = if crate::variants::running() {
+                None
+            } else {
+                self.saved_zoom()
+            };
             if let Some(scale) = saved {
                 crate::zoom::set_scale(scale);
             }
@@ -135,6 +140,9 @@ impl MoonframeApp {
     /// Takes up a zoom `settings.toml` now says, ignoring our own writes and
     /// edits to other keys.
     pub(super) fn reload_zoom(&mut self, cx: &mut Context<Self>) {
+        if crate::variants::running() {
+            return;
+        }
         let saved = self.saved_zoom();
         let changed = self.hub.update(cx, |hub, _| hub.zoom.note_reloaded(saved));
         if changed && let Some(scale) = saved {
@@ -181,6 +189,33 @@ impl MoonframeApp {
         }
     }
 
+    /// A zoom key in a live variant window (`moonframe variants show`):
+    /// this window's zoom, every window's of its folder, its cell's fit, or
+    /// the whole screen at 100% and back. Never saved.
+    pub(crate) fn variant_zoom(
+        &mut self,
+        step: crate::variants::Step,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::variants::Step;
+        let mut scale = crate::variants::next_zoom(step, crate::zoom::scale());
+        match step {
+            Step::AllIn | Step::AllOut => {
+                crate::variants::share_zoom(crate::zoom::clamp(scale));
+            },
+            Step::Full => {
+                // Back into its cell at its fit, or out to the whole screen.
+                if window.is_maximized() {
+                    scale = crate::variants::next_zoom(Step::Fit, scale);
+                }
+                window.zoom_window();
+            },
+            _ => {},
+        }
+        self.apply_zoom(scale, cx);
+    }
+
     /// Zooms every window to `scale`; whether it changed.
     fn apply_zoom(&mut self, scale: f32, cx: &mut Context<Self>) -> bool {
         if !crate::zoom::set_scale(scale) {
@@ -203,6 +238,16 @@ impl MoonframeApp {
         cx.refresh_windows();
         cx.notify();
         true
+    }
+}
+
+/// Zooms every window of this run to `scale`, unsaved: the zoom the live
+/// variant windows of one folder share.
+pub(crate) fn zoom_every(scale: f32, cx: &mut App) {
+    if let Some(app) = hub::every(cx).into_iter().next() {
+        app.update(cx, |app, cx| {
+            app.apply_zoom(scale, cx);
+        });
     }
 }
 
