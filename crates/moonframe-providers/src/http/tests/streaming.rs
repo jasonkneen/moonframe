@@ -325,6 +325,11 @@ fn grants_count_only_while_a_provider_takes_them() {
     assert!(error.contains("not among"), "{error}");
 }
 
+// Not on Windows: ureq cancels by shutting the socket down, which wakes a
+// read blocked on it on Unix but not on Windows, where the stream only ends
+// at the server's next piece. Interrupting it there needs a transport that
+// polls its reads.
+#[cfg(not(windows))]
 #[test]
 fn cancelling_a_quiet_stream_frees_its_place_at_once() {
     let port = trickle(

@@ -1,0 +1,14 @@
+# Chorus's Matrix backend, speaking Chorus's backend protocol
+# (examples/chorus/BACKENDS.md). It runs chorus-matrix (Rust, on
+# matrix-rust-sdk, in ../../matrix), built with cargo into
+# ~/.cache/moonframe/chorus-matrix at the first sign-in, and keeps the
+# session and the device's keys in ~/.local/share/moonframe/chorus/matrix.
+# It runs as the user: it reaches the homeserver and that folder.
+command    = ["python3", "-B", "launch.py"]
+kind       = "process"
+stop-grace = 3.0
+
+[settings]
+# The mod that speaks for Chorus to its backends (mods/backends): only it is
+# obeyed. Naming it here makes Moonframe ask before a package replaces it.
+writers = ["backends"]
