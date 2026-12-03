@@ -171,7 +171,7 @@ local function around(groups: { any }, id: string?): (any, any, any)
 	return nil, flat[1], nil
 end
 
-local function index_view(state: State, library: any, groups: { any }, current: string, width: number)
+local function index_view(state: State, library: any, groups: { any }, current: string, width: number, paging: any)
 	local chosen, after, before = around(groups, state.selected)
 	local detail = library.detail
 	if not (detail and detail.item and chosen and detail.item.id == chosen.id) then
@@ -192,11 +192,19 @@ local function index_view(state: State, library: any, groups: { any }, current: 
 		grow = true,
 		gap = "none",
 		keys = keys,
-		index_browser { groups = groups, selected = state.selected, detail = detail, width = width, tabs = tabs(library), current = current },
+		index_browser {
+			groups = groups,
+			selected = state.selected,
+			detail = detail,
+			width = width,
+			tabs = tabs(library),
+			current = current,
+			paging = paging,
+		},
 	}
 end
 
-local function projection(state: State, library: any, sections: { any }, width: number, height: number)
+local function projection(state: State, library: any, sections: { any }, width: number, height: number, paging: any)
 	local section = math.clamp(state.section, 1, math.max(#sections, 1))
 	local items: { any } = (sections[section] or {}).items or {}
 	local focus = math.clamp(state.focus, 1, math.max(#items, 1))
@@ -214,7 +222,7 @@ local function projection(state: State, library: any, sections: { any }, width: 
 		grow = true,
 		gap = "none",
 		keys = keys,
-		projection_view { sections = sections, section = section, focus = focus, width = width, height = height },
+		projection_view { sections = sections, section = section, focus = focus, width = width, height = height, paging = paging },
 	}
 end
 
@@ -266,6 +274,7 @@ return mod<<State>> {
 			return state, to_library("sign-out")
 		elseif msg == "wall-next" or msg == "wall-previous" then
 			state.wall.page = math.max(0, (state.wall.page or 0) + (if msg == "wall-next" then 1 else -1))
+			state.focus, state.selected = 1, nil
 			return wall_changed(state)
 		elseif msg == "wall-clear" then
 			state.wall = { sort = state.wall.sort }
@@ -354,6 +363,9 @@ return mod<<State>> {
 					{ to = "shell", msg = { screen = "player" } },
 				}
 		end
+		if msg.episodes_page then
+			return state, to_library({ detail = msg.series, season = msg.season, kind = "Series", page = math.max(0, msg.episodes_page) })
+		end
 		if msg.season then
 			return state, to_library({ detail = msg.series, season = msg.season, kind = "Series" })
 		end
@@ -372,14 +384,21 @@ return mod<<State>> {
 		-- Index shows a title's page in its own right half.
 		if style == "index" then
 			local groups = if shelf then { { label = shelf.name, items = shelf.items or {} } } else home_groups(library)
-			return index_view(state, library, groups, current, width)
+			return index_view(state, library, groups, current, width, if shelf then { page = shelf.page, pages = shelf.pages } else nil)
 		end
 		if library.detail and library.detail.item then
 			return page(title_detail { detail = library.detail, width = width - 48 }, library, current)
 		end
 		if shelf then
 			if style == "projection" then
-				return projection(state, library, { { id = shelf.library, label = shelf.name, items = shelf.items or {} } }, width, height)
+				return projection(
+					state,
+					library,
+					{ { id = shelf.library, label = shelf.name, items = shelf.items or {} } },
+					width,
+					height,
+					{ page = shelf.page, pages = shelf.pages }
+				)
 			end
 			return poster_wall { shelf = shelf, tabs = tabs(library), wall = state.wall, width = width }
 		end
@@ -388,7 +407,7 @@ return mod<<State>> {
 		elseif style == "week" then
 			return week_board { week = library.week, tabs = tabs(library), width = width, show = state.week_show }
 		elseif style == "projection" then
-			return projection(state, library, home_sections(library), width, height)
+			return projection(state, library, home_sections(library), width, height, nil)
 		end
 		return marquee_home { home = library.home, tabs = tabs(library), featured = state.featured, width = width, height = height }
 	end,

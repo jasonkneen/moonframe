@@ -2,7 +2,11 @@
 -- name large under it, the section's titles in a strip below. ← and →
 -- move, ↑ and ↓ change section, Enter plays.
 
+local pager_row = use "pager-row"
+
 type Props = {
+	-- A library sent a page at a time: { page (from 0), pages }.
+	paging: any,
 	sections: { any },
 	section: number?,
 	focus: number?,
@@ -36,6 +40,7 @@ return component {
 	props = {
 		sections = "{ { id, label, items } }: big words across the top; a click sends { section = n }",
 		section = "the section shown (1-based)",
+		paging = "a library's { page (from 0), pages }: arrows by the strip send wall-previous and wall-next",
 		focus = "the title in focus (1-based); a click elsewhere sends { focus = n }",
 		width = "the window's width",
 		height = "the window's height",
@@ -145,7 +150,18 @@ return component {
 			ui.column {
 				width = width,
 				style = { gap = 12, padding = { 6, 56, 24, 56 } },
-				ui.text { string.upper(section.label or ""), size = "small", weight = "bold", style = { color = "#ffffff66" } },
+				ui.row {
+					align = "center",
+					ui.text { string.upper(section.label or ""), size = "small", weight = "bold", style = { color = "#ffffff66" } },
+					ui.spacer(),
+					props.paging and pager_row {
+						page = (props.paging.page or 0) + 1,
+						pages = props.paging.pages or 1,
+						previous = "wall-previous",
+						next = "wall-next",
+						dark = true,
+					},
+				},
 				ui.row { style = { gap = 18 }, table.unpack(strip) },
 			},
 		}

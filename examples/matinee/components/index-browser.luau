@@ -2,6 +2,7 @@
 -- whole on the right (picture, facts, Resume, seasons and episodes).
 -- ↑ and ↓ move through the list, Enter plays.
 local key_hints = use "key-hints"
+local pager_row = use "pager-row"
 local scrim = use "scrim"
 local segmented = use "segmented"
 local watch_bar = use "watch-bar"
@@ -14,6 +15,8 @@ type Props = {
 	-- What the top shows: Home and the libraries, as the top nav does.
 	tabs: { any },
 	current: string?,
+	-- A library sent a page at a time: { page (from 0), pages }.
+	paging: any,
 }
 
 local WHITE = "#ffffff"
@@ -93,6 +96,7 @@ return component {
 		width = "the window's width",
 		tabs = "Home and the libraries, as tabs over the list; a click sends { go = id }",
 		current = "the tab shown",
+		paging = "a library's { page (from 0), pages }: arrows under the list send wall-previous and wall-next",
 	},
 	example = { groups = { { label = "In progress", items = { { id = "1", title = "Landman", subtitle = "S2:E3 · Sticks and Stones", kind = "Episode", progress = 0.3, duration = 3000, position = 900, year = 2024 } } } }, selected = "1", detail = { item = { id = "1", title = "Landman", subtitle = "S2:E3 · Sticks and Stones", kind = "Episode", progress = 0.3, duration = 3000, position = 900, year = 2024 } }, width = 1280, tabs = { { id = "home", label = "Home" }, { id = "films", label = "Films" } }, current = "home" },
 	build = function(props: Props)
@@ -148,6 +152,10 @@ return component {
 					segmented { small = true, grow = true, options = tabs, selected = props.current, event = "go" },
 				},
 				ui.column { grow = true, scroll = true, style = { gap = 2, padding = { 0, 0, 12, 0 } }, table.unpack(list) },
+				props.paging and ui.row {
+					style = { padding = { 4, 14 } },
+					pager_row { page = (props.paging.page or 0) + 1, pages = props.paging.pages or 1, previous = "wall-previous", next = "wall-next" },
+				},
 			},
 			ui.column {
 				grow = true,
@@ -185,6 +193,13 @@ return component {
 				item and item.overview and ui.text { item.overview, lines = 3 },
 				#seasons > 1 and segmented { small = true, options = seasons, selected = detail.season },
 				#episodes > 0 and ui.column { grow = true, scroll = true, gap = "none", table.unpack(episodes) },
+				(detail.episode_pages or 1) > 1 and pager_row {
+					label = "Episodes, page",
+					page = (detail.episode_page or 0) + 1,
+					pages = detail.episode_pages,
+					previous = { episodes_page = (detail.episode_page or 0) - 1, series = item and item.id, season = detail.season },
+					next = { episodes_page = (detail.episode_page or 0) + 1, series = item and item.id, season = detail.season },
+				},
 				#episodes == 0 and ui.spacer(),
 				ui.row {
 					style = { border = "top", border_color = "border", padding = { 10, 0 } },

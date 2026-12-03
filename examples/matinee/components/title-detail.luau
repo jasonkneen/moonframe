@@ -7,6 +7,8 @@ type Props = {
 	width: number?,
 }
 
+local pager_row = use "pager-row"
+
 local function length(seconds: number?): string?
 	if not seconds or seconds <= 0 then
 		return nil
@@ -124,6 +126,13 @@ return component {
 			item.overview and ui.text { item.overview, class = "title-detail-overview", wrap = true },
 			#seasons > 0 and ui.row { gap = "small", scroll = "x", table.unpack(seasons) },
 			#episodes > 0 and ui.column { gap = "none", table.unpack(episodes) },
+			(detail.episode_pages or 1) > 1 and pager_row {
+				label = "Episodes, page",
+				page = (detail.episode_page or 0) + 1,
+				pages = detail.episode_pages,
+				previous = { episodes_page = (detail.episode_page or 0) - 1, series = item.id, season = detail.season },
+				next = { episodes_page = (detail.episode_page or 0) + 1, series = item.id, season = detail.season },
+			},
 		}
 	end,
 }

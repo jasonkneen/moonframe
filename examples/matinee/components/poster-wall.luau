@@ -2,6 +2,7 @@
 -- a search, chips (unwatched, in progress, new) and a letter rail, and
 -- sorted by title, date added or year.
 local chips = use "chips"
+local pager_row = use "pager-row"
 local search_field = use "search-field"
 local segmented = use "segmented"
 local top_nav = use "top-nav"
@@ -98,13 +99,7 @@ return component {
 		local matching = shelf.matching or #items
 		local page, pages = (shelf.page or 0) + 1, shelf.pages or 1
 		if pages > 1 then
-			table.insert(lines, ui.row {
-				align = "center",
-				style = { gap = 10 },
-				ui.button { icon = "chevron-left", msg = "wall-previous", variant = "ghost", disabled = page <= 1, tooltip = "Page before" },
-				ui.text { `Page {page} of {pages}`, size = "small", style = { color = "muted-foreground" } },
-				ui.button { icon = "chevron-right", msg = "wall-next", variant = "ghost", disabled = page >= pages, tooltip = "Page after" },
-			})
+			table.insert(lines, pager_row { page = page, pages = pages, previous = "wall-previous", next = "wall-next" })
 		end
 		local counts = shelf.counts or {}
 		local selected: { string } = {}

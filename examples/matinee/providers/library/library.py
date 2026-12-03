@@ -62,12 +62,56 @@ def shown(value):
     return value
 
 
+# The host refuses a publish of more values than this (10,000): keep a
+# margin.
+MOST_VALUES = 9000
+
+
+def values(value):
+    if isinstance(value, dict):
+        return sum(values(child) for child in value.values()) or 1
+    if isinstance(value, list):
+        return sum(values(child) for child in value) or 1
+    return 1
+
+
+def within_limit(out):
+    """`out` cut down until the host takes it: the longest lists (a week,
+    the latest rows, a shelf's or a page's titles) lose their tail first.
+    Pages and shelves are paged already; this is the last guard."""
+    total = values(out)
+    if total <= MOST_VALUES:
+        return out
+    lists = []
+    for key in ("week", "home", "shelf", "detail"):
+        for found in lists_in(out.get(key)):
+            lists.append(found)
+    lists.sort(key=len, reverse=True)
+    for found in lists:
+        while found and total > MOST_VALUES:
+            total -= values(found.pop())
+    log.line(f"publish cut to {total} values to stay within the host's limit")
+    return out
+
+
+def lists_in(value):
+    """Every list of items under `value`."""
+    if isinstance(value, dict):
+        for child in value.values():
+            yield from lists_in(child)
+    elif isinstance(value, list):
+        if value and isinstance(value[0], dict) and "id" in value[0]:
+            yield value
+        for child in value:
+            yield from lists_in(child)
+
+
 def publish():
     with lock:
         # Seconds since local midnight, for "ends at" (Luau has no clock).
         now = time.localtime()
         state["clock"] = now.tm_hour * 3600 + now.tm_min * 60 + now.tm_sec
-        line = json.dumps(shown(state), separators=(",", ":"))
+        line = json.dumps(within_limit(shown(state)), separators=(",", ":"))
     print(line, flush=True)
 
 
@@ -453,13 +497,34 @@ def known_item(item_id):
         return next((dict(item) for item in items_in(state["home"]) if item.get("id") == item_id), None)
 
 
-def open_detail(item_id, server_id=None, kind=None, season=None):
+# A show's episodes go out a page at a time: a long season would pass the
+# host's limit in one publish.
+EPISODES = 100
+episode_page = {"page": 0}
+
+
+def page_view(detail):
+    """`detail` with one page of its episodes."""
+    episodes = detail.get("episodes") or []
+    pages_count = max(1, -(-len(episodes) // EPISODES))
+    page = min(episode_page["page"], pages_count - 1)
+    return {
+        **detail,
+        "episodes": episodes[page * EPISODES : (page + 1) * EPISODES],
+        "episode_page": page,
+        "episode_pages": pages_count,
+        "episode_count": len(episodes),
+    }
+
+
+def open_detail(item_id, server_id=None, kind=None, season=None, page=0):
     key = (item_id, season)
+    episode_page["page"] = page
     with lock:
         state["wanted"] = item_id
         cached = pages.get(key) or (pages.get((item_id, None)) if season is None else None)
         if cached:
-            state["detail"] = cached
+            state["detail"] = page_view(cached)
         else:
             item = known_item(item_id)
             state["detail"] = {"item": item, "seasons": [], "episodes": [], "season": season, "loading": True} if item else None
@@ -469,7 +534,7 @@ def open_detail(item_id, server_id=None, kind=None, season=None):
     pages[key] = detail
     with lock:
         if state["wanted"] == item_id:
-            state["detail"] = detail
+            state["detail"] = page_view(detail)
             rebuild_art()
 
 
@@ -506,43 +571,56 @@ def sign_in(address, user, password, allow_http=False):
     remember_server(server, info, name)
 
 
-def quick_connect(address, allow_http=False):
+# The Quick Connect attempt that counts: a new one, or Cancel, moves it on,
+# and an older attempt's answers are dropped wherever they arrive.
+attempts = {"current": 0}
+
+
+def quick_connect(address, allow_http=False, attempt=0):
+    def current():
+        return attempts["current"] == attempt
+
     server, info = jellyfin.reach(address, kept["device"], allow_http)
     log.line(f"quick connect with {server.address}")
     code, secret = server.quick_connect()
     with lock:
+        if not current():
+            log.line("quick connect: cancelled before its code showed")
+            return False
         state["sign_in"] = {"address": server.address, "code": code, "server": info.get("ServerName")}
     publish()
     while True:
         time.sleep(QUICK_POLL)
-        with lock:
-            waiting = state["sign_in"] and state["sign_in"].get("code") == code
-        if not waiting:
+        if not current():
             log.line("quick connect: cancelled")
             return False
         name = server.quick_connect_done(secret)
-        if name:
+        # Cancelled while that answer was on its way: nothing is kept.
+        if name and current():
             remember_server(server, info, name)
             return True
 
 
-def quick_connect_then(address, allow_http=False):
+def quick_connect_then(address, allow_http=False, attempt=0):
     try:
-        if not quick_connect(address, allow_http):
+        if not quick_connect(address, allow_http, attempt):
             return
         log.line("quick connect: signed in")
         refresh_home()
     except jellyfin.Insecure as error:
         log.line(f"quick connect: {error}; asking before signing in over it")
         with lock:
-            state["sign_in"] = {"address": address, "insecure": error.address, "via": "quick_connect"}
+            # A cancelled attempt leaves the screen as it is.
+            if attempts["current"] == attempt:
+                state["sign_in"] = {"address": address, "insecure": error.address, "via": "quick_connect"}
     except Exception as error:  # noqa: BLE001 - shown, never lost with the thread
         text = str(error) if isinstance(error, jellyfin.Error) else f"something went wrong: {error!r}"
         log.line(f"quick connect failed: {text}")
         if not isinstance(error, jellyfin.Error):
             log.line(traceback.format_exc().rstrip())
         with lock:
-            state["sign_in"] = {"address": address, "error": text}
+            if attempts["current"] == attempt:
+                state["sign_in"] = {"address": address, "error": text}
     publish()
 
 
@@ -588,6 +666,7 @@ def obey(message):
         forget(list(servers))
     elif message == "cancel":
         pending_sign_in.clear()
+        attempts["current"] += 1
         with lock:
             state["sign_in"] = None
     elif isinstance(message, dict):
@@ -613,12 +692,14 @@ def obey(message):
             refresh_home()
         elif message.get("allow_http") and (state["sign_in"] or {}).get("via") == "quick_connect":
             address = state["sign_in"]["address"]
-            threading.Thread(target=quick_connect_then, args=(address, True), daemon=True).start()
+            attempts["current"] += 1
+            threading.Thread(target=quick_connect_then, args=(address, True, attempts["current"]), daemon=True).start()
         elif "quick_connect" in message and (state["sign_in"] or {}).get("code"):
             log.line("quick connect: a code is already showing")
         elif "quick_connect" in message:
             # Waits for the user in another client: not on the worker.
-            threading.Thread(target=quick_connect_then, args=(message["quick_connect"],), daemon=True).start()
+            attempts["current"] += 1
+            threading.Thread(target=quick_connect_then, args=(message["quick_connect"], False, attempts["current"]), daemon=True).start()
         elif "forget" in message:
             forget([message["forget"]])
         elif "shelf" in message:
@@ -630,7 +711,7 @@ def obey(message):
             wall.update(message["wall"] or {})
             show_page(state["wanted"])
         elif "detail" in message:
-            open_detail(message["detail"], message.get("server"), message.get("kind"), message.get("season"))
+            open_detail(message["detail"], message.get("server"), message.get("kind"), message.get("season"), int(message.get("page") or 0))
         elif "week" in message:
             offset = int(message.get("week") or 0)
             board = week.board([(sid, srv) for sid, srv in servers.items()], item_of, offset)
