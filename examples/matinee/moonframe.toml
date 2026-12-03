@@ -1,0 +1,9 @@
+[app]
+# Matinee: films and shows from Jellyfin and network shares
+# (plans/matinee.md). For now, the player: an engine of its own reads the
+# file with FFmpeg, decodes it with VideoToolbox, and hands frames to
+# `ui.video`. `moonframe --profile matinee` opens it.
+keep     = []
+name     = "matinee"
+requires = []
+title    = "Matinee"

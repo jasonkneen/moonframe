@@ -1,0 +1,10 @@
+# Matinee's library: the Jellyfin servers the user signed in to. It talks
+# to them over the network and keeps their tokens in the macOS keychain,
+# which a Wasm sandbox can't reach, so it is a process with the user's
+# access. Artwork goes to ~/.cache/moonframe/images/matinee, where ui.image
+# may read it.
+# Apple's Python: macOS's Local Network privacy lets it reach a server on
+# the LAN, where it can block Homebrew's ("No route to host").
+command = ["/usr/bin/python3", "-B", "library.py"]
+kind    = "process"
+restart = "on-failure"

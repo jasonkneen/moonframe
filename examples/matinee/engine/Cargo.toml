@@ -1,0 +1,19 @@
+[package]
+description = "Matinee's player: FFmpeg reads the container, VideoToolbox decodes, frames go to ui.video's ring."
+edition     = "2024"
+name        = "matinee-engine"
+publish     = false
+version     = "0.1.0"
+
+[dependencies]
+cpal             = "0.18"
+ffmpeg-next      = { default-features = false, features = ["codec", "format", "software-resampling", "software-scaling"], version = "7.1" }
+moonframe-frames = { path = "../../../crates/moonframe-frames" }
+serde_json       = "1"
+ureq             = "3"
+
+[build-dependencies]
+pkg-config = "0.3"
+
+# Its own workspace: it links FFmpeg, which the app never does.
+[workspace]

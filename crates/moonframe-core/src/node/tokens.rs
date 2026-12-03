@@ -204,6 +204,8 @@ tokens! {
         Minimize = "minimize",
         /// Zooms (macOS) or maximizes the window, or restores it.
         Maximize = "maximize",
+        /// Takes the window to full screen, or back: a player's picture.
+        ToggleFullscreen = "toggle-fullscreen",
         CloseWindow = "close-window",
         ShowThemes = "show-themes",
         /// Starts Inspect Element for the mod that asked: the pick, or

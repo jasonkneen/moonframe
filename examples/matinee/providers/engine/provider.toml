@@ -1,0 +1,12 @@
+# The app starts the engine (building it the first time), and starts it
+# again if it goes: a crash in a decoder never takes the window with it.
+command = ["sh", "run.sh"]
+kind    = "process"
+# Its state repeats, so only the newest matters.
+publish = "latest"
+restart = "on-failure"
+# A stop goes ahead of everything waiting.
+urgent = ["stop", "pause"]
+# A dragged scrubber or volume leaves one value in the queue, not one per
+# pixel.
+latest = ["seek", "volume"]

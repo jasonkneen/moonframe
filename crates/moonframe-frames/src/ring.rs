@@ -6,7 +6,7 @@
 )]
 
 use {
-    crate::{Format, Pattern, valid_name},
+    crate::{Format, Matrix, Pattern, Yuv, valid_name},
     std::{
         ffi::CString,
         io, ptr,
@@ -34,6 +34,15 @@ pub struct FrameInfo {
     /// Capture time, nanoseconds since the Unix epoch.
     pub time: u64,
     pub pattern: Pattern,
+    /// A video frame's matrix and range.
+    pub yuv: Yuv,
+}
+
+impl FrameInfo {
+    /// The bytes its pixels take: every row, chroma rows included.
+    pub fn bytes(&self) -> usize {
+        self.stride as usize * self.format.rows(self.height)
+    }
 }
 
 /// Shared memory mapped into this process.
@@ -238,7 +247,7 @@ impl Reader {
             return None;
         }
         let info = self.info(number, slot)?;
-        let bytes = info.stride as usize * info.height as usize;
+        let bytes = info.bytes();
         // SAFETY: `info` checked that the rows fit the slot, in the mapping.
         let pixels = unsafe { self.mapping.start.add(slot + SLOT_HEADER) };
         let made = read(&info, pixels.cast_const(), bytes);
@@ -251,9 +260,8 @@ impl Reader {
         let (width, height) = (mapping.u32(slot + 8), mapping.u32(slot + 12));
         let format = Format::from_raw(mapping.u32(slot + 16))?;
         let stride = mapping.u32(slot + 20);
-        let row = (width as usize).checked_mul(format.bytes_per_pixel())?;
-        let bytes = (stride as usize).checked_mul(height as usize)?;
-        if width == 0 || height == 0 || (stride as usize) < row {
+        let bytes = (stride as usize).checked_mul(format.rows(height))?;
+        if width == 0 || height == 0 || (stride as usize) < format.row_bytes(width) {
             return None;
         }
         if bytes > self.slot_size - SLOT_HEADER {
@@ -267,6 +275,10 @@ impl Reader {
             stride,
             time: mapping.u64(slot + 24),
             pattern: Pattern::from_raw(mapping.u32(slot + 32)),
+            yuv: Yuv {
+                matrix: Matrix::from_raw(mapping.u32(slot + 36)),
+                full_range: mapping.u32(slot + 40) != 0,
+            },
         })
     }
 }
@@ -331,8 +343,8 @@ impl Writer {
         })
     }
 
-    /// Writes a frame of `pixels`; its number, or an error if it doesn't
-    /// fit a slot.
+    /// Writes a frame of `pixels`, rows packed; its number, or an error if
+    /// it doesn't fit a slot.
     pub fn write(
         &mut self,
         width: u32,
@@ -342,13 +354,41 @@ impl Writer {
         time: u64,
         pixels: &[u8],
     ) -> io::Result<u64> {
-        if pixels.len() > self.slot_size - SLOT_HEADER {
+        let stride = u32::try_from(format.row_bytes(width)).map_err(io::Error::other)?;
+        let info = FrameInfo {
+            number: 0,
+            width,
+            height,
+            format,
+            stride,
+            time,
+            pattern,
+            yuv: Yuv::default(),
+        };
+        if info.bytes() != pixels.len() {
+            return Err(invalid("pixels that aren't width by height"));
+        }
+        self.write_with(&info, |slot| slot.copy_from_slice(pixels))
+    }
+
+    /// Writes the frame `info` describes (its `number` is the ring's to
+    /// give), `fill` copying its pixels, `info.bytes()` of them, straight
+    /// into the slot: a decoder's planes need no copy of their own first.
+    /// Its number, or an error if it doesn't fit a slot.
+    pub fn write_with(
+        &mut self,
+        info: &FrameInfo,
+        fill: impl FnOnce(&mut [u8]),
+    ) -> io::Result<u64> {
+        let bytes = info.bytes();
+        if bytes > self.slot_size - SLOT_HEADER {
             return Err(invalid("a frame larger than its slot"));
         }
-        let stride =
-            u32::try_from(width as usize * format.bytes_per_pixel()).map_err(io::Error::other)?;
-        if stride as usize * height as usize != pixels.len() {
-            return Err(invalid("pixels that aren't width by height"));
+        if info.width == 0
+            || info.height == 0
+            || (info.stride as usize) < info.format.row_bytes(info.width)
+        {
+            return Err(invalid("a frame's rows that don't add up"));
         }
         let number = self.number + 1;
         let index = usize::try_from((number - 1) % u64::from(self.slots)).unwrap_or(0);
@@ -356,20 +396,19 @@ impl Writer {
         let mapping = &self.mapping;
         mapping.atomic(slot).store(0, Ordering::Release);
         fence(Ordering::Release);
-        mapping.set_u32(slot + 8, width);
-        mapping.set_u32(slot + 12, height);
-        mapping.set_u32(slot + 16, format.raw());
-        mapping.set_u32(slot + 20, stride);
-        mapping.set_u64(slot + 24, time);
-        mapping.set_u32(slot + 32, pattern.raw());
-        // SAFETY: checked above to fit the slot, in the mapping.
-        unsafe {
-            ptr::copy_nonoverlapping(
-                pixels.as_ptr(),
-                mapping.start.add(slot + SLOT_HEADER),
-                pixels.len(),
-            );
-        }
+        mapping.set_u32(slot + 8, info.width);
+        mapping.set_u32(slot + 12, info.height);
+        mapping.set_u32(slot + 16, info.format.raw());
+        mapping.set_u32(slot + 20, info.stride);
+        mapping.set_u64(slot + 24, info.time);
+        mapping.set_u32(slot + 32, info.pattern.raw());
+        mapping.set_u32(slot + 36, info.yuv.matrix.raw());
+        mapping.set_u32(slot + 40, u32::from(info.yuv.full_range));
+        // SAFETY: checked above to fit the slot, in the mapping, which only
+        // this writer writes; readers check the seal before trusting it.
+        let pixels =
+            unsafe { std::slice::from_raw_parts_mut(mapping.start.add(slot + SLOT_HEADER), bytes) };
+        fill(pixels);
         mapping.atomic(slot).store(number, Ordering::Release);
         mapping
             .atomic(OFFSET_LATEST)
@@ -420,6 +459,41 @@ mod tests {
         assert_eq!((info.width, info.height, info.stride), (2, 2, 8));
         assert_eq!((info.format, info.time), (Format::Rgba8, 77));
         assert_eq!(read, bytes);
+    }
+
+    #[test]
+    fn a_video_frame_carries_its_chroma_rows_and_matrix() {
+        let name = name("yuv");
+        let mut writer = Writer::create(&name, 2, 64).unwrap();
+        let reader = Reader::open(&name).unwrap();
+        // 3 by 3: 4-byte rows (the width rounded up to even), 3 luma rows
+        // and 2 chroma rows.
+        let info = FrameInfo {
+            number: 0,
+            width: 3,
+            height: 3,
+            format: Format::Nv12,
+            stride: 4,
+            time: 5,
+            pattern: Pattern::Rggb,
+            yuv: Yuv {
+                matrix: Matrix::Bt2020,
+                full_range: true,
+            },
+        };
+        assert_eq!(info.bytes(), 20);
+        writer
+            .write_with(&info, |slot| {
+                for (at, byte) in slot.iter_mut().enumerate() {
+                    *byte = at as u8;
+                }
+            })
+            .unwrap();
+        let (read, bytes) = pixels(&reader, 1).unwrap();
+        assert_eq!(read, FrameInfo { number: 1, ..info });
+        assert_eq!(bytes, (0..20).collect::<Vec<u8>>());
+        let narrow = FrameInfo { stride: 3, ..info };
+        assert!(writer.write_with(&narrow, |_| {}).is_err());
     }
 
     #[test]
