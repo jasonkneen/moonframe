@@ -23,10 +23,12 @@
 //! drops `Authorization`. Logs name the provider, the method and the host,
 //! never a path, a header, or a body.
 
+// keep-sorted start
 mod guard;
 mod request;
 mod stream;
 mod websocket;
+// keep-sorted end
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]

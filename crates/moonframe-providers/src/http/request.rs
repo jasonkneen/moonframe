@@ -48,7 +48,11 @@ const HOST_HEADERS: &[&str] = &[
     // keep-sorted end
 ];
 
-const METHODS: &[&str] = &["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"];
+const METHODS: &[&str] = &[
+    // keep-sorted start
+    "DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT",
+    // keep-sorted end
+];
 
 /// How long a request may take, by default and at most: `fetch` holds
 /// the provider meanwhile, `send` does not, so it may wait out a long poll.
@@ -98,10 +102,12 @@ struct Args {
 /// How `stream` splits a body into the messages it sends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Format {
-    /// Server-sent events: each event's `event`, `data` and `id`.
-    Sse,
+    // keep-sorted start
     /// Each line, as newline-delimited JSON or a log is.
     Lines,
+    /// Server-sent events: each event's `event`, `data` and `id`.
+    Sse,
+    // keep-sorted end
 }
 
 /// A request to make, checked.

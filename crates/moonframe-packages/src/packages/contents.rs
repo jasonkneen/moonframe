@@ -38,20 +38,22 @@ pub struct Contents {
 /// for a package, so it is not asked again.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Asking {
-    /// A new version of a package installed before: an answer about the
-    /// same reach stands.
-    #[default]
-    Update,
+    // keep-sorted start
     /// A package newly installed or linked: none does, so a provider of the
     /// same name as one answered before never inherits its answer.
     Fresh,
-    /// A package an app ships beside it, linked once the app was approved:
-    /// only what that approval answered, in this same command, stands.
-    Shipped,
     /// A linked package, checked again by `update`: an answer about the
     /// same reach stands, and its code is not asked about again (it is the
     /// user's own folder, used in place).
     Recheck,
+    /// A package an app ships beside it, linked once the app was approved:
+    /// only what that approval answered, in this same command, stands.
+    Shipped,
+    /// A new version of a package installed before: an answer about the
+    /// same reach stands.
+    #[default]
+    Update,
+    // keep-sorted end
 }
 
 /// How a provider in a package would run.

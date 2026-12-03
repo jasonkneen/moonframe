@@ -51,8 +51,10 @@ const MAX_PROTOCOLS: usize = 16;
 
 /// A message the provider sends.
 pub(crate) enum Outgoing {
-    Text(String),
+    // keep-sorted start
     Binary(Vec<u8>),
+    Text(String),
+    // keep-sorted end
 }
 
 /// The way out of one websocket: its messages, and the bytes of them not
@@ -226,8 +228,10 @@ impl Client {
 
 /// A connection, as it is or in TLS.
 enum Stream {
+    // keep-sorted start
     Plain(TcpStream),
     Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+    // keep-sorted end
 }
 
 impl Stream {

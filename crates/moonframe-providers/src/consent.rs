@@ -76,17 +76,31 @@ pub struct Answer {
 /// moved into place, so a reader never sees half of it, and one that was
 /// readable by others is replaced by one that is not.
 pub(crate) fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
-    use std::io::Write as _;
-    let written = file.with_extension("new");
-    let _ = fs::remove_file(&written);
+    use std::{
+        io::Write as _,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+    // A name of its own for each write, so two commands saving at once
+    // never write into, or move, each other's file: the last to finish
+    // wins whole.
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    let written = file.with_extension(format!(
+        "{}.{}.new",
+        std::process::id(),
+        WRITES.fetch_add(1, Ordering::Relaxed)
+    ));
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options
+    let done = options
         .open(&written)
         .and_then(|mut out| out.write_all(text.as_bytes()))
-        .and_then(|()| fs::rename(&written, file))
+        .and_then(|()| fs::rename(&written, file));
+    if done.is_err() {
+        let _ = fs::remove_file(&written);
+    }
+    done
 }
 
 /// Where a provider's folder is, as answers name it: relative to the
@@ -545,5 +559,26 @@ mod tests {
             "packages/y/providers/chat"
         );
         assert_eq!(place(user, Path::new("/elsewhere/chat")), "/elsewhere/chat");
+    }
+
+    #[test]
+    fn writes_at_once_each_land_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE);
+        std::thread::scope(|scope| {
+            for writer in 0..8 {
+                let file = &file;
+                scope.spawn(move || {
+                    for _ in 0..20 {
+                        write_private(file, &format!("{writer}").repeat(4096)).unwrap();
+                    }
+                });
+            }
+        });
+        let text = fs::read_to_string(&file).unwrap();
+        let first = text.chars().next().unwrap();
+        assert!(text.len() == 4096 && text.chars().all(|c| c == first));
+        let left: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(left.len(), 1, "no temporary file left behind");
     }
 }
