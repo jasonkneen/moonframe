@@ -227,6 +227,7 @@ mod tests {
             .map(|text| serde_json::from_str(&text).unwrap())
     }
 
+    #[cfg(unix)]
     #[test]
     fn only_what_was_handed_over_is_read() {
         let dir = tempfile::tempdir().unwrap();
@@ -338,5 +339,24 @@ mod tests {
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
         opened.unwrap().unwrap();
         assert_eq!(text, "readable");
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn nothing_is_read_where_no_exact_open_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let picked = dir.path().join("notes.txt");
+        fs::write(&picked, "hello").unwrap();
+        let real = picked.canonicalize().unwrap();
+        let grants = FileGrants::default();
+        let me = Path::new("/providers/importer");
+        grants
+            .add("importer", me, std::slice::from_ref(&real))
+            .unwrap();
+        let mut files = Files::new("importer", me, grants);
+        for method in ["read", "list"] {
+            let error = call(&mut files, method, json!({ "path": picked })).unwrap_err();
+            assert!(error.contains("macOS and Linux only"), "{method}: {error}");
+        }
     }
 }
