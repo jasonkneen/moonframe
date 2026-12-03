@@ -91,12 +91,12 @@ local function articles_column(state: State, rss: any)
 				ui.text { article.title, truncate = true, weight = if article.read then "normal" else "semibold" },
 				ui.text { article.date, size = "small", tone = "muted" },
 			},
-			article.torrent ~= "" and ui.button {
+			article.downloadable and ui.button {
 				"Download",
 				icon = "download",
 				small = true,
 				variant = "outline",
-				msg = { add = { links = article.torrent } },
+				msg = { rss_download = { feed = chosen.path, id = article.id } },
 				to = PROVIDER,
 			} or nil,
 		})
@@ -121,7 +121,7 @@ local function rule_editor(state: State, rss: any, categories: { any })
 	local rule = state.editing :: Rule
 	local feeds: { [any]: any } = { gap = "small" }
 	for _, feed in rss.feeds or {} do
-		table.insert(feeds, checkbox { label = feed.title, checked = table.find(rule.feeds, feed.url) ~= nil, msg = { rule_feed = feed.url } })
+		table.insert(feeds, checkbox { label = feed.title, checked = table.find(rule.feeds, feed.path) ~= nil, msg = { rule_feed = feed.path } })
 	end
 	local options: { any } = { { id = "", label = "None" } }
 	for _, item in categories do

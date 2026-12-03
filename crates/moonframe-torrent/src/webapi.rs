@@ -23,7 +23,7 @@ use std::{
         mpsc::{self, Receiver, Sender},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// The largest request read: a .torrent or a few.
@@ -32,6 +32,12 @@ const BODY: usize = 32 * 1024 * 1024;
 const HEAD: u64 = 64 * 1024;
 /// The most requests read at once; more are turned away.
 const CONNECTIONS: usize = 16;
+/// Failed sign-ins allowed before the API stops taking any for a while.
+const GUESSES: u32 = 5;
+/// How long sign-ins stay shut after too many failed: doubled each time.
+const LOCKOUT: Duration = Duration::from_secs(30);
+/// How long a failed sign-in waits before its answer.
+const FAILED_DELAY: Duration = Duration::from_secs(1);
 
 /// One request, for the provider to answer.
 pub(crate) struct Call {
@@ -156,6 +162,10 @@ fn handle(stream: TcpStream, calls: &Sender<Call>) {
         Ok(None) => return,
         Err(problem) => Answer::text(400, problem),
     };
+    // A wrong password costs time, on this connection's thread.
+    if answer.body == b"Fails." {
+        thread::sleep(FAILED_DELAY);
+    }
     let reason = match answer.status {
         200 => "OK",
         204 => "No Content",
@@ -382,13 +392,40 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// Signed-in sessions and the password that opens one.
 pub(crate) struct Gate {
-    pub password: String,
+    password: String,
     /// The port served, to know this server's own `Host`.
-    pub port: u16,
-    pub sessions: Vec<String>,
+    port: u16,
+    sessions: Vec<String>,
+    /// Failed sign-ins since the last that worked or the last lockout.
+    failures: u32,
+    lockouts: u32,
+    shut_until: Option<Instant>,
 }
 
 impl Gate {
+    pub(crate) fn new(password: String, port: u16) -> Self {
+        Self {
+            password,
+            port,
+            sessions: Vec::new(),
+            failures: 0,
+            lockouts: 0,
+            shut_until: None,
+        }
+    }
+
+    /// Note a failed sign-in; enough of them shut sign-ins for a while,
+    /// longer each time.
+    fn failed(&mut self) {
+        self.failures += 1;
+        if self.failures >= GUESSES {
+            self.failures = 0;
+            let factor = 1u32 << self.lockouts.min(6);
+            self.lockouts += 1;
+            self.shut_until = Some(Instant::now() + LOCKOUT * factor);
+        }
+    }
+
     /// Whether `host` is this server: loopback at its port.
     fn ours(&self, host: &str) -> bool {
         let port = self.port;
@@ -448,14 +485,20 @@ pub(crate) fn answer(
     }
     let route = call.path.split('?').next().unwrap_or("");
     if route == "auth/login" {
+        if gate.shut_until.is_some_and(|until| Instant::now() < until) {
+            return Answer::text(403, "Too many failed sign-ins: wait, then try again");
+        }
         let given = call
             .form
             .iter()
             .find(|(k, _)| k == "password")
             .map_or("", |(_, v)| v.as_str());
         if !same(&gate.password, given) {
+            gate.failed();
             return Answer::text(200, "Fails.");
         }
+        gate.failures = 0;
+        gate.lockouts = 0;
         let Some(sid) = session_id() else {
             return Answer::text(500, "no randomness");
         };
@@ -528,9 +571,45 @@ pub(crate) fn answer(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use {
-        super::{HEAD, decode, head_line, urlencoded},
-        std::io::Cursor,
+        super::{Call, GUESSES, Gate, HEAD, answer, decode, head_line, urlencoded},
+        crate::qbit::{Account, Client},
+        std::{io::Cursor, sync::mpsc},
     };
+
+    #[test]
+    fn too_many_wrong_passwords_shut_sign_ins() {
+        let mut gate = Gate::new("right".to_owned(), 8090);
+        let mut client = Client::new(Account {
+            url: "http://127.0.0.1:9".to_owned(),
+            username: String::new(),
+            password: String::new(),
+        });
+        let mut sign_in = |gate: &mut Gate, password: &str| {
+            let (reply, _answers) = mpsc::channel();
+            let call = Call {
+                method: "POST".to_owned(),
+                path: "auth/login".to_owned(),
+                form: vec![("password".to_owned(), password.to_owned())],
+                files: Vec::new(),
+                cookie: None,
+                host: "127.0.0.1:8090".to_owned(),
+                origin: None,
+                reply,
+            };
+            let answer = answer(&mut client, gate, &call, false);
+            (answer.status, String::from_utf8(answer.body).unwrap())
+        };
+        for _ in 0..GUESSES {
+            assert_eq!(sign_in(&mut gate, "guess"), (200, "Fails.".to_owned()));
+        }
+        assert_eq!(
+            sign_in(&mut gate, "right").0,
+            403,
+            "shut, even to the right one"
+        );
+        gate.shut_until = None;
+        assert_eq!(sign_in(&mut gate, "right"), (200, "Ok.".to_owned()));
+    }
 
     #[test]
     fn decode_takes_bytes_not_characters() {

@@ -132,14 +132,14 @@ pub(crate) fn mask_tracker(url: &str) -> String {
     out
 }
 
-/// A path part that looks like a key: 16 or more letters and digits,
-/// with at least one digit.
+/// A path part that may be a key: 12 or more letters, digits, `-` or `_`,
+/// digits or not (base32 keys, hex keys of a–f only). `announce`,
+/// `announce.php` and the like are shorter, or have a dot.
 fn secret(part: &str) -> bool {
-    part.len() >= 16
+    part.len() >= 12
         && part
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        && part.chars().any(|c| c.is_ascii_digit())
 }
 
 /// How long ago `then` was, from `now` (both Unix seconds): `just now`,
@@ -153,5 +153,29 @@ pub(crate) fn ago(then: i64, now: i64) -> String {
         "just now".to_owned()
     } else {
         format!("{} ago", duration(elapsed))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mask_tracker;
+
+    #[test]
+    fn every_key_in_a_path_is_masked() {
+        for url in [
+            "https://t.example/announce/ABCDEFGHIJKLMNOPQRSTUVWX",
+            "https://t.example/abcdefabcdefabcd/announce",
+            "https://t.example/rss/0123456789ab",
+        ] {
+            assert!(mask_tracker(url).contains("••••••"), "{url}");
+        }
+        assert_eq!(
+            mask_tracker("udp://tracker.opentrackr.org:1337/announce"),
+            "udp://tracker.opentrackr.org:1337/announce"
+        );
+        assert_eq!(
+            mask_tracker("https://t.example/announce.php?passkey=abc"),
+            "https://t.example/announce.php?passkey=••••••"
+        );
     }
 }

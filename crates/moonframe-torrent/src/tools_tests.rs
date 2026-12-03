@@ -205,10 +205,22 @@ fn live_cross_seed() {
 
 #[test]
 fn an_rss_rule_is_stored_for_both_qbittorrent_4_and_5() {
-    let definition = crate::rss::rule_definition(&serde_json::json!({
-        "name": "Debian", "must": "debian.*netinst", "regex": true, "category": "Linux ISOs",
-        "feeds": ["https://distrowatch.com/news/torrents.xml"],
-    }));
+    let feeds = vec![(
+        "Distro\\Torrents".to_owned(),
+        "https://tracker.example/rss/0123456789abcdef0123".to_owned(),
+    )];
+    let definition = crate::rss::rule_definition(
+        &serde_json::json!({
+            "name": "Debian", "must": "debian.*netinst", "regex": true, "category": "Linux ISOs",
+            "feeds": ["Distro\\Torrents", "gone"],
+        }),
+        &feeds,
+    );
+    assert_eq!(
+        definition["affectedFeeds"],
+        serde_json::json!(["https://tracker.example/rss/0123456789abcdef0123"]),
+        "paths become addresses again; unknown ones drop"
+    );
     assert_eq!(definition["assignedCategory"], "Linux ISOs");
     assert_eq!(definition["torrentParams"]["category"], "Linux ISOs");
     assert_eq!(definition["useRegex"], true);
@@ -236,7 +248,19 @@ fn live_rss() {
     provider.receive_json(&json!({ "page": "rss" }));
     let feed = "https://distrowatch.com/news/torrents.xml";
     provider.receive_tool(&json!({ "rss_enable": true }));
-    provider.receive_tool(&json!({ "rss_add_feed": { "url": feed, "name": "Riptide test feed" } }));
+    // qBittorrent takes a feed once: it may be there already, by another
+    // name. Only one this test adds is removed after.
+    provider.read_rss();
+    let had = provider.rss["feeds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|f| f["url"] == feed);
+    if !had {
+        provider
+            .receive_tool(&json!({ "rss_add_feed": { "url": feed, "name": "Riptide test feed" } }));
+    }
+    let mut path = String::new();
     let mut articles = 0;
     for _ in 0..20 {
         thread::sleep(Duration::from_secs(1));
@@ -247,23 +271,41 @@ fn live_rss() {
             .into_iter()
             .flatten()
             .find(|f| f["url"] == feed)
-            .map(|f| f["articles"].as_array().map_or(0, Vec::len))
+            .map(|f| {
+                path = f["path"].as_str().unwrap_or("").to_owned();
+                f["articles"].as_array().map_or(0, Vec::len)
+            })
             .unwrap_or(0);
         if articles > 0 {
             break;
         }
     }
     assert!(articles > 0, "{}", provider.rss);
-    provider.receive_tool(&json!({ "rss_rule": { "name": "Riptide test rule", "must": "debian", "enabled": false, "feeds": [feed] } }));
+    let first = provider.rss["feeds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == path.as_str())
+        .unwrap()["articles"][0]
+        .clone();
+    assert!(!first["id"].as_str().unwrap().contains("://"), "{first}");
+    let client = provider.client.as_mut().unwrap();
+    let url = crate::rss::article_url(client, &path, first["id"].as_str().unwrap()).unwrap();
+    assert!(url.starts_with("https://"), "{url}");
+    provider.receive_tool(&json!({ "rss_rule": { "name": "Riptide test rule", "must": "debian", "enabled": false, "feeds": [path] } }));
     let rule = provider.rss["rules"]
         .as_array()
         .unwrap()
         .iter()
         .find(|r| r["name"] == "Riptide test rule")
         .cloned();
-    assert_eq!(rule.unwrap()["must"], "debian");
+    let rule = rule.unwrap();
+    assert_eq!(rule["must"], "debian");
+    assert_eq!(rule["feeds"], json!([path]), "by path, not address");
     provider.receive_tool(&json!({ "rss_remove_rule": "Riptide test rule" }));
-    provider.receive_tool(&json!({ "rss_remove": "Riptide test feed" }));
+    if !had {
+        provider.receive_tool(&json!({ "rss_remove": "Riptide test feed" }));
+    }
     assert!(
         provider.rss["rules"]
             .as_array()

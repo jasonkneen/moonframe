@@ -837,11 +837,13 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
         .timeout_global(Some(Duration::from_secs(20)))
         .build()
         .new_agent();
-    let mut response = agent.get(url).call().map_err(|e| format!("{url}: {e}"))?;
+    // The address carries a passkey: say only its masked form.
+    let shown = crate::format::mask_tracker(url);
+    let mut response = agent.get(url).call().map_err(|e| format!("{shown}: {e}"))?;
     response
         .body_mut()
         .with_config()
         .limit(16 * 1024 * 1024)
         .read_to_vec()
-        .map_err(|e| format!("{url}: {e}"))
+        .map_err(|e| format!("{shown}: {e}"))
 }

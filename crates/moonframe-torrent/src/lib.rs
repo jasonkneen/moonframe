@@ -506,11 +506,7 @@ impl Provider {
         match webapi::serve(port) {
             Ok(server) => {
                 let port = server.port;
-                self.web_api = Some((server, webapi::Gate {
-                    password,
-                    port,
-                    sessions: Vec::new(),
-                }));
+                self.web_api = Some((server, webapi::Gate::new(password, port)));
             },
             Err(problem) => self.notify("error", "The Web API did not start".to_owned(), problem),
         }
@@ -560,6 +556,25 @@ impl Provider {
                 Err(failure) => self.notify(
                     "error",
                     "The move from qBittorrent failed".to_owned(),
+                    failure.to_string(),
+                ),
+            }
+            return true;
+        }
+        if let Some(download) = message.get("rss_download") {
+            let text = |key: &str| download.get(key).and_then(Value::as_str).unwrap_or("");
+            let url = match &mut self.client {
+                Some(client) => rss::article_url(client, text("feed"), text("id")),
+                None => Err(Failure::Network("not connected".to_owned())),
+            };
+            match url {
+                Ok(url) => self.act(&actions::Action::Add(actions::Add {
+                    links: vec![url],
+                    ..actions::Add::default()
+                })),
+                Err(failure) => self.notify(
+                    "error",
+                    "RSS: that didn't work".to_owned(),
                     failure.to_string(),
                 ),
             }

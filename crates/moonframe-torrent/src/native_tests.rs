@@ -292,11 +292,7 @@ fn the_native_engine_serves_qbittorrents_web_api() {
     let mut provider = start(&root);
     let server = crate::webapi::serve(0).unwrap();
     let port = server.port;
-    provider.web_api = Some((server, crate::webapi::Gate {
-        password: "secret".to_owned(),
-        port,
-        sessions: Vec::new(),
-    }));
+    provider.web_api = Some((server, crate::webapi::Gate::new("secret".to_owned(), port)));
 
     // A tiny torrent to add, as Sonarr uploads one.
     fs::write(root.join("content").join("episode.mkv"), vec![3u8; 50_000]).unwrap();
