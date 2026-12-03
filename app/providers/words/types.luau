@@ -29,7 +29,8 @@ export type Sentence = {
 	speaker: string?,
 }
 
--- One file asked for, by its path.
+-- How one file asked for stands, by its path. What it says goes only to
+-- the mods that asked (`Answer`).
 export type Media = {
 	path: string,
 	-- "extracting" is reading the sound out of the file.
@@ -38,9 +39,21 @@ export type Media = {
 	-- From 0 to 1 while transcribing, when the engine says.
 	progress: number?,
 	error: string?,
-	-- Once done: how long its sound is, all it says, and each word and
-	-- sentence. The lists are read in place: index them, take `#`, or
-	-- iterate them; they cannot be changed.
+	-- Once done: its language when asked for one, how long its sound is
+	-- and how many words it has.
+	language: string?,
+	duration: number?,
+	count: number?,
+}
+
+-- What a mod that asked gets in its `update`: the file's words, or why not.
+export type Answer = {
+	reply: any,
+	action: "transcribe",
+	ok: boolean,
+	path: string?,
+	engine: string?,
+	count: number?,
 	language: string?,
 	duration: number?,
 	text: string?,
@@ -48,6 +61,10 @@ export type Media = {
 	sentences: { Sentence }?,
 	-- The cache file holding the transcript as JSON.
 	file: string?,
+	-- Answered from before, without hearing it again.
+	cached: boolean?,
+	error: string?,
+	cancelled: boolean?,
 }
 
 export type Engine = {
@@ -67,6 +84,7 @@ export type Published = {
 	-- The engine a file that names none is heard by.
 	engine: string?,
 	engines: { Engine },
+	-- The files waiting or being heard, and the last 64 done or failed.
 	media: { [string]: Media },
 }
 

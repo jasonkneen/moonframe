@@ -2,8 +2,20 @@
   "available": true,
   "engine": "whisper",
   "engines": [
-    { "name": "apple", "title": "Apple (on device)", "kind": "apple", "remote": false, "ready": true },
-    { "name": "whisper", "title": "Whisper (local)", "kind": "command", "remote": false, "ready": true }
+    {
+      "name": "apple",
+      "title": "Apple (on device)",
+      "kind": "apple",
+      "remote": false,
+      "ready": true
+    },
+    {
+      "name": "whisper",
+      "title": "Whisper (local)",
+      "kind": "command",
+      "remote": false,
+      "ready": true
+    }
   ],
   "media": {
     "/Users/me/Movies/take3.mov": {
@@ -12,21 +24,7 @@
       "engine": "whisper",
       "language": "en",
       "duration": 7.5,
-      "text": "So this is the kitchen. Let's see.",
-      "words": [
-        { "text": "So", "start": 0.11, "end": 0.13, "confidence": 0.92 },
-        { "text": "this", "start": 0.13, "end": 0.38, "confidence": 0.99 },
-        { "text": "is", "start": 0.45, "end": 0.53, "confidence": 1.0 },
-        { "text": "the", "start": 0.53, "end": 0.71, "confidence": 0.99 },
-        { "text": "kitchen.", "start": 0.82, "end": 1.2, "confidence": 0.84 },
-        { "text": "Let's", "start": 6.37, "end": 6.56, "confidence": 0.95 },
-        { "text": "see.", "start": 6.56, "end": 6.74, "confidence": 1.0 }
-      ],
-      "sentences": [
-        { "text": "So this is the kitchen.", "start": 0.11, "end": 1.2, "first": 1, "last": 5, "turn": 1 },
-        { "text": "Let's see.", "start": 6.37, "end": 6.74, "first": 6, "last": 7, "turn": 1 }
-      ],
-      "file": "/Users/me/.cache/moonframe/words/1f3a9c0d2b7e4a61.json"
+      "count": 7
     },
     "/Users/me/Movies/take4.mov": {
       "path": "/Users/me/Movies/take4.mov",

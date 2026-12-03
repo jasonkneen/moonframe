@@ -276,6 +276,7 @@ fn engine(wait: &str) -> (tempfile::TempDir, Value) {
     let program = path.to_string_lossy().into_owned();
     let settings = json!({
         "askers": ["editor"],
+        "cache": "",
         "prefer": ["local"],
         "engines": {
             "local": { "kind": "command", "command": [program, "{file}"],
@@ -323,16 +324,20 @@ fn a_file_is_heard_published_and_kept_for_next_time() {
     );
     let answer = rig.answers("editor", "a", 1).remove(0);
     assert_eq!(answer["ok"], true, "{answer}");
-    assert_eq!(answer["words"], 2);
+    assert_eq!(answer["count"], 2);
     assert_eq!(answer["path"], path.as_str());
+    assert_eq!(answer["text"], "Hello there.");
+    assert_eq!(answer["words"][1]["start"], 0.5);
+    assert_eq!(answer["sentences"][0]["last"], 2);
+    assert!(Path::new(answer["file"].as_str().unwrap()).is_file());
+    // Every mod sees how the file stands, never what it says.
     rig.words.tick(&rig.host);
-    let media_state = &rig.state()["media"][&path];
+    let media_state = rig.state()["media"][&path].clone();
     assert_eq!(media_state["state"], "done");
-    assert_eq!(media_state["text"], "Hello there.");
-    assert_eq!(media_state["words"][1]["start"], 0.5);
-    assert_eq!(media_state["sentences"][0]["last"], 2);
-    let file = media_state["file"].as_str().unwrap();
-    assert!(Path::new(file).is_file());
+    assert_eq!(media_state["count"], 2);
+    for private in ["text", "words", "sentences", "file"] {
+        assert_eq!(media_state.get(private), None, "{private} is published");
+    }
     assert_eq!(runs(&dir), 1);
 
     // Again, from scratch: the cache answers.
@@ -341,7 +346,8 @@ fn a_file_is_heard_published_and_kept_for_next_time() {
     again.tell("editor", json!({ "transcribe": path }));
     let answer = again.answers("editor", &path, 1).remove(0);
     assert_eq!(answer["cached"], true);
-    assert_eq!(again.state()["media"][&path]["words"][0]["text"], "Hello");
+    assert_eq!(answer["words"][0]["text"], "Hello");
+    assert_eq!(again.state()["media"][&path]["state"], "done");
     assert_eq!(runs(&dir), 1);
 
     // `fresh`, or a changed file, is heard again.
@@ -456,4 +462,115 @@ fn what_cannot_be_heard_is_answered_with_why() {
         rig.state()["media"][&*text.to_string_lossy()]["state"],
         "failed"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_empty_cache_setting_keeps_the_default_folder() {
+    let (_dir, settings) = engine("0");
+    assert_eq!(settings["cache"], "");
+    let host = Handle::new(
+        "words",
+        Path::new("."),
+        from_json(&settings).unwrap(),
+        Arc::new(|_| {}),
+    );
+    let mut words = Words::new(None);
+    words.start(&host).unwrap();
+    assert_eq!(
+        words.cache.file("/a.mov").parent(),
+        Some(Cache::default_dir().as_path())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_being_heard_otherwise_is_not_shared_and_the_queue_is_bounded() {
+    let (dir, settings) = engine("5");
+    let files: Vec<String> = (0..=MAX_WAITING + 1)
+        .map(|index| {
+            let path = dir.path().join(format!("{index}.wav"));
+            std::fs::write(&path, tone(1.0, 0.5)).unwrap();
+            path.to_string_lossy().into_owned()
+        })
+        .collect();
+    let mut rig = Rig::new(settings);
+    rig.tell(
+        "editor",
+        json!({ "transcribe": { "id": "first", "path": files[0] } }),
+    );
+    // The same file in another language waits for nothing it didn't ask.
+    rig.tell(
+        "editor",
+        json!({ "transcribe": { "id": "fr", "path": files[0], "language": "fr" } }),
+    );
+    let answer = rig.answers("editor", "fr", 1).remove(0);
+    assert!(
+        answer["error"].as_str().unwrap().contains("already"),
+        "{answer}"
+    );
+    // As it was asked, it waits with the first.
+    rig.tell(
+        "editor",
+        json!({ "transcribe": { "id": "same", "path": files[0] } }),
+    );
+    for (index, path) in files.iter().enumerate().skip(1) {
+        rig.tell(
+            "editor",
+            json!({ "transcribe": { "id": index, "path": path } }),
+        );
+    }
+    assert_eq!(rig.words.queue.len(), MAX_WAITING);
+    let last = files.len() - 1;
+    let refused = lock(&rig.sent)
+        .iter()
+        .find(|(_, value)| value["reply"] == last)
+        .map(|(_, value)| value.clone())
+        .expect("refused at once");
+    assert!(
+        refused["error"].as_str().unwrap().contains("waiting"),
+        "{refused}"
+    );
+    for index in 1..last {
+        rig.tell("editor", json!({ "cancel": index }));
+    }
+    rig.tell("editor", json!({ "cancel": "first" }));
+    assert!(rig.words.running.is_some(), "`same` still waits for it");
+    rig.tell("editor", json!({ "cancel": "same" }));
+    assert!(rig.words.running.is_none() && rig.words.queue.is_empty());
+}
+
+#[test]
+fn only_the_last_files_done_are_listed() {
+    let mut words = Words::new(Some(std::env::temp_dir()));
+    for index in 0..MAX_KEPT + 5 {
+        let entry = Entry::Failed {
+            engine: "e".into(),
+            error: "no".into(),
+        };
+        words.keep(format!("/{index}.mov"), entry);
+    }
+    assert_eq!(words.media.len(), MAX_KEPT);
+    assert!(!words.media.contains_key("/0.mov"));
+    assert!(words.media.contains_key(&format!("/{}.mov", MAX_KEPT + 4)));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_past_max_hours_is_refused() {
+    let (dir, mut settings) = engine("0");
+    settings["max_hours"] = json!(0.0001);
+    let media = dir.path().join("long.wav");
+    std::fs::write(&media, tone(1.0, 0.5)).unwrap();
+    let mut rig = Rig::new(settings);
+    rig.tell(
+        "editor",
+        json!({ "transcribe": { "id": "long", "path": media } }),
+    );
+    let answer = rig.answers("editor", "long", 1).remove(0);
+    assert!(
+        answer["error"].as_str().unwrap().contains("max_hours"),
+        "{answer}"
+    );
+    assert_eq!(runs(&dir), 0);
 }

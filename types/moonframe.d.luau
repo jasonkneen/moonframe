@@ -4531,9 +4531,19 @@ type ProviderWordsMedia = {
 	-- From 0 to 1 while transcribing, when the engine says.
 	progress: number?,
 	error: string?,
-	-- Once done: how long its sound is, all it says, and each word and
-	-- sentence. The lists are read in place: index them, take `#`, or
-	-- iterate them; they cannot be changed.
+	-- Once done: its language when asked for one, how long its sound is
+	-- and how many words it has.
+	language: string?,
+	duration: number?,
+	count: number?,
+}
+type ProviderWordsAnswer = {
+	reply: any,
+	action: "transcribe",
+	ok: boolean,
+	path: string?,
+	engine: string?,
+	count: number?,
 	language: string?,
 	duration: number?,
 	text: string?,
@@ -4541,6 +4551,10 @@ type ProviderWordsMedia = {
 	sentences: { ProviderWordsSentence }?,
 	-- The cache file holding the transcript as JSON.
 	file: string?,
+	-- Answered from before, without hearing it again.
+	cached: boolean?,
+	error: string?,
+	cancelled: boolean?,
 }
 type ProviderWordsEngine = {
 	name: string,
@@ -4558,6 +4572,7 @@ type ProviderWordsPublished = {
 	-- The engine a file that names none is heard by.
 	engine: string?,
 	engines: { ProviderWordsEngine },
+	-- The files waiting or being heard, and the last 64 done or failed.
 	media: { [string]: ProviderWordsMedia },
 }
 type ProviderWordsMessage = {

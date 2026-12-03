@@ -1,26 +1,28 @@
 # The words spoken in media files (.mov, .mp4, .wav…), each with its start
 # and end in seconds of the file, and the sentences they make: for an editor
 # to cut by the words, find false starts and long pauses, and make captions.
+# What a file says goes only to the mod that asked: `send "provider:words"
+# { transcribe = { path, id?, engine?, language?, fresh? } }` hears a file,
+# after those asked before it, and answers `{ reply = id, action =
+# "transcribe", ok, path, engine, count, duration, text, words, sentences,
+# file?, cached? }` or `{ ..., ok = false, error }`. A file heard before and
+# unchanged since is answered at once from the cache. `{ cancel = id }`
+# stops it, `{ forget = path }` drops it from `app.words`.
 # Shared as `app.words = { available, engine?, reason?, engines, media }`,
-# `media[path]` being `{ path, state, engine, progress?, error?, language?,
-# duration?, text?, words?, sentences?, file? }` (see types.luau, and
+# `media[path]` being only how each file stands: `{ path, state, engine,
+# progress?, error?, language?, duration?, count? }` (see types.luau, and
 # crates/moonframe-speech, the `words` feature).
-#
-# `send "provider:words" { transcribe = { path, id?, engine?, language?,
-# fresh? } }` hears a file, after those asked before it, and answers
-# `{ reply = id, action = "transcribe", ok, path, engine, words | error,
-# cached? }`. `{ cancel = id }` stops it, `{ forget = path }` drops it from
-# `app.words`. A file heard before and unchanged since is answered at once
-# from the cache.
 # A native provider: Rust built into the app. Nothing leaves this machine.
 interval = 0.25
 kind     = "native"
 
 [settings]
-# The mods that may ask for a file's words: the words are shown to every mod,
-# so only these may name a file to read. None in the starter; an app such
-# as Cutaway lists its own (copy this folder into the app's providers).
+# The mods that may name a file to hear; any other is refused. None in the
+# starter; an app such as Cutaway lists its own (copy this folder into the
+# app's providers).
 askers = []
+# The longest file heard, in hours.
+max_hours = 4
 # The engines a file that names none is heard by, best first.
 prefer = ["whisper", "apple"]
 # Where transcripts are kept; empty for the cache folder's `moonframe/words`.
