@@ -1,0 +1,71 @@
+# The words spoken in media files (.mov, .mp4, .wav…), each with its start
+# and end in seconds of the file, and the sentences they make: for an editor
+# to cut by the words, find false starts and long pauses, and make captions.
+# Shared as `app.words = { available, engine?, reason?, engines, media }`,
+# `media[path]` being `{ path, state, engine, progress?, error?, language?,
+# duration?, text?, words?, sentences?, file? }` (see types.luau, and
+# crates/moonframe-speech, the `words` feature).
+#
+# `send "provider:words" { transcribe = { path, id?, engine?, language?,
+# fresh? } }` hears a file, after those asked before it, and answers
+# `{ reply = id, action = "transcribe", ok, path, engine, words | error,
+# cached? }`. `{ cancel = id }` stops it, `{ forget = path }` drops it from
+# `app.words`. A file heard before and unchanged since is answered at once
+# from the cache.
+# A native provider: Rust built into the app. Nothing leaves this machine.
+interval = 0.25
+kind     = "native"
+
+[settings]
+# The engines a file that names none is heard by, best first.
+prefer = ["whisper", "apple"]
+# Where transcripts are kept; empty for the cache folder's `moonframe/words`.
+cache = ""
+
+# The engines, written as the `speech` provider's. Only those giving each
+# word's times hear files: Apple's, and programs given `words` arguments.
+# Remote ones never do: a whole recording does not leave the machine.
+
+# A local program: `words` runs it with {file} a 16 kHz mono WAV of the
+# file's sound, {out} a path without extension to write {out}.json to (else
+# what it prints is read), and {language} the language asked for or "auto".
+# The JSON is whisper.cpp's full output (-ojf), or `{ words = [{ text, start,
+# end, confidence?, speaker? }] }` / `{ segments = [{ speaker?, words }] }` as
+# WhisperX writes. This is whisper.cpp (`brew install whisper-cpp`, with a
+# model from huggingface.co/ggerganov/whisper.cpp; an .en model hears only
+# English, so pick a multilingual one for -l auto). Add -tdrz with a tdrz
+# model for speaker turns. `timeout` is in seconds; a file gets at least ten
+# times its length.
+[settings.engines.whisper]
+command = [
+  "whisper-cli",
+  "-m",
+  "~/.local/share/whisper/ggml-base.bin",
+  "-f",
+  "{file}",
+  "-nt",
+  "-np",
+]
+kind = "command"
+title = "Whisper (local)"
+words = [
+  "whisper-cli",
+  "-m",
+  "~/.local/share/whisper/ggml-base.bin",
+  "-f",
+  "{file}",
+  "-l",
+  "{language}",
+  "-ojf",
+  "-of",
+  "{out}",
+  "-np",
+  "-pp",
+]
+
+# On-device recognition, macOS only, in the installed app, a minute at a
+# time. It needs Dictation on in System Settings > Keyboard. `language` is a
+# locale such as "fr-FR"; without it, the system's.
+[settings.engines.apple]
+kind  = "apple"
+title = "Apple (on device)"

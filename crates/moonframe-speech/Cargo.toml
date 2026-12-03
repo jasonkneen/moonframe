@@ -1,5 +1,5 @@
 [package]
-description            = "The `speech` native provider: dictation for mods, from the microphone through a local or remote speech-to-text engine"
+description            = "The `speech` native provider: dictation for mods, from the microphone through a local or remote speech-to-text engine; and `words`, a media file's words with their times"
 edition.workspace      = true
 license.workspace      = true
 name                   = "moonframe-speech"
@@ -15,6 +15,7 @@ workspace = true
 cpal                          = "0.18"
 moonframe-core.workspace      = true
 moonframe-providers.workspace = true
+serde.workspace               = true
 serde_json.workspace          = true
 tempfile.workspace            = true
 tracing.workspace             = true
@@ -25,7 +26,7 @@ ureq.workspace                = true
 block2.workspace = true
 objc2.workspace  = true
 objc2-foundation = { features = ["NSError", "NSLocale", "NSOperation", "NSURL"], workspace = true }
-objc2-speech     = { default-features = false, features = ["SFSpeechRecognitionRequest", "SFSpeechRecognitionResult", "SFSpeechRecognitionTask", "SFSpeechRecognizer", "SFTranscription", "block2", "std"], version = "0.3" }
+objc2-speech     = { default-features = false, features = ["SFSpeechRecognitionRequest", "SFSpeechRecognitionResult", "SFSpeechRecognitionTask", "SFSpeechRecognizer", "SFTranscription", "SFTranscriptionSegment", "block2", "std"], version = "0.3" }
 
 [dev-dependencies]
 toml.workspace = true

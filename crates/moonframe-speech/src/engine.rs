@@ -1,7 +1,8 @@
 //! The engines that turn a take into text, as `[settings.engines]` names
 //! them, and those the app answers itself (`host`). Each is a kind with its
 //! own module; adding one means a variant here and a `check` and
-//! `transcribe` of its own.
+//! `transcribe` of its own, and `words` if it gives each word's times (the
+//! `words` provider's media files).
 
 // keep-sorted start
 #[cfg_attr(not(target_os = "macos"), path = "engine/apple_left_out.rs")]
@@ -14,6 +15,7 @@ mod remote;
 pub use host::{HostEngine, SpeechEngine};
 
 use {
+    crate::words::Word,
     moonframe_core::Data,
     moonframe_providers::to_json,
     serde_json::{Value, json},
@@ -80,6 +82,17 @@ pub(crate) struct Engine {
     pub(crate) name: String,
     title: String,
     kind: Kind,
+}
+
+/// What a media file's words are asked with, besides its audio.
+pub(crate) struct FileRequest<'a> {
+    /// A locale or language code; the engine's own, or found, without.
+    pub(crate) language: Option<&'a str>,
+    /// How long the audio is.
+    pub(crate) seconds: f64,
+    pub(crate) cancel: &'a Cancel,
+    /// How far along it is, from 0 to 1, when the engine says.
+    pub(crate) progress: &'a (dyn Fn(f32) + Sync),
 }
 
 /// Whether an engine can run now, and if not, what the user can do.
@@ -162,6 +175,39 @@ impl Engine {
             Kind::Remote(remote) => remote.transcribe(file, cancel),
         }?;
         Ok(text.trim().to_owned())
+    }
+
+    /// Whether it can give a media file's words now. A remote one never
+    /// does: a whole recording does not leave the machine.
+    pub(crate) fn check_words(&self) -> Status {
+        let problem = match &self.kind {
+            Kind::Apple { language } => apple::check(language.as_deref()),
+            Kind::Command(command) => command.check_words(),
+            Kind::Host(_) | Kind::Remote(_) => Some(format!(
+                "{} gives text without each word's times",
+                self.title
+            )),
+        };
+        Status {
+            name: self.name.clone(),
+            ready: problem.is_none(),
+            reason: problem,
+        }
+    }
+
+    /// The words in the 16 kHz mono WAV file at `file`, each with its
+    /// times in seconds of it.
+    pub(crate) fn words(&self, file: &Path, request: &FileRequest) -> Result<Vec<Word>, String> {
+        if request.cancel.is_set() {
+            return Err("Cancelled".into());
+        }
+        match &self.kind {
+            Kind::Apple { language } => {
+                apple::words(file, request.language.or(language.as_deref()), request)
+            },
+            Kind::Command(command) => command.words(file, request),
+            Kind::Host(_) | Kind::Remote(_) => Err(self.check_words().reason.unwrap_or_default()),
+        }
     }
 
     pub(crate) fn publish(&self, status: Option<&Status>) -> Value {
@@ -265,7 +311,7 @@ impl Engines {
 }
 
 /// `~/x` under the home folder; anything else as it is.
-fn expand(path: &str) -> String {
+pub(crate) fn expand(path: &str) -> String {
     match (path.strip_prefix("~/"), std::env::var("HOME")) {
         (Some(rest), Ok(home)) => format!("{home}/{rest}"),
         _ => path.to_owned(),

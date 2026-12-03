@@ -253,6 +253,10 @@ usage = ["dep:moonframe-usage"]
 # `system` and providers users install. An app with none leaves it out to
 # build faster and smaller.
 wasm = ["moonframe-packages/wasm", "moonframe-providers/wasm"]
+# The `words` native provider (`app.words`): the words spoken in a media file
+# with their times, through the speech engines. Off by default; the starter
+# turns it on.
+words = ["dep:moonframe-speech"]
 
 [dependencies]
 anstream.workspace = true

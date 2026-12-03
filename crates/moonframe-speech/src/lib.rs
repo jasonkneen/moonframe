@@ -25,11 +25,16 @@
 //! `"transcribing"`, `level` how loud it is from 0 to 1, and `engines`
 //! `{ name, title, kind, remote, ready, reason? }`. What was said is never
 //! published: only the mod that asked gets it.
+//!
+//! The crate's other provider, [`words()`], hears media files rather than
+//! the microphone, with the same engines, and gives each word's times.
 
 // keep-sorted start
 mod audio;
 mod engine;
 mod mic;
+mod run;
+pub mod words;
 // keep-sorted end
 
 #[cfg(test)]
@@ -69,6 +74,12 @@ const MIN_SECONDS: f32 = 0.2;
 /// Makes the provider, for the app's registry.
 pub fn native() -> Box<dyn Native> {
     native_with(Vec::new())
+}
+
+/// Makes the `words` provider, a media file's words with their times (see
+/// [`words`](mod@words)), for the app's registry.
+pub fn words() -> Box<dyn Native> {
+    words::native()
 }
 
 /// The provider with the app's own engines, `hosts`, besides those its

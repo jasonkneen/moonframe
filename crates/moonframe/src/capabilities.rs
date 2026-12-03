@@ -74,6 +74,7 @@ fn compiled() -> std::collections::BTreeMap<String, bool> {
         "usage",
         "video",
         "wasm",
+        "words",
         // keep-sorted end
     ]
 }

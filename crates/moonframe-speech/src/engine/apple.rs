@@ -1,4 +1,5 @@
-//! Apple's on-device recognizer, `SFSpeechRecognizer`, on a take's file.
+//! Apple's on-device recognizer, `SFSpeechRecognizer`, on a take's file,
+//! or a media file's audio a piece at a time for its words' times.
 //! Recognition never leaves the machine: a language without an on-device
 //! model is reported as not ready rather than sent to Apple's servers.
 
@@ -6,13 +7,14 @@
 #![allow(unsafe_code)]
 
 use {
-    super::Cancel,
+    super::{Cancel, FileRequest},
+    crate::words::{Wav, Word},
     block2::RcBlock,
     objc2::{AllocAnyThread, rc::Retained},
     objc2_foundation::{NSBundle, NSError, NSLocale, NSOperationQueue, NSString, NSURL},
     objc2_speech::{
-        SFSpeechRecognitionResult, SFSpeechRecognizer, SFSpeechRecognizerAuthorizationStatus,
-        SFSpeechURLRecognitionRequest,
+        SFSpeechRecognitionResult, SFSpeechRecognitionTaskState, SFSpeechRecognizer,
+        SFSpeechRecognizerAuthorizationStatus, SFSpeechURLRecognitionRequest,
     },
     std::{
         path::Path,
@@ -26,6 +28,11 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 const POLL: Duration = Duration::from_millis(100);
 /// How long the user may take to answer the system's question.
 const ASKING: Duration = Duration::from_secs(120);
+/// The longest piece of a media file recognized at once, in seconds; each
+/// ends at a quiet moment.
+const PIECE: f64 = 55.0;
+/// `kAFAssistantErrorDomain`'s "No speech detected": a silent piece.
+const NO_SPEECH: isize = 1110;
 
 /// Asking for speech recognition aborts a process whose Info.plist doesn't
 /// say why, which is any run outside a bundle (`just run`). So nothing may
@@ -179,5 +186,171 @@ pub(super) fn transcribe(
                 return Err("Apple dictation stopped without an answer".into());
             },
         }
+    }
+}
+
+/// A media file's words: its audio at `file` recognized a piece at a time,
+/// each word's times in seconds of the whole.
+pub(super) fn words(
+    file: &Path,
+    language: Option<&str>,
+    request: &FileRequest,
+) -> Result<Vec<Word>, String> {
+    if !declared() {
+        return Err("Apple dictation needs the installed app, not a run from source".into());
+    }
+    authorize(request.cancel)?;
+    let recognizer = recognizer(language).ok_or("Apple dictation doesn't support this language")?;
+    // SAFETY: a plain getter, and a queue of its own as in `transcribe`.
+    unsafe {
+        if !recognizer.supportsOnDeviceRecognition() {
+            return Err(
+                "Turn on Dictation in System Settings > Keyboard to get the on-device model".into(),
+            );
+        }
+        recognizer.setQueue(&NSOperationQueue::new());
+    }
+    let wav = Wav::open(file)?;
+    let pieces = wav.pieces(PIECE)?;
+    let folder = tempfile::Builder::new()
+        .prefix("moonframe-words-")
+        .tempdir()
+        .map_err(|error| format!("Could not cut the audio: {error}"))?;
+    let mut words = Vec::new();
+    for (index, piece) in pieces.iter().enumerate() {
+        (request.progress)(index as f32 / pieces.len() as f32);
+        let path = folder.path().join(format!("{index}.wav"));
+        wav.write_piece(piece, &path)?;
+        let offset = wav.seconds_at(piece.start);
+        words.extend(
+            recognize(&recognizer, &path, request.cancel)?
+                .into_iter()
+                .map(|mut word| {
+                    word.start += offset;
+                    word.end += offset;
+                    word
+                }),
+        );
+    }
+    (request.progress)(1.0);
+    Ok(words)
+}
+
+/// The words of one piece, in seconds of it.
+fn recognize(
+    recognizer: &SFSpeechRecognizer,
+    file: &Path,
+    cancel: &Cancel,
+) -> Result<Vec<Word>, String> {
+    let url = NSURL::from_file_path(file).ok_or("The audio has no usable path")?;
+    let (found, heard) = mpsc::channel::<Result<Vec<Word>, String>>();
+    let handler = RcBlock::new(
+        move |result: *mut SFSpeechRecognitionResult, error: *mut NSError| {
+            // SAFETY: the framework passes valid objects or null, for the
+            // length of this call.
+            let (result, error) = unsafe { (result.as_ref(), error.as_ref()) };
+            if let Some(error) = error {
+                let _ = found.send(if error.code() == NO_SPEECH {
+                    Ok(Vec::new())
+                } else {
+                    Err(error.localizedDescription().to_string())
+                });
+            } else if let Some(result) = result
+                // SAFETY: a plain getter on a live result.
+                && unsafe { result.isFinal() }
+            {
+                let _ = found.send(Ok(segments(result)));
+            }
+        },
+    );
+    // SAFETY: as in `transcribe`; the queue was set by `words`.
+    let task = unsafe {
+        let request = SFSpeechURLRecognitionRequest::initWithURL(
+            SFSpeechURLRecognitionRequest::alloc(),
+            &url,
+        );
+        request.setRequiresOnDeviceRecognition(true);
+        request.setShouldReportPartialResults(false);
+        request.setAddsPunctuation(true);
+        recognizer.recognitionTaskWithRequest_resultHandler(&request, &handler)
+    };
+    let started = Instant::now();
+    let mut words: Vec<Word> = Vec::new();
+    loop {
+        match heard.recv_timeout(POLL) {
+            // A long piece may come back as several final results; one that
+            // starts again from the top holds the ones before it.
+            Ok(Ok(more)) => match (words.last(), more.first()) {
+                (Some(last), Some(first)) if first.start < last.start => words = more,
+                _ => words.extend(more),
+            },
+            Ok(Err(error)) => {
+                // SAFETY: cancelling a task we hold.
+                unsafe { task.cancel() };
+                return Err(error);
+            },
+            Err(RecvTimeoutError::Timeout) if cancel.is_set() => {
+                // SAFETY: as above.
+                unsafe { task.cancel() };
+                return Err("Cancelled".into());
+            },
+            Err(RecvTimeoutError::Timeout) if started.elapsed() >= TIMEOUT => {
+                // SAFETY: as above.
+                unsafe { task.cancel() };
+                return Err("Apple dictation took too long".into());
+            },
+            // SAFETY: a plain getter on a task we hold.
+            Err(RecvTimeoutError::Timeout)
+                if unsafe { task.state() } == SFSpeechRecognitionTaskState::Completed =>
+            {
+                // What it said as it completed may still be on its way.
+                while let Ok(Ok(more)) = heard.recv_timeout(POLL) {
+                    words.extend(more);
+                }
+                return Ok(words);
+            },
+            Err(RecvTimeoutError::Timeout) => {},
+            Err(RecvTimeoutError::Disconnected) => return Ok(words),
+        }
+    }
+}
+
+/// A result's words with their times. A segment's own text leaves out the
+/// punctuation the recognizer added, so each word runs to where the next
+/// begins in the whole text.
+fn segments(result: &SFSpeechRecognitionResult) -> Vec<Word> {
+    // SAFETY: plain getters on a live result and its transcription.
+    unsafe {
+        let best = result.bestTranscription();
+        let text: Vec<u16> = best.formattedString().to_string().encode_utf16().collect();
+        let segments = best.segments();
+        let count = segments.count();
+        let ranges: Vec<_> = (0..count)
+            .map(|index| segments.objectAtIndex(index).substringRange())
+            .collect();
+        (0..count)
+            .map(|index| {
+                let segment = segments.objectAtIndex(index);
+                let from = ranges[index].location.min(text.len());
+                let to = ranges
+                    .get(index + 1)
+                    .map_or(text.len(), |next| next.location)
+                    .clamp(from, text.len());
+                let piece = String::from_utf16_lossy(&text[from..to]);
+                let word = if piece.trim().is_empty() {
+                    segment.substring().to_string()
+                } else {
+                    piece.trim().to_owned()
+                };
+                let start = segment.timestamp();
+                Word {
+                    text: word,
+                    start,
+                    end: start + segment.duration(),
+                    confidence: Some(segment.confidence()),
+                    ..Word::default()
+                }
+            })
+            .collect()
     }
 }
