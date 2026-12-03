@@ -16,6 +16,19 @@ pub struct ProviderOptions {
     /// Durable state for external entries, keyed by namespaced identity.
     /// None keeps state across reloads only (useful for tests/private runs).
     pub state_dir: Option<PathBuf>,
+    /// Hosts mods granted providers' `http` capability (`app:allow-http`):
+    /// [`HttpGrants::open`](crate::HttpGrants::open) keeps them in a file,
+    /// the default for this run only.
+    pub http_grants: crate::HttpGrants,
+    /// What the user turned off as packages were installed
+    /// (`capabilities.toml`); the default turns nothing off.
+    pub capability_choices: crate::CapabilityChoices,
+    /// Files mods handed providers' `files` this run (`app:allow-files`).
+    pub file_grants: crate::FileGrants,
+    /// Where providers' `storage` and `secrets` keep theirs (secrets only
+    /// where the system has no keyring for them); none keeps them for this
+    /// run only.
+    pub data_dir: Option<PathBuf>,
 }
 
 /// Checks a miniapp entry at `path` as a host would load it under
@@ -89,6 +102,9 @@ pub(crate) fn check_policy(
         },
         Kind::Socket { .. } if !policy.allow_socket => {
             Some("socket providers are disabled for this root")
+        },
+        _ if manifest.http.is_some() && !policy.allow_http => {
+            Some("the `http` capability is disabled for this root")
         },
         Kind::Wasm
             if policy.build == BuildPolicy::PrebuiltOnly && dir.join("Cargo.toml").exists() =>

@@ -110,6 +110,7 @@ fn root_policy_refuses_crates_and_disabled_processes_and_sockets() {
             build: BuildPolicy::Cargo,
             allow_process: true,
             allow_socket: true,
+            allow_http: true,
         })
         .unwrap();
     assert!(crate::check(&entries.apply(root.path().into())).is_empty());
@@ -263,6 +264,23 @@ fn check_entry_validates_the_manifest_capabilities_and_policy() {
     );
     let allowed = RootPolicy {
         allow_process: true,
+        ..RootPolicy::default()
+    };
+    assert!(crate::check_entry(entry, &allowed, &with(&[])).is_empty());
+
+    // A miniapp reaches the network only where its root allows `http`.
+    fs::write(
+        &manifest,
+        "kind = \"wasm\"\ncapabilities = [\"http\"]\n[http]\nhosts = [\"api.example.com\"]\n",
+    )
+    .unwrap();
+    let refused = crate::check_entry(entry, &policy, &with(&[]));
+    assert!(
+        refused[0].message.contains("`http` capability is disabled"),
+        "{refused:?}"
+    );
+    let allowed = RootPolicy {
+        allow_http: true,
         ..RootPolicy::default()
     };
     assert!(crate::check_entry(entry, &allowed, &with(&[])).is_empty());

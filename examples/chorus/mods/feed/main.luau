@@ -59,6 +59,8 @@ type Attachment = { id: string, name: string, detail: string? }
 
 type State = {
 	draft: string,
+	-- The @mention being typed, which Chorus searches all members for.
+	mention_q: string?,
 	caret: number,
 	formatting: boolean,
 	emoji_open: boolean,
@@ -216,6 +218,13 @@ return mod<<State>> {
 				state.draft = tostring(msg.draft)
 				state.caret = if type(msg.caret) == "number" then msg.caret else #state.draft
 				state.ac_dismissed = false
+				-- A large server lists only some members: ask for the ones
+				-- matching the @mention being typed.
+				local q = string.match(state.draft, "@([%w%._%-]*)$") or ""
+				if q ~= (state.mention_q or "") then
+					state.mention_q = q
+					return state, send_provider({ cmd = "member_query", query = q })
+				end
 			elseif msg.select and type(msg.select) == "table" and type(msg.select.caret) == "number" then
 				state.caret = msg.select.caret
 			elseif msg.ac_pick and type(msg.ac_pick) == "table" and type(msg.ac_pick.value) == "string" then
@@ -298,8 +307,10 @@ return mod<<State>> {
 		local huddle_on = chorus.huddle and chorus.huddle.connected == true
 		local self_id = if chorus.self and chorus.self.id then chorus.self.id else "alex"
 		local caps = chorus.capabilities or {}
-		local is_campfire = chorus.backend == "campfire"
+		-- A real server (Campfire, a plugged-in backend) has no demo slash commands
+		-- or sample files; IRC has its own commands.
 		local is_irc = chorus.backend == "irc"
+		local is_campfire = chorus.backend ~= "demo" and not is_irc
 
 		-- Header member avatars preview
 		local header_members: { any } = {}
@@ -659,7 +670,8 @@ return mod<<State>> {
 			max_length = if #state.draft > 1200 then 2000 else nil,
 			show_count = #state.draft > 1200,
 			hint = if is_irc then `⌘↩ to send · /join, /me, /msg, /nick · Connected to {(chorus.irc or {}).network or "IRC"}`
-				elseif is_campfire then "⌘↩ to send · Connected to ONCE Campfire"
+				elseif chorus.backend == "campfire" then "⌘↩ to send · Connected to ONCE Campfire"
+				elseif is_campfire then `⌘↩ to send · Connected to {chorus.workspace and chorus.workspace.name or "the server"}`
 				else "⌘↩ to send · Try /poll or Demo Mode ↗",
 		}
 

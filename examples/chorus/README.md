@@ -70,6 +70,39 @@ ActionCable WebSocket (`/cable`) for `RoomMessagesChannel`,
 `ReadRoomsChannel`. Features Campfire doesn't have (threads, voice huddles,
 polls, pins) are automatically hidden while connected.
 
+## Matrix, Zulip and other servers
+
+Beyond Campfire, chat servers plug in as backends: Moonframe providers named
+`chorus-<id>` that speak one JSON-lines protocol. Chorus finds them on its
+own, so adding a server needs no change to Chorus. [BACKENDS.md](BACKENDS.md)
+is the guide to writing one; two ship here:
+
+- **Matrix** (`providers/chorus-matrix`): matrix.org or any homeserver
+  (Synapse, Tuwunel, Continuwuity…), signed in as a new device named
+  “Chorus”, end-to-end encrypted. It runs `chorus-matrix`, a Rust program on
+  [matrix-rust-sdk](https://github.com/matrix-org/matrix-rust-sdk) in
+  [`matrix/`](matrix), built with cargo into `~/.cache/moonframe/chorus-matrix`
+  at the first sign-in (a few minutes, once; `CHORUS_MATRIX_BIN` runs a
+  build of your own). A recovery key (Element: Settings › Encryption)
+  unlocks messages sent before Chorus signed in, from the sign-in form or
+  later from the **MATRIX ▾** menu.
+- **Zulip** (`providers/chorus-zulip`): any Zulip server or Zulip Cloud, in
+  standard-library Python. Streams show as channels, each topic as a thread
+  (general chat stays in the channel), direct messages as DMs. Sign in with
+  a password, or an API key from Zulip's Personal settings.
+
+Connect from **DEMO MODE · Live Sim ▾** or **File → Connect a Chat
+Server…**. Chorus signs in again to the last server used at the next launch.
+For both, messages, edits, deletions, reactions, threads, typing, read
+markers, new rooms and new direct chats go both ways; search covers the
+messages loaded so far; files, voice and calls are not wired up yet. Each
+keeps its session under `~/.local/share/moonframe/chorus/<id>` (mode `0600`
+files); passwords are never written.
+
+Tests: `python3 -B providers/chorus/test_plugins.py` (Chorus's side),
+`python3 -B providers/chorus-zulip/test_zulip.py`, and
+`cargo test --manifest-path matrix/Cargo.toml`.
+
 ## Connecting to IRC
 
 Chorus also speaks IRC, to any network, with a pure-stdlib client:
@@ -108,6 +141,7 @@ network, nickname, account name, and channels are saved in
 ```sh
 cd providers/chorus
 python3 -B test_campfire.py
+python3 -B test_plugins.py                   # plugged-in backends (BACKENDS.md)
 python3 -B test_irc.py                       # mock servers, one suite per network
 CHORUS_IRC_LIVE=1 python3 -B test_irc_live.py  # the real networks, opt in
 ```
@@ -125,5 +159,5 @@ Demo state is persisted in `~/.local/share/moonframe/chorus/state.json` by
 `providers/chorus/chorus.py` (seeded from `providers/chorus/seed.py`); saved
 Campfire sessions (URL, email, and signed cookie — never passwords) live in
 `~/.local/share/moonframe/chorus/campfire.json` (mode `0600`). To hook up
-Matrix, Slack, Discord, or a custom server, add another backend module alongside
-`campfire_backend.py` and `irc_backend.py` while keeping the same JSON contract.
+another server (Mattermost, Slack, a custom one), write a `chorus-<id>`
+backend as [BACKENDS.md](BACKENDS.md) describes; nothing in Chorus changes.
