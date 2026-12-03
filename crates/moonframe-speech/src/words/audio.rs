@@ -6,6 +6,9 @@
 //! .m4a, .wav, .aiff and .mp3; anything else, or any other system, needs
 //! `ffmpeg`.
 
+// Only Apple's recognizer, on macOS, hears a file in pieces.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
 use {
     crate::{engine::Cancel, run},
     moonframe_providers::program,
