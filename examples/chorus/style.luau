@@ -21,6 +21,9 @@ return style {
 		["campfire-bg"] = { light = "#ea580c1a", dark = "#fb923c26" },
 		["campfire-border"] = { light = "#ea580c55", dark = "#fb923c66" },
 		["campfire-accent"] = { light = "#c2410c", dark = "#fb923c" },
+		["plugin-bg"] = { light = "#0dbd8b1a", dark = "#0dbd8b26" },
+		["plugin-border"] = { light = "#0dbd8b55", dark = "#0dbd8b66" },
+		["plugin-accent"] = { light = "#047857", dark = "#34d399" },
 	},
 
 	rules = {
@@ -113,6 +116,17 @@ return style {
 		},
 		[".ch-cf-pill:hover"] = { background = "campfire-accent/25" },
 		[".ch-cf-dot"] = { width = 7, height = 7, radius = 999, background = "campfire-accent" },
+		[".ch-plugin-pill"] = {
+			background = "plugin-bg",
+			border = "all",
+			border_color = "plugin-border",
+			radius = 999,
+			padding = { 4, 10 },
+			gap = 6,
+			color = "plugin-accent",
+		},
+		[".ch-plugin-pill:hover"] = { background = "plugin-accent/25" },
+		[".ch-plugin-dot"] = { width = 7, height = 7, radius = 999, background = "plugin-accent" },
 		[".ch-cf-error"] = {
 			background = "danger/12",
 			border = "all",

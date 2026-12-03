@@ -16,6 +16,8 @@ return mod<<State>> {
 				return state, { { to = "provider:chorus", msg = { cmd = "select_workspace", workspace_id = msg.select_workspace } } }
 			elseif msg.toggle_folder then
 				return state, { { to = "provider:chorus", msg = { cmd = "toggle_folder", folder_id = msg.toggle_folder } } }
+			elseif msg.choose_backend then
+				return state, { { to = "backends", msg = { choose = true } } }
 			elseif msg.cmd then
 				return state, { { to = "provider:chorus", msg = msg } }
 			end
@@ -25,7 +27,9 @@ return mod<<State>> {
 	view = function(_, app)
 		local chorus = app.chorus
 		local is_campfire = chorus ~= nil and chorus.backend == "campfire"
-		local active = chorus ~= nil and (chorus.demo_mode ~= false or is_campfire)
+		-- Any real server: Campfire, or a backend plugged in (BACKENDS.md).
+		local is_plugin = chorus ~= nil and chorus.backend ~= "demo" and not is_campfire
+		local active = chorus ~= nil and (chorus.demo_mode ~= false or is_campfire or is_plugin)
 		if not active or not chorus then
 			return ui.row { width = 0 }
 		end
@@ -96,8 +100,14 @@ return mod<<State>> {
 				selected = if view == "feed" or view == "stage" then chorus.workspace_id else nil,
 				event = "select_workspace",
 				folder_event = "toggle_folder",
-				add = if is_campfire then { cmd = "open_modal", modal = "campfire" } else { cmd = "add_workspace" },
-				add_tooltip = if is_campfire then "Switch or reconnect ONCE Campfire server" else "Create a demo workspace",
+				add = if is_plugin
+					then { choose_backend = true }
+					elseif is_campfire then { cmd = "open_modal", modal = "campfire" }
+					else { cmd = "add_workspace" },
+				add_tooltip = if is_plugin
+					then "Connect another chat server"
+					elseif is_campfire then "Switch or reconnect ONCE Campfire server"
+					else "Create a demo workspace",
 				fill = true,
 				bottom = bottom_items,
 			},

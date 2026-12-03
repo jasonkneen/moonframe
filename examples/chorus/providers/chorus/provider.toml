@@ -1,6 +1,8 @@
-# Chorus's team chat state, scripted Demo Mode engine, and ONCE Campfire
-# backend adapter, shared as `app.chorus`. Demo state lives in
-# ~/.local/share/moonframe/chorus/state.json and saved Campfire sessions in
-# ~/.local/share/moonframe/chorus/campfire.json (mode 0600).
+# Chorus's team chat state, scripted Demo Mode engine and ONCE Campfire
+# adapter, shared as `app.chorus`. Other servers plug in as `chorus-<id>`
+# providers (../../BACKENDS.md), relayed by the `backends` mod. Demo state
+# lives in ~/.local/share/moonframe/chorus/state.json, saved Campfire
+# sessions in ~/.local/share/moonframe/chorus/campfire.json (mode 0600),
+# and the backend to sign in to again in backend.json beside them.
 command = ["python3", "-B", "chorus.py"]
 kind    = "process"

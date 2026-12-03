@@ -5,6 +5,7 @@
 -- People Picker modal overlays.
 
 local dialog = use "dialog"
+local backend_menu = use "backend-menu"
 local people_picker = use "people-picker"
 local profile_card = use "profile-card"
 local switch = use "switch"
@@ -14,6 +15,7 @@ local MENUS: { { title: string, items: { any } } } = {
 		title = "File",
 		items = {
 			{ label = "Connect to ONCE Campfire…", msg = { cmd = "open_modal", modal = "campfire" }, to = "provider:chorus" },
+			{ label = "Connect a Chat Server…", msg = { choose = true }, to = "backends" },
 			{ label = "New Direct Message…", msg = { cmd = "open_picker", mode = "new-dm" }, to = "provider:chorus", shortcut = "secondary-n" },
 			{ label = "Browse Channels", msg = { cmd = "set_view", view = "browser" }, to = "provider:chorus", shortcut = "secondary-b" },
 			{ label = "Search Messages", msg = { cmd = "set_view", view = "search" }, to = "provider:chorus", shortcut = "secondary-k" },
@@ -144,7 +146,7 @@ local function connect_backend_view(cf: any): Element
 				ui.column {
 					gap = "none",
 					ui.text { "Connect a Chat Backend", size = "large", weight = "semibold" },
-					ui.text { "Demo Mode is paused — sign in to ONCE Campfire or resume Demo Mode", size = "small", tone = "muted" },
+					ui.text { "Demo Mode is paused — sign in to Matrix or ONCE Campfire, or resume Demo Mode", size = "small", tone = "muted" },
 				},
 			},
 			ui.text {
@@ -155,10 +157,10 @@ local function connect_backend_view(cf: any): Element
 			ui.row {
 				wrap = true,
 				gap = "small",
+				ui.button { "Connect a Chat Server…", icon = "messages-square", variant = "primary", msg = { choose = true }, to = "backends" },
 				ui.button {
 					"Connect to ONCE Campfire…",
 					icon = "plug",
-					variant = "primary",
 					msg = { open_campfire = true, url = cf and cf.url or "", email = cf and cf.email or "" },
 				},
 				ui.button {
@@ -362,17 +364,27 @@ return mod<<State>> {
 		local window = app.window
 		local mac = window.platform == "macos" and window.titlebar == "hidden" and not window.fullscreen
 		local is_campfire = chorus ~= nil and chorus.backend == "campfire"
+		-- A backend plugged in as a `chorus-<id>` provider (BACKENDS.md).
+		local plugin: any = nil
+		for _, b in (chorus and chorus.backends) or {} do
+			if b.id == chorus.backend then
+				plugin = b
+			end
+		end
+		local is_plugin = plugin ~= nil
 		local cf = if chorus then chorus.campfire else nil
 		local caps = if chorus and chorus.capabilities then chorus.capabilities else {}
 		local self_id = if chorus and chorus.self and chorus.self.id then chorus.self.id else "alex"
-		local demo_on = not is_campfire and (not chorus or chorus.demo_mode ~= false)
-		local workspace_active = demo_on or is_campfire
+		local demo_on = not is_campfire and not is_plugin and (not chorus or chorus.demo_mode ~= false)
+		local workspace_active = demo_on or is_campfire or is_plugin
 		local ws_name = if chorus and chorus.workspace then chorus.workspace.name else "Moonframe HQ"
 		local active_view = if chorus and chorus.view then chorus.view else "feed"
 		local active_drawer = if chorus then chorus.drawer else nil
 
 		local demo_popover_content: Element
-		if is_campfire then
+		if is_plugin then
+			demo_popover_content = backend_menu { mode = "status", chorus = chorus }
+		elseif is_campfire then
 			local ws_live = cf ~= nil and cf.live_ws == true
 			demo_popover_content = ui.column {
 				width = 308,
@@ -446,6 +458,7 @@ return mod<<State>> {
 				},
 				ui.divider(),
 				ui.text { "CONNECT REAL SERVER", class = "ch-demo-section" },
+				backend_menu { mode = "connect", chorus = chorus },
 				ui.row {
 					class = "ch-demo-action",
 					align = "center",
@@ -499,9 +512,11 @@ return mod<<State>> {
 			}
 		end
 
-		local pill_class = if is_campfire then "ch-cf-pill" elseif demo_on then "ch-demo-pill" else "ch-demo-pill-off"
-		local dot_class = if is_campfire then "ch-cf-dot" elseif demo_on then "ch-demo-dot" else "ch-demo-dot-off"
-		local pill_label = if is_campfire
+		local pill_class = if is_plugin then "ch-plugin-pill" elseif is_campfire then "ch-cf-pill" elseif demo_on then "ch-demo-pill" else "ch-demo-pill-off"
+		local dot_class = if is_plugin then "ch-plugin-dot" elseif is_campfire then "ch-cf-dot" elseif demo_on then "ch-demo-dot" else "ch-demo-dot-off"
+		local pill_label = if is_plugin
+			then `{string.upper(plugin.title)} · {if plugin.live then "Live" else "Connecting"}`
+			elseif is_campfire
 			then (if cf and cf.live_ws then "CAMPFIRE · Live" else "CAMPFIRE · Connected")
 			elseif demo_on then "DEMO MODE · Live Sim"
 			else "DEMO PAUSED"
@@ -517,7 +532,10 @@ return mod<<State>> {
 				class = pill_class,
 				align = "center",
 				msg = "toggle-demo-menu",
-				tooltip = if is_campfire then "ONCE Campfire server controls" else "Demo Mode & ONCE Campfire backend switcher",
+				tooltip = if is_plugin
+					then `{plugin.title} account controls`
+					elseif is_campfire then "ONCE Campfire server controls"
+					else "Demo Mode & chat server switcher",
 				ui.row { class = dot_class },
 				ui.text { pill_label, size = "small", weight = "semibold" },
 				ui.icon { name = "chevron-down", size = "small" },
@@ -833,8 +851,10 @@ return mod<<State>> {
 			room_overlay = dialog {
 				open = true,
 				dismiss = "close-modal",
-				title = "Create Campfire Room",
-				subtitle = "Adds a new open or private room on your connected ONCE Campfire server",
+				title = if is_plugin then `Create {plugin.title} Room` else "Create Campfire Room",
+				subtitle = if is_plugin
+					then `A new public or private room on {plugin.server_name}`
+					else "Adds a new open or private room on your connected ONCE Campfire server",
 				icon = "plus",
 				size = "small",
 				buttons = {
@@ -904,6 +924,7 @@ return mod<<State>> {
 			picker_overlay,
 			campfire_overlay,
 			room_overlay,
+			ui.mount "backends",
 			toast_el,
 			ui.row {
 				class = "feedback-corner",

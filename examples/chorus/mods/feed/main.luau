@@ -260,7 +260,8 @@ return mod<<State>> {
 		local huddle_on = chorus.huddle and chorus.huddle.connected == true
 		local self_id = if chorus.self and chorus.self.id then chorus.self.id else "alex"
 		local caps = chorus.capabilities or {}
-		local is_campfire = chorus.backend == "campfire"
+		-- A real server (Campfire, Matrix) has no demo slash commands or sample files.
+		local is_campfire = chorus.backend ~= "demo"
 
 		-- Header member avatars preview
 		local header_members: { any } = {}
@@ -615,8 +616,9 @@ return mod<<State>> {
 				else nil,
 			max_length = if #state.draft > 1200 then 2000 else nil,
 			show_count = #state.draft > 1200,
-			hint = if is_campfire
+			hint = if chorus.backend == "campfire"
 				then "Enter to send · Shift+Enter newline · Connected to ONCE Campfire"
+				elseif is_campfire then `Enter to send · Shift+Enter newline · Connected to {chorus.workspace and chorus.workspace.name or "the server"}`
 				else "Enter to send · Shift+Enter newline · Try /poll or Demo Mode ↗",
 		}
 

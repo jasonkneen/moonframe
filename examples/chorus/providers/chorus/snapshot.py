@@ -351,7 +351,7 @@ def build_huddle(store):
     }
 
 
-def out(store, typing_phase, campfire_status=None):
+def out(store, typing_phase, campfire_status=None, backends=None, outbox=None):
     wid = store.get("workspace_id", "hq")
     cid = active_channel_id(store)
     ch = store["channels"].get(cid) if cid else {
@@ -462,6 +462,10 @@ def out(store, typing_phase, campfire_status=None):
         "backend": backend,
         "capabilities": caps,
         "campfire": campfire_status or {"connected": False, "url": "", "email": "", "error": None, "live_ws": False},
+        # Plugged-in backends (../../BACKENDS.md), and the commands waiting for
+        # the `backends` mod to relay to them.
+        "backends": backends or [],
+        "outbox": outbox or {"epoch": "", "items": []},
         "demo_mode": bool(store.get("demo_mode", True)),
         "view": store.get("view", "feed"),
         "drawer": store.get("drawer"),

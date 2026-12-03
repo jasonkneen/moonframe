@@ -1,0 +1,26 @@
+{
+  "protocol": 1,
+  "id": "matrix",
+  "title": "Matrix",
+  "icon": "messages-square",
+  "description": "matrix.org or any homeserver: Synapse, Tuwunel, Continuwuity… End-to-end encrypted.",
+  "fields": [
+    { "id": "homeserver", "label": "Homeserver", "placeholder": "matrix.org or https://matrix.example.com", "default": "matrix.org" },
+    { "id": "user", "label": "User", "placeholder": "alice or @alice:example.com" },
+    { "id": "password", "label": "Password", "placeholder": "Your Matrix password", "secret": true },
+    { "id": "recovery_key", "label": "Recovery key (optional)", "placeholder": "EsT… from Element: Settings › Encryption", "secret": true, "optional": true }
+  ],
+  "note": "Chorus signs in as a new device named “Chorus”. Messages are end-to-end encrypted on this machine; the password is never saved, only the device's session and its keys (mode 0600).",
+  "actions": [
+    {
+      "id": "recover",
+      "label": "Unlock history with a recovery key…",
+      "detail": "Reads this account's keys from its server backup",
+      "icon": "key-round",
+      "fields": [
+        { "id": "key", "label": "Recovery key", "placeholder": "EsT… from Element: Settings › Encryption", "secret": true }
+      ]
+    }
+  ],
+  "capabilities": { "threads": true, "create_channel": true, "voice": false, "polls": false, "pins": false, "bookmarks": false, "live_ws": true }
+}

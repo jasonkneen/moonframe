@@ -3,8 +3,10 @@
 
 Reads JSON-line commands (`{"from": ..., "message": ...}`) from stdin and
 publishes the full normalized workspace snapshot to stdout whenever state
-changes. Ships with both an instant scripted Demo Mode (`seed.py`) and a live
-adapter for stock `basecamp/once-campfire` servers (`campfire_backend.py`).
+changes. Ships with an instant scripted Demo Mode (`seed.py`) and a live
+adapter for stock `basecamp/once-campfire` servers (`campfire_backend.py`);
+other servers (Matrix, Zulip...) plug in as `chorus-<id>` providers
+(`plugins.py`, ../../BACKENDS.md).
 """
 
 import fcntl
@@ -17,6 +19,7 @@ import time
 
 from campfire_backend import CampfireBackend
 from commands import handle, next_id, now_label
+from plugins import Plugins
 from seed import make_seed
 from snapshot import find_message, member_of, out
 
@@ -26,6 +29,7 @@ _profile = re.sub(rb"[^A-Za-z0-9_-]", b"-", os.environb.get(b"MOONFRAME_PROFILE"
 DATA = (_xdg if _xdg.startswith("/") else HOME + "/.local/share") + "/moonframe/" + _profile.decode()
 FILE = DATA + "/state.json"
 CAMPFIRE_FILE = DATA + "/campfire.json"
+RESUME_FILE = DATA + "/backend.json"
 
 SCRIPTED_REPLIES = [
     ("maya", "Love that direction! Just updated the Figma frame to match."),
@@ -57,7 +61,7 @@ def _make_wake_pipe():
 
 
 class Runtime:
-    def __init__(self, state_file=FILE, campfire_file=CAMPFIRE_FILE):
+    def __init__(self, state_file=FILE, campfire_file=CAMPFIRE_FILE, resume_file=RESUME_FILE):
         self.state_file = state_file
         self.campfire_file = campfire_file
         self.wake_r, self.wake_w = _make_wake_pipe()
@@ -65,6 +69,7 @@ class Runtime:
         self.active_backend = "demo"
         self.active_modal = None
         self.campfire = CampfireBackend(campfire_file, on_wake=self.wake)
+        self.plugins = Plugins(resume_file)
         self.pending_replies = []
         self.toast_until = 0.0
         self.last_tick = time.time()
@@ -74,7 +79,12 @@ class Runtime:
 
     @property
     def store(self):
-        return self.campfire.store if self.active_backend == "campfire" else self.demo_store
+        if self.active_backend == "campfire":
+            return self.campfire.store
+        plugin = self.plugins.known(self.active_backend)
+        if plugin is not None:
+            return plugin.store
+        return self.demo_store
 
     def wake(self):
         try:
@@ -130,6 +140,7 @@ class Runtime:
                 self.set_toast(f"Connected to ONCE Campfire ({self.campfire._server_name()})")
             elif err:
                 self.set_toast(f"Campfire auto-connect failed: {err}", "muted")
+            return
 
     def save(self):
         if self.active_backend != "demo":
@@ -196,6 +207,8 @@ class Runtime:
             return True
         if self.campfire.connected or self.campfire.has_pending_work():
             return True
+        if self.plugins.pending() or self.plugins.known(self.active_backend) is not None:
+            return True
         h = self.demo_store.get("huddle")
         return isinstance(h, dict) and bool(h.get("connected")) and bool(self.demo_store.get("demo_mode"))
 
@@ -212,7 +225,10 @@ class Runtime:
             if self.campfire.step():
                 changed = True
 
-        if self.active_backend == "campfire":
+        if self.plugins.step(self):
+            changed = True
+
+        if self.active_backend != "demo":
             if self.has_typing():
                 self.typing_phase = (self.typing_phase % 3) + 1
                 changed = True
@@ -306,6 +322,9 @@ class Runtime:
                     self.campfire.error = None
             return
 
+        if self.plugins.handle(self, msg):
+            return
+
         if cmd == "close_modal":
             self.active_modal = None
             return
@@ -341,11 +360,13 @@ class Runtime:
             if target == "demo":
                 if self.campfire.connected:
                     self.campfire.disconnect(clear_saved=False)
+                self.plugins.leave(self)
                 self.active_backend = "demo"
                 self.demo_store["demo_mode"] = True
                 self.set_toast("Switched to Demo Mode")
                 return
             if target == "campfire":
+                self.plugins.leave(self)
                 if self.campfire.connected:
                     self.active_backend = "campfire"
                     self.set_toast(f"Switched to ONCE Campfire ({self.campfire._server_name()})")
@@ -361,6 +382,7 @@ class Runtime:
         if cmd == "set_demo_mode" and msg.get("enabled"):
             if self.campfire.connected:
                 self.campfire.disconnect(clear_saved=False)
+            self.plugins.leave(self)
             self.active_backend = "demo"
 
         if cmd == "create_channel" and self.active_backend == "campfire":
@@ -368,6 +390,10 @@ class Runtime:
 
         if self.active_backend == "campfire":
             self.campfire.handle_command(msg, self)
+        elif self.plugins.known(self.active_backend) is not None:
+            if cmd == "create_channel":
+                self.active_modal = None
+            self.plugins.known(self.active_backend).handle_command(msg, self)
         else:
             handle(self.demo_store, msg, self)
 
@@ -382,7 +408,13 @@ class Runtime:
             self.handle_message(msg)
 
     def snapshot(self):
-        snap = out(self.store, self.typing_phase, campfire_status=self.campfire.status_dict())
+        snap = out(
+            self.store,
+            self.typing_phase,
+            campfire_status=self.campfire.status_dict(),
+            backends=self.plugins.statuses(),
+            outbox=self.plugins.outbox(),
+        )
         snap["modal"] = self.active_modal
         return snap
 
@@ -406,7 +438,7 @@ def main():
                 last = line
             wait = (
                 0.25
-                if (rt.pending_replies or rt.has_typing() or rt.campfire.has_pending_work())
+                if (rt.pending_replies or rt.has_typing() or rt.campfire.has_pending_work() or rt.plugins.pending())
                 else (1.0 if rt.has_active_timer() else 30.0)
             )
             ready, _, _ = select.select([stdin, rt.wake_r], [], [], wait)
