@@ -27,19 +27,23 @@ FEATURES = set(NATIVES.values()) | {
     "crash",
     "displays",
     "dock",
+    "files",
     "ghostty",
     "guard",
     "herdr-core",
     "hotkey",
+    "http",
     "map",
     "markdown",
     "math",
     "messaging",
     "prose",
     "restart",
+    "secrets",
     "share",
     "socket",
     "status-item",
+    "storage",
     "syntax",
     "terminal",
     "tokio",
@@ -49,6 +53,8 @@ FEATURES = set(NATIVES.values()) | {
     "wasm",
     # keep-sorted end
 }
+# The capabilities a wasm provider lists that are features of the same name.
+WASM_CAPABILITIES = {"files", "http", "secrets", "storage"}
 SKIP = {".git", ".claude", ".DS_Store", ".moonframe-embedded", "target", "types",
         "__pycache__", ".luaurc"}
 # The URL schemes no app may claim: RESERVED_SCHEMES in
@@ -227,6 +233,10 @@ class Plan:
                 self.chosen["features"].add(NATIVES[name])
             elif kind == "wasm":
                 self.chosen["features"].add("wasm")
+                # Moonframe's own capabilities are features of their name.
+                for capability in provider.get("capabilities", []):
+                    if capability in WASM_CAPABILITIES:
+                        self.chosen["features"].add(capability)
             elif kind not in ("process", "socket", "static"):
                 raise ValueError(f"{folder}: unknown provider kind {kind}")
         features = self.chosen["features"]

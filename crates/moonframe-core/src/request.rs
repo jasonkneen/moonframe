@@ -8,6 +8,8 @@
 use crate::{Command, Data, Error};
 
 // keep-sorted start
+mod allow_files;
+mod allow_http;
 mod awake;
 mod capture;
 mod corner;
@@ -30,6 +32,8 @@ mod zoom;
 // keep-sorted end
 
 pub use {
+    allow_files::AllowFiles,
+    allow_http::AllowHttp,
     awake::Awake,
     capture::{Capture, Captured},
     corner::{CornerAt, CornerRequest},
@@ -105,6 +109,12 @@ pub enum Request {
     Dock(Dock),
     /// `app:restart`: starts a provider again, by name.
     Restart(String),
+    /// `app:allow-http`: lets a provider with the `http` capability reach
+    /// a host the user gave, or no longer.
+    AllowHttp(AllowHttp),
+    /// `app:allow-files`: hands a provider with the `files` capability
+    /// files the user picked for the mod.
+    AllowFiles(AllowFiles),
     /// `app:icon`: shows another image as the app's icon in the Dock and
     /// the app switcher, until the app quits or a mod asks again; or the
     /// app's own icon back.
@@ -254,6 +264,8 @@ requests! {
     "capture" => |msg| capture::capture(msg).map(Request::Capture),
     "dock" => |msg| dock::dock(msg).map(Request::Dock),
     "restart" => |msg| restart(msg).map(Request::Restart),
+    "allow-http" => |msg| allow_http::allow_http(msg).map(Request::AllowHttp),
+    "allow-files" => |msg| allow_files::allow_files(msg).map(Request::AllowFiles),
     "open" => |msg| open(msg).map(Request::Open),
     "selection" => |msg| selection::selection(msg).map(Request::Selection),
     "accessibility" => |msg| selection::accessibility(msg).map(Request::Accessibility),

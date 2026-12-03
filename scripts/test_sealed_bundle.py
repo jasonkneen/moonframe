@@ -172,6 +172,16 @@ class PlanTests(unittest.TestCase):
         self.write(self.base / "providers/system/provider.toml", 'kind = "wasm"\nstart = "always"')
         self.assertIn("wasm", self.plan().chosen["features"])
 
+    def test_a_wasm_providers_capabilities_select_their_features(self):
+        self.write(
+            self.base / "providers/chat/provider.toml",
+            'kind = "wasm"\nstart = "always"\ncapabilities = ["http", "storage", "system"]\n'
+            '[http]\ngrants = ["signin"]\n',
+        )
+        features = self.plan().chosen["features"]
+        self.assertTrue({"wasm", "http", "storage"} <= features, features)
+        self.assertNotIn("files", features)
+
     def test_missing_import_does_not_ship_a_broken_bundle(self):
         self.write(self.app / "main.luau", 'use "missing"')
         with self.assertRaisesRegex(ValueError, "missing components: missing"):

@@ -333,6 +333,31 @@ impl Hub {
         (gone, shared)
     }
 
+    /// Grants a provider a host for its `http` capability, or takes it
+    /// back (`app:allow-http`), for the mod `from`.
+    pub(super) fn allow_http(
+        &self,
+        from: &str,
+        request: &moonframe_core::AllowHttp,
+    ) -> Result<String, Error> {
+        self.providers
+            .allow_http(from, &request.provider, &request.host, request.allow)
+    }
+
+    /// Hands a provider files for its `files` capability
+    /// (`app:allow-files`), for the mod `from`: only those the user picked
+    /// or dropped for it.
+    pub(super) fn allow_files(
+        &self,
+        from: &str,
+        provider: &str,
+        paths: &[PathBuf],
+    ) -> Result<Vec<PathBuf>, Error> {
+        self.providers.allow_files(from, provider, paths, &|real| {
+            crate::render::images::is_granted(from, real)
+        })
+    }
+
     /// Starts the provider `name` again (`app:restart`, or Retry).
     pub(super) fn restart(&mut self, name: &str) -> Result<(), Error> {
         self.latest.remove(name);
