@@ -33,6 +33,13 @@
 //! - `notices`: what the last actions came to, newest last, each `{ id,
 //!   level (success, error), title, body }`; each goes after a few seconds
 //!
+//! Any mod may send what only changes the view (`filter`, `query`, `sort`,
+//! `select`, `page`, `tab`, `dismiss`, `reconnect`); everything else (adding,
+//! removing, creating, reading .torrent files, moving from qBittorrent, the
+//! VPN guard's settings) only the mods named in provider.toml's `writers`.
+//! While the VPN guard's kill switch holds torrents stopped, what is added
+//! stays stopped and nothing starts.
+//!
 //! Messages, one key each: `filter = { kind = "status" | "category" | "tag"
 //! | "tracker", id }`; `query = "words"`; `sort = column` (again: the other
 //! way); `select = hash` (the same again, or nil: none); `tab = "general" |
@@ -46,7 +53,9 @@
 //! (0 skip, 1 normal, 6 high, 7 maximum) }`; `alt_speeds = true` (switch
 //! the alternative speed limits); `add = { links (magnets and URLs, one a
 //! line), files (paths of .torrent files), category, tags, stopped,
-//! skip_check, sequential }`.
+//! skip_check, sequential, save_path, cross_seed }` (a cross-seed is checked
+//! where its files are, stopped once checked, and started only when every
+//! piece is there).
 
 // keep-sorted start
 mod actions;
@@ -70,7 +79,7 @@ mod webapi;
 
 use {
     moonframe_core::Data,
-    moonframe_providers::{Handle, Native, to_json},
+    moonframe_providers::{Handle, Mods, Native, to_json},
     qbit::{Account, Client, Failure},
     serde_json::{Value, json},
     std::{
@@ -87,6 +96,17 @@ const RETRY: Duration = Duration::from_secs(5);
 const DETAILS: Duration = Duration::from_secs(2);
 /// How long a notice shows.
 const NOTICE: Duration = Duration::from_secs(6);
+/// The messages any mod may send: they change only what is shown.
+const VIEW_ONLY: &[&str] = &[
+    "dismiss",
+    "filter",
+    "page",
+    "query",
+    "reconnect",
+    "select",
+    "sort",
+    "tab",
+];
 
 pub fn native() -> Box<dyn Native> {
     Box::new(Provider::default())
@@ -122,9 +142,15 @@ struct Provider {
     rss_at: Option<Instant>,
     /// provider.toml's settings, for the qBittorrent a move comes from.
     settings: Value,
+    /// The mods that may change torrents and settings (`[settings]
+    /// writers`).
+    writers: Mods,
+    /// Cross-seeds being checked, and when each was added: started once
+    /// every piece is there.
+    cross_seeds: Vec<(String, Instant)>,
     /// qBittorrent's Web API, served by the native engine for *arr apps.
     #[cfg(feature = "native")]
-    web_api: Option<(std::sync::mpsc::Receiver<webapi::Call>, webapi::Gate)>,
+    web_api: Option<(webapi::Server, webapi::Gate)>,
 }
 
 impl Provider {
@@ -351,6 +377,7 @@ impl Provider {
 impl Native for Provider {
     fn start(&mut self, host: &Handle) -> Result<(), String> {
         let settings = to_json(host.settings());
+        self.writers = Mods::from_settings(host.settings(), "writers");
         let client = engine(&settings)?;
         #[cfg(feature = "native")]
         if matches!(client, Client::Native(_)) {
@@ -369,14 +396,19 @@ impl Native for Provider {
         self.refresh();
         self.guard_tick();
         self.seed_when_created();
+        self.finish_cross_seeds();
         self.read_rss();
         #[cfg(feature = "native")]
         self.answer_api();
         self.publish(host);
     }
 
-    fn receive(&mut self, host: &Handle, _from: &str, message: Data) {
+    fn receive(&mut self, host: &Handle, from: &str, message: Data) {
         let message = to_json(&message);
+        if !view_only(&message) && !self.writers.allows(from) {
+            tracing::warn!("torrent: {from} is not among the provider's writers");
+            return;
+        }
         if self.receive_tool(&message) {
             self.publish(host);
             return;
@@ -472,8 +504,9 @@ impl Provider {
             return;
         };
         match webapi::serve(port) {
-            Ok((calls, port)) => {
-                self.web_api = Some((calls, webapi::Gate {
+            Ok(server) => {
+                let port = server.port;
+                self.web_api = Some((server, webapi::Gate {
                     password,
                     port,
                     sessions: Vec::new(),
@@ -485,11 +518,12 @@ impl Provider {
 
     /// Answer what Sonarr, Radarr and the like asked since the last tick.
     fn answer_api(&mut self) {
-        let (Some((calls, gate)), Some(client)) = (&mut self.web_api, &mut self.client) else {
+        let holds = self.guard.as_ref().is_some_and(vpn::Guard::holds);
+        let (Some((server, gate)), Some(client)) = (&mut self.web_api, &mut self.client) else {
             return;
         };
-        while let Ok(call) = calls.try_recv() {
-            let answer = webapi::answer(client, gate, &call);
+        while let Ok(call) = server.calls.try_recv() {
+            let answer = webapi::answer(client, gate, &call, holds);
             let _ = call.reply.send(answer);
         }
     }
@@ -640,6 +674,54 @@ impl Provider {
         self.act(&actions::Action::Add(add));
     }
 
+    /// Start the cross-seeds whose check found every piece; say which
+    /// found other files (they stay stopped).
+    fn finish_cross_seeds(&mut self) {
+        if self.cross_seeds.is_empty() || !self.connected {
+            return;
+        }
+        let holds = self.guard.as_ref().is_some_and(vpn::Guard::holds);
+        let mut start = Vec::new();
+        let mut notices = Vec::new();
+        let data = &self.data;
+        self.cross_seeds
+            .retain(|(hash, since)| match tools::checked(data, hash, *since) {
+                tools::Checked::Waiting => true,
+                tools::Checked::Matched(_) if holds => true,
+                tools::Checked::Matched(name) => {
+                    start.push(hash.clone());
+                    notices.push((
+                        "success",
+                        format!("Cross-seeding {name}"),
+                        "Every piece is there".to_owned(),
+                    ));
+                    false
+                },
+                tools::Checked::Differs(name) => {
+                    notices.push((
+                        "error",
+                        format!("{name} was not cross-seeded"),
+                        "Its files differ from the ones there: it stays stopped".to_owned(),
+                    ));
+                    false
+                },
+                tools::Checked::Gone => false,
+            });
+        if !start.is_empty()
+            && let Some(client) = &mut self.client
+            && let Err(failure) = actions::run(client, self.api, &actions::Action::Start(start))
+        {
+            notices.push((
+                "error",
+                "A cross-seed did not start".to_owned(),
+                failure.to_string(),
+            ));
+        }
+        for (level, title, body) in notices {
+            self.notify(level, title, body);
+        }
+    }
+
     /// Let the VPN guard watch, bind, stop or start, and tell what it did.
     fn guard_tick(&mut self) {
         if !self.connected {
@@ -668,10 +750,42 @@ impl Provider {
 
     /// Run an action against qBittorrent and say how it went.
     fn act(&mut self, action: &actions::Action) {
+        // The kill switch holds: what is added stays stopped, nothing starts.
+        let holds = self.guard.as_ref().is_some_and(vpn::Guard::holds);
+        let held;
+        let action = match action {
+            actions::Action::Start(_) if holds => {
+                self.notify(
+                    "error",
+                    "The VPN is down".to_owned(),
+                    "Torrents stay stopped until it is back".to_owned(),
+                );
+                return;
+            },
+            actions::Action::Add(add) if holds && (!add.stopped || add.cross_seed) => {
+                held = actions::Action::Add(actions::Add {
+                    stopped: true,
+                    cross_seed: false,
+                    ..add.clone()
+                });
+                &held
+            },
+            _ => action,
+        };
         let result = match &mut self.client {
             Some(client) if self.connected => actions::run(client, self.api, action),
             _ => Err(Failure::Network("not connected".to_owned())),
         };
+        if let (Ok(_), actions::Action::Add(add)) = (&result, action)
+            && add.cross_seed
+        {
+            let now = Instant::now();
+            self.cross_seeds.extend(
+                tools::hashes(&add.files)
+                    .into_iter()
+                    .map(|hash| (hash, now)),
+            );
+        }
         let (level, title, body) = match result {
             Ok(done) => ("success", done, self.subject(action)),
             Err(failure) => ("error", "That didn't work".to_owned(), failure.to_string()),
@@ -719,6 +833,13 @@ impl Provider {
             [first, rest @ ..] => format!("{first} and {} more", rest.len()),
         }
     }
+}
+
+/// Whether a message only changes what is shown.
+fn view_only(message: &Value) -> bool {
+    message
+        .as_object()
+        .is_some_and(|keys| keys.keys().all(|key| VIEW_ONLY.contains(&key.as_str())))
 }
 
 /// The engine the settings choose: `engine = "native"` (or

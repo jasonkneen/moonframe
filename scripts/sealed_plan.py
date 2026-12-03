@@ -42,6 +42,7 @@ FEATURES = set(NATIVES.values()) | {
     "syntax",
     "terminal",
     "tokio",
+    "torrent-native",
     "updates",
     "video",
     "wasm",

@@ -290,8 +290,9 @@ fn the_native_engine_serves_qbittorrents_web_api() {
     )
     .unwrap();
     let mut provider = start(&root);
-    let (calls, port) = crate::webapi::serve(0).unwrap();
-    provider.web_api = Some((calls, crate::webapi::Gate {
+    let server = crate::webapi::serve(0).unwrap();
+    let port = server.port;
+    provider.web_api = Some((server, crate::webapi::Gate {
         password: "secret".to_owned(),
         port,
         sessions: Vec::new(),
@@ -407,4 +408,25 @@ fn the_native_engine_serves_qbittorrents_web_api() {
     arr.join().unwrap();
     drop(provider);
     let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_category_stays_under_the_default_folder() {
+    use crate::native::category_name_ok;
+    for good in ["tv", "tv/hd", "Linux ISOs", "a.b"] {
+        assert!(category_name_ok(good), "{good}");
+    }
+    for bad in [
+        "",
+        "/etc",
+        "../up",
+        "tv/../../x",
+        "tv//hd",
+        ".",
+        "C:\\x",
+        "a\\b",
+        "tv/",
+    ] {
+        assert!(!category_name_ok(bad), "{bad}");
+    }
 }

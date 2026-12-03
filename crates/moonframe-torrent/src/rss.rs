@@ -129,7 +129,10 @@ pub(crate) fn rule_definition(rule: &Value) -> Map<String, Value> {
         "useRegex".to_owned(),
         json!(rule.get("regex").and_then(Value::as_bool).unwrap_or(false)),
     );
-    definition.insert("episodeFilter".to_owned(), json!(text("episodes")));
+    // Only when the page sends it: an editor without the field keeps it.
+    if rule.get("episodes").is_some() {
+        definition.insert("episodeFilter".to_owned(), json!(text("episodes")));
+    }
     definition.insert(
         "affectedFeeds".to_owned(),
         rule.get("feeds").cloned().unwrap_or(json!([])),
@@ -186,7 +189,24 @@ pub(crate) fn act(client: &mut Client, message: &Value) -> Option<Result<String,
         if name.trim().is_empty() {
             return Some(Err(Failure::Body("give the rule a name".to_owned())));
         }
-        let definition = Value::Object(rule_definition(rule)).to_string();
+        // Over the rule as it is, so what the page does not edit (episodes,
+        // save path, smart filter) stays.
+        let mut definition = client
+            .get_json("rss/rules")
+            .ok()
+            .and_then(|rules| rules.get(name.trim()).and_then(Value::as_object).cloned())
+            .unwrap_or_default();
+        for (key, value) in rule_definition(rule) {
+            match (definition.get_mut(&key), value) {
+                (Some(Value::Object(old)), Value::Object(new)) if key == "torrentParams" => {
+                    old.extend(new);
+                },
+                (_, value) => {
+                    definition.insert(key, value);
+                },
+            }
+        }
+        let definition = Value::Object(definition).to_string();
         client
             .post_form("rss/setRule", &[
                 ("ruleName", name.trim()),

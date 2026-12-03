@@ -89,10 +89,16 @@ return mod {
 			return loading { block = true, text = "Connecting to qBittorrent…", detail = engine.url }
 		end
 		if torrent.total == 0 then
-			return empty_state {
-				icon = "inbox",
-				title = "No torrents yet",
-				message = "Torrents you add in qBittorrent show here.",
+			-- Still a drop target: the first torrent can be dropped here.
+			return ui.column {
+				grow = true,
+				gap = "none",
+				drop = "dropped",
+				empty_state {
+					icon = "inbox",
+					title = "No torrents yet",
+					message = "Drop .torrent files here, or choose Add.",
+				},
 			}
 		end
 		local rows: { any } = {}

@@ -46,6 +46,8 @@ const LOOK: Duration = Duration::from_secs(3);
 const RENEW: Duration = Duration::from_secs(45);
 /// How often the leak check runs while protected.
 const LEAK: Duration = Duration::from_secs(30 * 60);
+/// How soon a leak check that could not finish is tried again.
+const LEAK_RETRY: Duration = Duration::from_secs(60);
 
 /// Interface names VPN apps use: WireGuard and OpenVPN show as utun on
 /// macOS, wg0 and tun0 on Linux.
@@ -109,6 +111,9 @@ pub(crate) struct Guard {
     port_error: Option<String>,
     leak: Leak,
     leak_due: bool,
+    /// The last check that finished found a leak: torrents stay stopped
+    /// until one finds none, not merely until one fails to finish.
+    leaked: bool,
     /// The SOCKS5 proxy answered the last time it was tried.
     proxy_up: bool,
     state: &'static str,
@@ -119,7 +124,11 @@ impl Guard {
     pub(crate) fn new(file: PathBuf, url: &str) -> Self {
         let rest = url.split("://").nth(1).unwrap_or(url);
         let host = rest.split(['/', ':']).next().unwrap_or("");
-        let local = rest.starts_with("[::1]") || host == "localhost" || host.starts_with("127.");
+        // Riptide's own engine ("native") runs in this process.
+        let local = url == "native"
+            || rest.starts_with("[::1]")
+            || host == "localhost"
+            || host.starts_with("127.");
         Self {
             config: Config::load(&file),
             file,
@@ -133,10 +142,18 @@ impl Guard {
             port_error: None,
             leak: Leak::default(),
             leak_due: true,
+            leaked: false,
             proxy_up: false,
             state: "off",
             since: Instant::now(),
         }
+    }
+
+    /// Whether torrents must not start now: the kill switch is on and the
+    /// guard has not seen the VPN carry them (down, leaking, not bound
+    /// yet, or not looked yet).
+    pub(crate) fn holds(&self) -> bool {
+        self.config.enabled && self.config.kill_switch && self.state != "protected"
     }
 
     /// A message from a mod: `vpn = { enabled?, interface?, kill_switch?,
@@ -201,14 +218,23 @@ impl Guard {
             if !socks {
                 self.forward(address);
             }
-            if looked && let Err(failure) = self.bind(client) {
-                tracing::debug!("vpn guard: binding: {failure}");
+            if looked {
+                // Only a binding made now counts: settings change, and
+                // qBittorrent can lose its own.
+                self.bound = false;
+                if let Err(failure) = self.bind(client) {
+                    tracing::debug!("vpn guard: binding: {failure}");
+                }
             }
-            if self.leak_due || self.leak.at.is_some_and(|at| at.elapsed() >= LEAK) {
+            let again = if self.leak.error.is_some() {
+                LEAK_RETRY
+            } else {
+                LEAK
+            };
+            if self.leak_due || self.leak.at.is_some_and(|at| at.elapsed() >= again) {
                 self.check_leak(data);
             }
-            let leaking = self.leak.verdict.as_deref() == Some("leak");
-            if leaking && self.config.kill_switch {
+            if self.leaked && self.config.kill_switch {
                 notice = self.stop_all(client, data, api, "Leak: trackers see your own address");
                 self.set_state("leak");
             } else {
@@ -220,9 +246,11 @@ impl Guard {
                 });
             }
         } else if self.config.kill_switch {
+            self.bound = false;
             notice = self.stop_all(client, data, api, "The VPN is down");
             self.set_state("blocked");
         } else {
+            self.bound = false;
             self.set_state("exposed");
         }
         notice
@@ -320,6 +348,9 @@ impl Guard {
                 "proxy_peer_connections": true,
                 "proxy_bittorrent": true,
                 "proxy_hostname_lookup": true,
+                // The interface route's binding goes: the proxy carries it.
+                "current_network_interface": "",
+                "current_interface_address": "",
                 "upnp": false,
                 "lsd": false,
             })
@@ -335,6 +366,18 @@ impl Guard {
             })
         };
         let preferences = client.get_json("app/preferences")?;
+        if self.config.route != "socks" {
+            // The SOCKS5 route's proxy goes: the interface carries it.
+            // qBittorrent 4.6 and later name the type; earlier ones number
+            // it (2 and 4 are SOCKS5).
+            match preferences.get("proxy_type") {
+                Some(Value::String(kind)) if kind == "SOCKS5" => want["proxy_type"] = json!("None"),
+                Some(Value::Number(kind)) if matches!(kind.as_i64(), Some(2 | 4)) => {
+                    want["proxy_type"] = json!(-1);
+                },
+                _ => {},
+            }
+        }
         if let Some(port) = self.port() {
             want["listen_port"] = json!(port);
             want["random_port"] = json!(false);
@@ -394,9 +437,14 @@ impl Guard {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned();
-        let (own, error) = match leak::public_address() {
-            Ok(address) => (address, None),
-            Err(problem) => (String::new(), Some(problem)),
+        // Until a tracker has said, there is nothing to compare.
+        let (own, error) = if trackers_see.is_empty() {
+            (String::new(), None)
+        } else {
+            match leak::public_address() {
+                Ok(address) => (address, None),
+                Err(problem) => (String::new(), Some(problem)),
+            }
         };
         let default = if self.local {
             leak::default_interface()
@@ -415,6 +463,12 @@ impl Guard {
             leak::Verdict::Leak => "leak",
             leak::Verdict::Unknown => "unknown",
         };
+        // Fail closed: only a check that finishes clears a leak.
+        match verdict {
+            "leak" => self.leaked = true,
+            "safe" | "full-tunnel" => self.leaked = false,
+            _ => {},
+        }
         self.leak = Leak {
             trackers_see,
             own,
@@ -556,6 +610,12 @@ impl Guard {
             },
         })
     }
+}
+
+/// The interface this computer's default route leaves by.
+#[cfg(feature = "native")]
+pub(crate) fn default_route() -> Option<String> {
+    leak::default_interface()
 }
 
 /// Whether a SOCKS5 proxy at `host:port` takes a connection within a

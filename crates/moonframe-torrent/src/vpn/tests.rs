@@ -360,3 +360,34 @@ fn live_socks_route() {
     assert_eq!(guard.state, "blocked", "the proxy stopped answering");
     let _ = std::fs::remove_dir_all(folder);
 }
+
+#[test]
+fn the_guard_holds_until_it_sees_the_vpn_carry_torrents() {
+    let file = env::temp_dir().join(format!("riptide-holds-{}.json", std::process::id()));
+    let mut guard = Guard::new(file.clone(), "native");
+    assert!(guard.local, "Riptide's own engine runs on this computer");
+    guard.config.enabled = true;
+    guard.config.kill_switch = true;
+    assert!(guard.holds(), "not looked yet");
+    guard.state = "protected";
+    assert!(!guard.holds());
+    for state in ["binding", "blocked", "leak"] {
+        guard.state = state;
+        assert!(guard.holds(), "{state}");
+    }
+    guard.config.kill_switch = false;
+    assert!(!guard.holds(), "without the kill switch nothing is held");
+    let _ = std::fs::remove_file(file);
+}
+
+#[test]
+fn a_leak_check_that_cannot_finish_does_not_clear_a_leak() {
+    let file = env::temp_dir().join(format!("riptide-leaked-{}.json", std::process::id()));
+    let mut guard = Guard::new(file.clone(), "http://127.0.0.1:8080");
+    guard.leaked = true;
+    // No address from the trackers yet: the check finds nothing either way.
+    guard.check_leak(&Maindata::default());
+    assert_eq!(guard.leak.verdict.as_deref(), Some("unknown"));
+    assert!(guard.leaked, "an unknown verdict keeps torrents held");
+    let _ = std::fs::remove_file(file);
+}

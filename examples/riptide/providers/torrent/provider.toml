@@ -25,3 +25,7 @@ kind     = "native"
 [settings]
 url      = "http://localhost:8080"
 username = "admin"
+# The mods that may add, remove, start, stop, create and move torrents and
+# change the VPN guard; any mod may change only what is shown. `shell` is
+# the menus'.
+writers = ["details", "menubar", "rss", "shell", "statusbar", "toolbar", "torrents", "trackers"]

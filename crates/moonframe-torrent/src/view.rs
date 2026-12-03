@@ -175,6 +175,7 @@ fn matches_query(query: &str, name: &str) -> bool {
 pub(crate) fn sort(torrents: &mut [&Torrent], key: &str, descending: bool) {
     torrents.sort_by(|a, b| {
         let order = match key {
+            "name" => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
             "size" => a.size.cmp(&b.size),
             "progress" => a.progress.total_cmp(&b.progress),
             "status" => a.look().0.cmp(b.look().0),

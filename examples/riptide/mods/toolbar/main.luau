@@ -5,8 +5,9 @@
 -- which warns when a private torrent could count as a hit and run. A
 -- .torrent added shows what it holds, and when the same files are already
 -- seeded under another tracker it offers to cross-seed them: added where
--- they are, with no check and nothing to download. It also owns the Create
--- dialog (riptide-create).
+-- they are, each .torrent at its own match's folder, checked first and
+-- started only when every piece is there, so nothing downloads over them.
+-- It also owns the Create dialog (riptide-create).
 
 local checkbox = use "checkbox"
 local chips = use "chips"
@@ -31,8 +32,9 @@ type State = {
 	category_open: boolean,
 	removing: boolean,
 	delete_files: boolean,
-	-- Cross-seeding: where the content already is.
-	save_path: string,
+	-- Cross-seeding: where each picked .torrent's content already is, by
+	-- the .torrent's path.
+	cross: { [string]: string },
 	-- The Create dialog.
 	creating: boolean,
 	create: {
@@ -55,7 +57,7 @@ local function fresh_add(state: State)
 	state.sequential = false
 	state.skip_check = false
 	state.category_open = false
-	state.save_path = ""
+	state.cross = {}
 end
 
 local function fresh_create(state: State)
@@ -109,9 +111,9 @@ local function preview(state: State, path: string, index: number, info: any)
 	for _, match in info.matches or {} do
 		table.insert(offers, checkbox {
 			label = `Cross-seed from {match.name}{match.tracker ~= "" and " on " .. match.tracker or ""}`,
-			description = `Seed from {match.save_path} at once: same files, no download, no check`,
-			checked = state.save_path == match.save_path,
-			msg = { cross = match.save_path },
+			description = `Seed from {match.save_path}: its files are checked first, and nothing downloads`,
+			checked = state.cross[path] == match.save_path,
+			msg = { cross = match.save_path, path = path },
 		})
 	end
 	return ui.column(offers)
@@ -301,11 +303,14 @@ return mod<<State>> {
 				state.adding = state.adding or #state.files > 0
 				return state, { torrent { inspect = state.files } }
 			elseif msg.unpick then
+				local path = state.files[msg.unpick]
+				if path then
+					state.cross[path] = nil
+				end
 				table.remove(state.files, msg.unpick)
-				state.save_path = ""
 				return state, { torrent { inspect = state.files } }
-			elseif msg.cross then
-				state.save_path = if state.save_path == msg.cross then "" else msg.cross
+			elseif msg.cross and msg.path then
+				state.cross[msg.path] = if state.cross[msg.path] == msg.cross then nil else msg.cross
 			elseif msg.reply == "create-source" and msg.paths and msg.paths[1] then
 				state.create.source = msg.paths[1]
 			elseif msg.msg == "create-trackers" then
@@ -389,17 +394,40 @@ return mod<<State>> {
 			return state, { torrent { cancel_create = true } }
 		elseif msg == "add" then
 			state.adding = false
-			local add = {
-				links = state.links,
-				files = state.files,
-				category = state.category,
-				tags = state.tags,
-				stopped = not state.start,
-				skip_check = state.skip_check or state.save_path ~= "",
-				sequential = state.sequential,
-				save_path = state.save_path,
-			}
-			return state, { torrent { add = add } }
+			-- Each cross-seed on its own, at its own match's folder; the rest
+			-- together.
+			local plain = {}
+			local effects = {}
+			for _, path in state.files do
+				local folder = state.cross[path]
+				if folder then
+					table.insert(effects, torrent {
+						add = {
+							files = { path },
+							category = state.category,
+							tags = state.tags,
+							save_path = folder,
+							cross_seed = true,
+						},
+					})
+				else
+					table.insert(plain, path)
+				end
+			end
+			if #plain > 0 or string.find(state.links, "%S") then
+				table.insert(effects, 1, torrent {
+					add = {
+						links = state.links,
+						files = plain,
+						category = state.category,
+						tags = state.tags,
+						stopped = not state.start,
+						skip_check = state.skip_check,
+						sequential = state.sequential,
+					},
+				})
+			end
+			return state, effects
 		elseif msg == "remove" then
 			state.removing = true
 			state.delete_files = false

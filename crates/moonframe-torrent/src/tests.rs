@@ -449,15 +449,33 @@ fn a_failed_action_says_why_and_notices_go_when_dismissed() {
     );
 }
 
-/// Every action against a real qBittorrent, on one torrent it adds and
-/// removes again (Sintel's magnet). Same variables as `live_qbittorrent`.
+/// Every action against a real qBittorrent, on a torrent of its own: made
+/// here from a few random bytes, added stopped, and removed with its files
+/// at the end. Nothing else in that qBittorrent is touched. Same variables
+/// as `live_qbittorrent`.
 #[test]
 #[ignore = "needs a running qBittorrent"]
 fn live_actions() {
+    use crate::creator::{Job, Request};
     let _live = LIVE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    const SINTEL: &str = "08ada5a7a6183aae1e09d831df6748d566095a10";
+    let root = env::temp_dir().join(format!("riptide-live-actions-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let mut bytes = vec![0u8; 40_000];
+    fill_unique(&mut bytes);
+    std::fs::write(root.join("riptide-live-test.bin"), &bytes).unwrap();
+    let job = Job::start(Request {
+        source: root.join("riptide-live-test.bin"),
+        output: root.join("riptide-live-test.torrent"),
+        trackers: "http://127.0.0.1:9/announce".to_owned(),
+        ..Request::default()
+    });
+    while !job.progress().finished {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let ours = job.progress().hash.expect("the torrent's hash");
     let mut provider = Provider {
         client: Some(Client::new(account(&Value::Null))),
         ..Provider::default()
@@ -465,7 +483,7 @@ fn live_actions() {
     provider.refresh();
     assert!(provider.connected, "{:?}", provider.error);
     let run = |provider: &mut Provider, message: Value| {
-        let action = actions::parse(&message, Some(SINTEL)).unwrap();
+        let action = actions::parse(&message, Some(&ours)).unwrap();
         provider.act(&action);
         let notice = provider.notices.last().unwrap();
         assert_eq!(notice.level, "success", "{message}: {}", notice.body);
@@ -473,46 +491,42 @@ fn live_actions() {
         std::thread::sleep(Duration::from_millis(1800));
         provider.refresh();
     };
-    if !provider.data.torrents.contains_key(SINTEL) {
-        run(
-            &mut provider,
-            json!({ "add": {
-            "links": format!("magnet:?xt=urn:btih:{SINTEL}&dn=Sintel&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce"),
-            "category": "Open movies", "stopped": true,
+    run(
+        &mut provider,
+        json!({ "add": {
+            "files": [root.join("riptide-live-test.torrent").display().to_string()],
+            "category": "riptide-test", "stopped": true,
         } }),
-        );
-        assert!(provider.data.torrents.contains_key(SINTEL));
-    }
-    run(&mut provider, json!({ "stop": true }));
+    );
+    assert!(provider.data.torrents.contains_key(&ours));
     let state = |p: &Provider| {
-        p.data.torrents[SINTEL]["state"]
+        p.data.torrents[&ours]["state"]
             .as_str()
             .unwrap_or("")
             .to_owned()
     };
-    assert!(
-        state(&provider).starts_with("stopped") || state(&provider).starts_with("paused"),
-        "{}",
-        state(&provider)
-    );
     run(&mut provider, json!({ "start": true }));
     assert!(
         !state(&provider).starts_with("stopped"),
         "{}",
         state(&provider)
     );
+    run(&mut provider, json!({ "stop": true }));
+    assert!(
+        state(&provider).starts_with("stopped") || state(&provider).starts_with("paused"),
+        "{}",
+        state(&provider)
+    );
+    run(&mut provider, json!({ "set_category": { "category": "" } }));
+    assert_eq!(provider.data.torrents[&ours]["category"], "");
     run(
         &mut provider,
-        json!({ "set_category": { "category": "Linux ISOs" } }),
+        json!({ "set_category": { "category": "riptide-test" } }),
     );
-    assert_eq!(provider.data.torrents[SINTEL]["category"], "Linux ISOs");
-    run(
-        &mut provider,
-        json!({ "set_category": { "category": "Open movies" } }),
-    );
+    assert_eq!(provider.data.torrents[&ours]["category"], "riptide-test");
     run(&mut provider, json!({ "tags": { "add": "riptide-test" } }));
     assert!(
-        provider.data.torrents[SINTEL]["tags"]
+        provider.data.torrents[&ours]["tags"]
             .as_str()
             .unwrap()
             .contains("riptide-test")
@@ -522,31 +536,30 @@ fn live_actions() {
         json!({ "tags": { "remove": "riptide-test" } }),
     );
     run(&mut provider, json!({ "reannounce": true }));
-    // File priorities need metadata, which a magnet brings only once peers
-    // answer: use a torrent that has it.
-    let with_metadata = provider
-        .data
-        .torrents
-        .iter()
-        .find(|(_, fields)| fields["has_metadata"] == true)
-        .map(|(hash, _)| hash.clone())
-        .expect("a torrent with metadata");
     for priority in [6, 1] {
         run(
             &mut provider,
-            json!({ "file_priority": { "hash": with_metadata, "id": 0, "priority": priority } }),
+            json!({ "file_priority": { "id": 0, "priority": priority } }),
         );
     }
     run(&mut provider, json!({ "remove": { "files": true } }));
-    assert!(!provider.data.torrents.contains_key(SINTEL));
-    // Put it back as the other tests found it.
-    run(
-        &mut provider,
-        json!({ "add": {
-        "links": format!("magnet:?xt=urn:btih:{SINTEL}&dn=Sintel&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce"),
-        "category": "Open movies", "tags": "keep",
-    } }),
-    );
+    assert!(!provider.data.torrents.contains_key(&ours));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Bytes no other run made, without a dependency: the clock and the
+/// process, stirred.
+fn fill_unique(bytes: &mut [u8]) {
+    let mut state = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(1, |d| d.as_nanos())
+        ^ u128::from(std::process::id());
+    for byte in bytes {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        *byte = state.to_le_bytes()[8];
+    }
 }
 
 /// Adds the .torrent file at `RIPTIDE_TEST_TORRENT` through the multipart

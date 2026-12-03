@@ -21,6 +21,8 @@ type Rule = {
 	must_not: string,
 	regex: boolean,
 	category: string,
+	-- Not edited here, but kept: qBittorrent's episode filter.
+	episodes: string?,
 	feeds: { string },
 }
 
@@ -200,7 +202,7 @@ local function rules_column(state: State, rss: any, categories: { any })
 			title = "Download rules",
 			state.editing and rule_editor(state, rss, categories) or ui.column {
 				gap = "small",
-				#rows > 1 and ui.column(rows) or ui.text { "No rules: articles are only listed.", tone = "muted", size = "small" },
+				#rows > 0 and ui.column(rows) or ui.text { "No rules: articles are only listed.", tone = "muted", size = "small" },
 				ui.button { "New rule", icon = "plus", small = true, variant = "outline", msg = "rule-new" },
 			},
 		},
@@ -231,6 +233,7 @@ return mod<<State>> {
 					must_not = existing.must_not,
 					regex = existing.regex,
 					category = existing.category,
+					episodes = existing.episodes,
 					feeds = table.clone(existing.feeds or {}),
 				}
 			elseif rule and msg.msg == "rule-name" then

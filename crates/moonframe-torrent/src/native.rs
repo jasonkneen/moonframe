@@ -287,9 +287,11 @@ impl Native {
                 Ok(String::new())
             },
             "torrents/createCategory" => {
-                self.store
-                    .categories
-                    .insert(field("category"), field("savePath"));
+                let category = field("category");
+                if !category_name_ok(&category) {
+                    return Err(Failure::Refused(400, "not a category name".to_owned()));
+                }
+                self.store.categories.insert(category, field("savePath"));
                 self.store.save(&self.file);
                 Ok(String::new())
             },
@@ -354,16 +356,23 @@ impl Native {
             .filter(|t| !t.is_empty())
             .map(str::to_owned)
             .collect();
+        if !category.is_empty() && !category_name_ok(&category) {
+            return Err(Failure::Refused(400, "not a category name".to_owned()));
+        }
         // A new category gets a folder of its own under the default one.
         if !category.is_empty() && !self.store.categories.contains_key(&category) {
-            self.store.categories.insert(category.clone(), String::new());
+            self.store
+                .categories
+                .insert(category.clone(), String::new());
         }
         let save_path = match field("savepath") {
             path if !path.is_empty() => path,
             _ => self.store.folder(&category),
         };
-        let paused = field("stopped") == "true" || field("paused") == "true";
-        let skip = field("skip_checking") == "true";
+        // qBittorrent's `stopCondition=FilesChecked`: check, then stop.
+        let check_only = field("stopCondition") == "FilesChecked";
+        let paused = check_only || field("stopped") == "true" || field("paused") == "true";
+        let skip = !check_only && field("skip_checking") == "true";
         let sequential = field("sequentialDownload") == "true";
         let mut added = Vec::new();
         for link in field("urls")
@@ -374,7 +383,7 @@ impl Native {
             let hash = if link.to_ascii_lowercase().starts_with("magnet:") {
                 self.engine.add_magnet(link, &save_path, paused)
             } else {
-                download(link).and_then(|bytes| {
+                self.download(link).and_then(|bytes| {
                     self.engine
                         .add_torrent(&bytes, &save_path, paused, skip, sequential)
                 })
@@ -387,6 +396,11 @@ impl Native {
                 .add_torrent(bytes, &save_path, paused, skip, sequential)
                 .map_err(|problem| Failure::Refused(415, problem))?;
             added.push(hash);
+        }
+        if check_only {
+            for hash in &added {
+                self.engine.check_then_stop(hash);
+            }
         }
         self.store.tags.extend(tags.iter().cloned());
         for hash in &added {
@@ -459,6 +473,8 @@ impl Native {
                 "use_alt_speed_limits": self.store.alt_speeds,
                 "total_peer_connections": peers,
                 "global_ratio": global_ratio(&statuses),
+                // What trackers said they saw us at, for the leak check.
+                "last_external_address_v4": self.engine.external_address(),
             },
         })
     }
@@ -784,7 +800,38 @@ fn free_space(path: &Path) -> i64 {
         })
 }
 
-/// A .torrent from a URL.
+/// Whether a category name stays a folder under the default one: not
+/// absolute, and no `..` (`tv/hd` is a subcategory, as in qBittorrent).
+pub(crate) fn category_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(['/', '\\'])
+        && !name.contains(['\\', '\0', ':'])
+        && name
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+impl Native {
+    /// A .torrent from a URL, only by a route the VPN carries: the request
+    /// leaves by the default route, so with the session bound to a VPN
+    /// interface that must be the default route too (a full tunnel), and
+    /// behind a SOCKS5 proxy it is refused (the tracker's site would see
+    /// this computer's own address).
+    fn download(&self, url: &str) -> Result<Vec<u8>, String> {
+        let refused = "Riptide fetches .torrent links only when the VPN carries all traffic: add the file or a magnet link instead";
+        if !self.store.proxy.is_empty() {
+            return Err(refused.to_owned());
+        }
+        if !self.store.interface.is_empty()
+            && crate::vpn::default_route().as_deref() != Some(self.store.interface.as_str())
+        {
+            return Err(refused.to_owned());
+        }
+        download(url)
+    }
+}
+
+/// A .torrent from a URL, by the default route.
 fn download(url: &str) -> Result<Vec<u8>, String> {
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(20)))

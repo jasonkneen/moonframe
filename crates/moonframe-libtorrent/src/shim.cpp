@@ -170,6 +170,7 @@ rust::String Session::add_torrent(rust::Slice<const uint8_t> bytes, rust::Str sa
 bool Session::remove(rust::Str hash, bool delete_files) {
     lt::torrent_handle h = find(hash);
     if (!h.is_valid()) return false;
+    removed_.insert(std::string(hash));
     session_->remove_torrent(h, delete_files ? lt::session::delete_files : lt::remove_flags_t{});
     if (!state_dir_.empty()) {
         std::error_code ec;
@@ -210,9 +211,24 @@ bool Session::recheck(rust::Str hash) {
     return true;
 }
 
+bool Session::check_then_stop(rust::Str hash) {
+    lt::torrent_handle h = find(hash);
+    if (!h.is_valid()) return false;
+    // Upload mode: no piece is asked for while it runs to be checked, even
+    // when libtorrent finds no file and skips straight past the check.
+    h.unset_flags(lt::torrent_flags::auto_managed);
+    h.set_flags(lt::torrent_flags::upload_mode | lt::torrent_flags::stop_when_ready);
+    check_only_.insert(std::string(hash));
+    h.force_recheck();
+    h.resume();
+    return true;
+}
+
 bool Session::set_file_priority(rust::Str hash, int32_t index, int32_t priority) {
     lt::torrent_handle h = find(hash);
-    if (!h.is_valid() || !h.status().has_metadata) return false;
+    if (!h.is_valid()) return false;
+    auto info = h.torrent_file();
+    if (!info || index < 0 || index >= info->num_files() || priority < 0 || priority > 7) return false;
     h.file_priority(lt::file_index_t(index), lt::download_priority_t(std::uint8_t(priority)));
     return true;
 }
@@ -344,8 +360,10 @@ rust::Vec<PeerInfo> Session::peers(rust::Str hash) const {
 
 void Session::write_resume(lt::add_torrent_params const& params) {
     if (state_dir_.empty()) return;
+    std::string hash = best_hash(params.info_hashes);
+    if (removed_.count(hash)) return;
     std::vector<char> buffer = lt::write_resume_data_buf(params);
-    std::string name = best_hash(params.info_hashes) + ".fastresume";
+    std::string name = hash + ".fastresume";
     fs::path final_path = fs::path(state_dir_) / name;
     fs::path temporary = final_path;
     temporary += ".tmp";
@@ -384,6 +402,16 @@ rust::Vec<rust::String> Session::poll() {
             listen_error_.clear();
         } else if (auto* added = lt::alert_cast<lt::add_torrent_alert>(a)) {
             if (added->error) problems.push_back(rust::String(added->message()));
+            else removed_.erase(best_hash(added->handle.info_hashes()));
+        } else if (auto* checked = lt::alert_cast<lt::torrent_checked_alert>(a)) {
+            std::string hash = best_hash(checked->handle.info_hashes());
+            if (check_only_.erase(hash)) {
+                checked->handle.pause(lt::torrent_handle::graceful_pause);
+                checked->handle.unset_flags(lt::torrent_flags::upload_mode | lt::torrent_flags::stop_when_ready);
+                checked->handle.save_resume_data(lt::torrent_handle::save_info_dict);
+            }
+        } else if (auto* external = lt::alert_cast<lt::external_ip_alert>(a)) {
+            if (external->external_address.is_v4()) external_v4_ = external->external_address.to_string();
         } else if (auto* error = lt::alert_cast<lt::torrent_error_alert>(a)) {
             problems.push_back(rust::String(error->message()));
         }
@@ -423,6 +451,10 @@ void Session::save_all() {
 
 rust::String Session::listen_error() const {
     return rust::String(listen_error_);
+}
+
+rust::String Session::external_address() const {
+    return rust::String(external_v4_);
 }
 
 std::unique_ptr<Session> new_session(Settings const& settings) {

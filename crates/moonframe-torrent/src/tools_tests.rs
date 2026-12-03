@@ -272,3 +272,58 @@ fn live_rss() {
             .all(|r| r["name"] != "Riptide test rule")
     );
 }
+
+#[test]
+fn a_cross_seed_starts_only_once_checked_whole() {
+    use {
+        crate::tools::{Checked, checked},
+        std::time::Instant,
+    };
+    let mut data = crate::sync::Maindata::default();
+    let now = Instant::now();
+    assert_eq!(checked(&data, "aa", now), Checked::Waiting, "not added yet");
+    let set = |data: &mut crate::sync::Maindata, state: &str, progress: f64| {
+        data.apply(
+            &serde_json::json!({ "rid": 1, "full_update": true, "torrents": {
+            "aa": { "name": "Show", "state": state, "progress": progress },
+        } }),
+        );
+    };
+    set(&mut data, "checkingUP", 0.5);
+    assert_eq!(checked(&data, "aa", now), Checked::Waiting);
+    set(&mut data, "stoppedUP", 1.0);
+    assert_eq!(
+        checked(&data, "aa", now),
+        Checked::Matched("Show".to_owned())
+    );
+    set(&mut data, "stoppedDL", 0.4);
+    assert_eq!(
+        checked(&data, "aa", now),
+        Checked::Waiting,
+        "its check may be queued"
+    );
+    let earlier = now.checked_sub(Duration::from_secs(30)).unwrap();
+    assert_eq!(
+        checked(&data, "aa", earlier),
+        Checked::Differs("Show".to_owned())
+    );
+}
+
+#[test]
+fn only_mods_among_the_writers_change_torrents() {
+    use serde_json::json;
+    assert!(crate::view_only(&json!({ "select": "aa" })));
+    assert!(crate::view_only(
+        &json!({ "filter": { "kind": "status", "id": "all" }, "query": "x" })
+    ));
+    for message in [
+        json!({ "add": { "links": "magnet:?xt=urn:btih:aa" } }),
+        json!({ "remove": { "files": true } }),
+        json!({ "vpn": { "enabled": false } }),
+        json!({ "inspect": ["/etc/passwd"] }),
+        json!({ "select": "aa", "start": true }),
+        json!("start"),
+    ] {
+        assert!(!crate::view_only(&message), "{message}");
+    }
+}

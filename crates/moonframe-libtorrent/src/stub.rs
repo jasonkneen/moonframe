@@ -38,6 +38,10 @@ impl Engine {
         Err(MISSING.to_owned())
     }
 
+    pub fn check_then_stop(&mut self, _hash: &str) -> bool {
+        false
+    }
+
     pub fn remove(&mut self, _hash: &str, _delete_files: bool) -> bool {
         false
     }
@@ -85,6 +89,10 @@ impl Engine {
     pub fn save_changed(&mut self) {}
 
     pub fn listen_error(&self) -> String {
+        String::new()
+    }
+
+    pub fn external_address(&self) -> String {
         String::new()
     }
 }

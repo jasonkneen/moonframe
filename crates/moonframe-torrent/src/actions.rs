@@ -57,6 +57,10 @@ pub(crate) struct Add {
     /// Where the content already is (a cross-seed); empty: the category's
     /// folder, or qBittorrent's own.
     pub save_path: String,
+    /// A cross-seed: its files are checked, and it stops once checked, so
+    /// nothing downloads over the other torrent's files; the provider
+    /// starts it when every piece is there.
+    pub cross_seed: bool,
 }
 
 /// The action a mod's message asks for, if any. `selected` stands in when
@@ -183,6 +187,10 @@ pub(crate) fn parse(message: &Value, selected: Option<&str>) -> Option<Action> {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned(),
+            cross_seed: value
+                .get("cross_seed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         })
     } else if message.contains_key("alt_speeds") {
         Action::ToggleAltSpeeds
@@ -346,10 +354,14 @@ fn add_torrents(client: &mut Client, api: Api, add: &Add) -> Result<String, Fail
         }
     };
     let mut fields: Vec<(&str, &str)> = vec![
-        (stopped_key, flag(add.stopped)),
-        ("skip_checking", flag(add.skip_check)),
+        (stopped_key, flag(add.stopped && !add.cross_seed)),
+        ("skip_checking", flag(add.skip_check && !add.cross_seed)),
         ("sequentialDownload", flag(add.sequential)),
     ];
+    if add.cross_seed {
+        // Checked, then stopped (qBittorrent 4.5 and later; Riptide's own).
+        fields.push(("stopCondition", "FilesChecked"));
+    }
     if !links.is_empty() {
         fields.push(("urls", &links));
     }

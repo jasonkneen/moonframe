@@ -130,6 +130,10 @@ fn the_engine_adds_seeds_lists_and_resumes() {
         .iter()
         .any(|s| s.hash == hash && s.paused)));
     assert!(engine.set_file_priority(&hash, 0, 7));
+    // A file it does not have, or a priority libtorrent does not know.
+    assert!(!engine.set_file_priority(&hash, 1, 7));
+    assert!(!engine.set_file_priority(&hash, -1, 7));
+    assert!(!engine.set_file_priority(&hash, 0, 8));
     assert!(wait_for(&mut engine, |e| e
         .files(&hash)
         .first()
@@ -138,6 +142,7 @@ fn the_engine_adds_seeds_lists_and_resumes() {
     assert!(wait_for(&mut engine, |_| state
         .join(format!("{hash}.fastresume"))
         .exists()));
+    #[allow(clippy::drop_non_drop)] // the stub build's engine holds nothing
     drop(engine);
 
     // Started again from its fast-resume data: both come back, as they were.
@@ -157,4 +162,68 @@ fn the_engine_adds_seeds_lists_and_resumes() {
         "removing keeps the files"
     );
     let _ = fs::remove_dir_all(root);
+}
+
+/// A cross-seed: added stopped, its files checked, then stopped again
+/// before anything downloads, whole when they match and short when not.
+#[test]
+fn a_cross_seed_is_checked_then_stopped() {
+    if !available() {
+        eprintln!("no libtorrent in this build: skipped");
+        return;
+    }
+    let root = env::temp_dir().join(format!("riptide-cross-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let data_dir = root.join("data");
+    fs::create_dir_all(&data_dir).unwrap();
+    let content: Vec<u8> = (0..70_000u32).map(|i| (i % 241) as u8).collect();
+    fs::write(data_dir.join("there.bin"), &content).unwrap();
+    let mut engine = Engine::new(&settings(&root.join("state"))).unwrap();
+    let folder = data_dir.display().to_string();
+
+    let there = engine
+        .add_torrent(
+            &torrent("there.bin", &content, true),
+            &folder,
+            true,
+            false,
+            false,
+        )
+        .unwrap();
+    let missing = engine
+        .add_torrent(
+            &torrent("missing.bin", &content, true),
+            &folder,
+            true,
+            false,
+            false,
+        )
+        .unwrap();
+    assert!(engine.check_then_stop(&there));
+    assert!(engine.check_then_stop(&missing));
+    assert!(!engine.check_then_stop("0000000000000000000000000000000000000000"));
+    let checked = |e: &Engine, hash: &str| {
+        e.statuses()
+            .into_iter()
+            .find(|s| s.hash == hash)
+            .filter(|s| s.paused && !matches!(s.state, 1 | 7))
+    };
+    assert!(wait_for(&mut engine, |e| checked(e, &there)
+        .is_some_and(|s| s.progress >= 1.0)));
+    let found = wait_for(&mut engine, |e| checked(e, &missing).is_some());
+    assert!(
+        found,
+        "{:?}",
+        engine.statuses().into_iter().find(|s| s.hash == missing)
+    );
+    let status = checked(&engine, &missing).unwrap();
+    assert!(
+        status.progress < 1.0 && status.total_done == 0,
+        "{status:?}"
+    );
+    assert!(
+        !data_dir.join("missing.bin").exists()
+            || fs::metadata(data_dir.join("missing.bin")).unwrap().len() == 0
+    );
+    let _ = fs::remove_dir_all(&root);
 }

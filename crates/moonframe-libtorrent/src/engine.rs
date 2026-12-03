@@ -72,6 +72,14 @@ impl Engine {
             .map_err(|e| e.to_string())
     }
 
+    /// Start a stopped torrent only to check its files: it stops again once
+    /// checked, before anything downloads.
+    pub fn check_then_stop(&mut self, hash: &str) -> bool {
+        self.session
+            .as_mut()
+            .is_some_and(|s| s.check_then_stop(hash))
+    }
+
     pub fn remove(&mut self, hash: &str, delete_files: bool) -> bool {
         self.session
             .as_mut()
@@ -210,6 +218,15 @@ impl Engine {
         self.session
             .as_ref()
             .map(|s| s.listen_error())
+            .unwrap_or_default()
+    }
+
+    /// The IPv4 address trackers last said they saw this session at; empty
+    /// until one has.
+    pub fn external_address(&self) -> String {
+        self.session
+            .as_ref()
+            .map(|s| s.external_address())
             .unwrap_or_default()
     }
 }

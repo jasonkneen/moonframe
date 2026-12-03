@@ -104,6 +104,7 @@ pub(crate) mod ffi {
         fn resume(self: Pin<&mut Session>, hash: &str) -> bool;
         fn reannounce(self: Pin<&mut Session>, hash: &str) -> bool;
         fn recheck(self: Pin<&mut Session>, hash: &str) -> bool;
+        fn check_then_stop(self: Pin<&mut Session>, hash: &str) -> bool;
         fn set_file_priority(
             self: Pin<&mut Session>,
             hash: &str,
@@ -117,6 +118,7 @@ pub(crate) mod ffi {
         fn poll(self: Pin<&mut Session>) -> Vec<String>;
         fn save_changed(self: Pin<&mut Session>);
         fn listen_error(self: &Session) -> String;
+        fn external_address(self: &Session) -> String;
     }
 }
 

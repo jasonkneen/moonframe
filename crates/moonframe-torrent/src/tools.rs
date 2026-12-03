@@ -9,8 +9,73 @@ use {
         sync::Maindata,
     },
     serde_json::{Value, json},
-    std::{fs, path::PathBuf},
+    std::{
+        fs,
+        path::PathBuf,
+        time::{Duration, Instant},
+    },
 };
+
+/// How long a cross-seed may sit stopped short of every piece before its
+/// check counts as done: a check can wait in a queue for a moment.
+const CHECK_GRACE: Duration = Duration::from_secs(10);
+/// How long a cross-seed is watched at most.
+const CHECK_LIMIT: Duration = Duration::from_secs(60 * 60);
+
+/// What became of a cross-seed added to be checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Checked {
+    /// Not added yet, or still checking.
+    Waiting,
+    /// Checked and stopped with every piece there: start it. Its name.
+    Matched(String),
+    /// Checked and stopped short: its files are not these. Its name.
+    Differs(String),
+    /// Gone, or watched too long.
+    Gone,
+}
+
+/// Where the cross-seed `hash`, added at `since`, stands.
+pub(crate) fn checked(data: &Maindata, hash: &str, since: Instant) -> Checked {
+    let Some(fields) = data.torrents.get(hash) else {
+        return if since.elapsed() > Duration::from_secs(60) {
+            Checked::Gone
+        } else {
+            Checked::Waiting
+        };
+    };
+    if since.elapsed() > CHECK_LIMIT {
+        return Checked::Gone;
+    }
+    let text = |key: &str| fields.get(key).and_then(Value::as_str).unwrap_or("");
+    let state = text("state");
+    let name = text("name").to_owned();
+    if !(state.starts_with("stopped") || state.starts_with("paused")) {
+        return Checked::Waiting;
+    }
+    let progress = fields
+        .get("progress")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    if progress >= 1.0 {
+        Checked::Matched(name)
+    } else if since.elapsed() >= CHECK_GRACE {
+        Checked::Differs(name)
+    } else {
+        Checked::Waiting
+    }
+}
+
+/// The info hashes of the .torrent files at `paths`, those that read.
+pub(crate) fn hashes(paths: &[String]) -> Vec<String> {
+    paths
+        .iter()
+        .filter_map(|path| fs::read(path).ok())
+        .filter_map(|bytes| metainfo::read(&bytes).ok())
+        .map(|info| info.hash)
+        .filter(|hash| !hash.is_empty())
+        .collect()
+}
 
 /// What each .torrent file holds, and which seeded torrents have the same
 /// content: same name and size, from another tracker. Adding it at that

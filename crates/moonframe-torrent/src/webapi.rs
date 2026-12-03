@@ -17,13 +17,21 @@
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
     thread,
     time::Duration,
 };
 
 /// The largest request read: a .torrent or a few.
 const BODY: usize = 32 * 1024 * 1024;
+/// The most bytes the request line and headers may take together.
+const HEAD: u64 = 64 * 1024;
+/// The most requests read at once; more are turned away.
+const CONNECTIONS: usize = 16;
 
 /// One request, for the provider to answer.
 pub(crate) struct Call {
@@ -59,25 +67,74 @@ impl Answer {
     }
 }
 
-/// Listen on `127.0.0.1:port`; calls come out of the receiver. Returns the
-/// port bound (useful with 0) too.
-pub(crate) fn serve(port: u16) -> Result<(Receiver<Call>, u16), String> {
+/// The listening socket's thread: it stops, and frees the port, when this
+/// is dropped with the provider.
+pub(crate) struct Server {
+    pub calls: Receiver<Call>,
+    pub port: u16,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // Wake the thread waiting in accept, so it sees the flag.
+        let _ = TcpStream::connect_timeout(
+            &SocketAddrV4::new(Ipv4Addr::LOCALHOST, self.port).into(),
+            Duration::from_secs(1),
+        );
+    }
+}
+
+/// One request being read: counts against [`CONNECTIONS`] until it goes.
+struct Slot(Arc<AtomicUsize>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Listen on `127.0.0.1:port` (0: any free port); calls come out of the
+/// server's receiver.
+pub(crate) fn serve(port: u16) -> Result<Server, String> {
     let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))
         .map_err(|e| format!("cannot listen on port {port}: {e}"))?;
     let bound = listener.local_addr().map_err(|e| e.to_string())?.port();
     let (sender, receiver) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::clone(&stop);
+    let open = Arc::new(AtomicUsize::new(0));
     thread::Builder::new()
         .name("riptide-webapi".to_owned())
         .spawn(move || {
-            for stream in listener.incoming().flatten() {
+            for stream in listener.incoming() {
+                if stopped.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(stream) = stream else {
+                    continue;
+                };
+                if open.fetch_add(1, Ordering::SeqCst) >= CONNECTIONS {
+                    open.fetch_sub(1, Ordering::SeqCst);
+                    continue; // dropped: closed at once
+                }
+                let slot = Slot(Arc::clone(&open));
                 let sender = sender.clone();
                 let _ = thread::Builder::new()
                     .name("riptide-webapi-call".to_owned())
-                    .spawn(move || handle(stream, &sender));
+                    .spawn(move || {
+                        handle(stream, &sender);
+                        drop(slot);
+                    });
             }
         })
         .map_err(|e| e.to_string())?;
-    Ok((receiver, bound))
+    Ok(Server {
+        calls: receiver,
+        port: bound,
+        stop,
+    })
 }
 
 fn handle(stream: TcpStream, calls: &Sender<Call>) {
@@ -131,10 +188,25 @@ fn handle(stream: TcpStream, calls: &Sender<Call>) {
 
 type Request = (Call, Receiver<Answer>);
 
+/// Read one line of the head, from what is left of [`HEAD`].
+fn head_line(reader: &mut impl BufRead, left: &mut u64) -> Result<String, String> {
+    let mut line = String::new();
+    let read = reader
+        .take(*left)
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
+    *left -= read as u64;
+    if *left == 0 && !line.ends_with('\n') {
+        return Err("the request's head is too large".to_owned());
+    }
+    Ok(line)
+}
+
 fn read(stream: TcpStream) -> Result<Option<Request>, String> {
     let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    if reader.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+    let mut left = HEAD;
+    let line = head_line(&mut reader, &mut left)?;
+    if line.is_empty() {
         return Ok(None);
     }
     let mut parts = line.split_whitespace();
@@ -146,8 +218,7 @@ fn read(stream: TcpStream) -> Result<Option<Request>, String> {
     let mut host = String::new();
     let mut origin = None;
     loop {
-        let mut header = String::new();
-        reader.read_line(&mut header).map_err(|e| e.to_string())?;
+        let header = head_line(&mut reader, &mut left)?;
         let header = header.trim_end();
         if header.is_empty() {
             break;
@@ -178,8 +249,15 @@ fn read(stream: TcpStream) -> Result<Option<Request>, String> {
     if length > BODY {
         return Err("too large".to_owned());
     }
-    let mut body = vec![0u8; length];
-    reader.read_exact(&mut body).map_err(|e| e.to_string())?;
+    // Read what comes rather than trust the length given up front.
+    let mut body = Vec::new();
+    reader
+        .take(length as u64)
+        .read_to_end(&mut body)
+        .map_err(|e| e.to_string())?;
+    if body.len() != length {
+        return Err("the body ended early".to_owned());
+    }
     let Some(path) = target.strip_prefix("/api/v2/") else {
         return Err("Riptide serves only /api/v2/".to_owned());
     };
@@ -227,18 +305,28 @@ fn decode(text: &str) -> String {
     while i < bytes.len() {
         match bytes[i] {
             b'+' => out.push(b' '),
-            b'%' if i + 2 < bytes.len() => match u8::from_str_radix(&text[i + 1..i + 3], 16) {
-                Ok(byte) => {
-                    out.push(byte);
+            b'%' => match (
+                bytes.get(i + 1).and_then(hex),
+                bytes.get(i + 2).and_then(hex),
+            ) {
+                (Some(high), Some(low)) => {
+                    out.push(high << 4 | low);
                     i += 2;
                 },
-                Err(_) => out.push(b'%'),
+                _ => out.push(b'%'),
             },
             byte => out.push(byte),
         }
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A hex digit's value.
+fn hex(digit: &u8) -> Option<u8> {
+    char::from(*digit)
+        .to_digit(16)
+        .and_then(|value| u8::try_from(value).ok())
 }
 
 /// A multipart body's fields and files.
@@ -339,7 +427,14 @@ const FORBIDDEN_FIELDS: &[&str] = &[
 
 /// Answer one call with the engine: qBittorrent's own replies, 403 until
 /// signed in, and 403 to other sites and other names for this server.
-pub(crate) fn answer(client: &mut crate::qbit::Client, gate: &mut Gate, call: &Call) -> Answer {
+/// While the VPN guard `holds` torrents stopped, what is added stays
+/// stopped and nothing starts.
+pub(crate) fn answer(
+    client: &mut crate::qbit::Client,
+    gate: &mut Gate,
+    call: &Call,
+    holds: bool,
+) -> Answer {
     use crate::qbit::Failure;
     if !gate.ours(&call.host) {
         return Answer::text(403, "Forbidden: not this server's address");
@@ -385,12 +480,19 @@ pub(crate) fn answer(client: &mut crate::qbit::Client, gate: &mut Gate, call: &C
     if route == "app/setPreferences" {
         return Answer::text(403, "Riptide's settings are changed in Riptide");
     }
-    let form: Vec<(&str, &str)> = call
+    if holds && matches!(route, "torrents/start" | "torrents/resume") {
+        return Answer::text(409, "The VPN is down: Riptide keeps torrents stopped");
+    }
+    let mut form: Vec<(&str, &str)> = call
         .form
         .iter()
         .filter(|(k, _)| !FORBIDDEN_FIELDS.contains(&k.as_str()))
+        .filter(|(k, _)| !(holds && matches!(k.as_str(), "stopped" | "paused")))
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
+    if holds && route == "torrents/add" {
+        form.extend([("stopped", "true"), ("paused", "true")]);
+    }
     let result = if call.method == "POST" && route == "torrents/add" {
         let files: Vec<(&str, &str, &[u8])> = call
             .files
@@ -419,5 +521,41 @@ pub(crate) fn answer(client: &mut crate::qbit::Client, gate: &mut Gate, call: &C
         Err(Failure::Status(status)) => Answer::text(status, "Not Found"),
         Err(Failure::Refused(status, reason)) => Answer::text(status, reason),
         Err(failure) => Answer::text(400, failure.to_string()),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use {
+        super::{HEAD, decode, head_line, urlencoded},
+        std::io::Cursor,
+    };
+
+    #[test]
+    fn decode_takes_bytes_not_characters() {
+        assert_eq!(decode("a%20b+c"), "a b c");
+        assert_eq!(decode("caf%C3%A9"), "café");
+        // A `%` before a character of several bytes, or at the end, stays.
+        assert_eq!(decode("%éé"), "%éé");
+        assert_eq!(decode("100%"), "100%");
+        assert_eq!(decode("%4"), "%4");
+        assert_eq!(urlencoded("tags=%E2%9C%93&x="), vec![
+            ("tags".to_owned(), "✓".to_owned()),
+            ("x".to_owned(), String::new()),
+        ]);
+    }
+
+    #[test]
+    fn the_head_is_capped() {
+        let mut left = HEAD;
+        let mut fine = Cursor::new(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n".to_vec());
+        assert_eq!(
+            head_line(&mut fine, &mut left).unwrap(),
+            "GET / HTTP/1.1\r\n"
+        );
+        let endless = vec![b'a'; usize::try_from(HEAD).unwrap() * 2];
+        let mut left = HEAD;
+        assert!(head_line(&mut Cursor::new(endless), &mut left).is_err());
     }
 }
