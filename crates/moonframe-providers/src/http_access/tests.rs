@@ -168,6 +168,12 @@ fn grants_are_kept_per_provider_and_folder_across_launches() {
     grants
         .set("chat", here, "other.example.org", false)
         .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "readable by the user alone");
+    }
     let again = HttpGrants::open(file.clone());
     assert_eq!(again.hosts("chat", here), ["chat.example.org"]);
     assert_eq!(again.hosts("mail", here), ["mail.example.org"]);

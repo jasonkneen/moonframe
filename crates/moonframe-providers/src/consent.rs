@@ -71,6 +71,24 @@ pub struct Answer {
     pub what: String,
 }
 
+/// Writes `text` to `file`, readable by the user alone (`0600` on Unix):
+/// it names the servers the user signs in to. Written beside it first and
+/// moved into place, so a reader never sees half of it, and one that was
+/// readable by others is replaced by one that is not.
+pub(crate) fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let written = file.with_extension("new");
+    let _ = fs::remove_file(&written);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+        .open(&written)
+        .and_then(|mut out| out.write_all(text.as_bytes()))
+        .and_then(|()| fs::rename(&written, file))
+}
+
 /// Where a provider's folder is, as answers name it: relative to the
 /// folder packages go in (`user`) when it is inside it, so a profile made
 /// under another name and moved keeps its answers; else whole.
@@ -129,7 +147,7 @@ impl Choices {
         fs::create_dir_all(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
         let file = folder.join(FILE);
         let text = toml::to_string(self).map_err(|error| error.to_string())?;
-        fs::write(&file, format!("{HEADER}\n{text}"))
+        write_private(&file, &format!("{HEADER}\n{text}"))
             .map_err(|error| format!("{}: {error}", file.display()))
     }
 
@@ -438,6 +456,12 @@ mod tests {
         choices.write(&user).unwrap();
         let text = fs::read_to_string(user.join(FILE)).unwrap();
         assert!(text.starts_with("# What each installed package"), "{text}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(user.join(FILE)).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "readable by the user alone");
+        }
         let read = Choices::read(&user).unwrap();
         assert_eq!(read, choices);
         let loader = CapabilityChoices::in_folder(&user);

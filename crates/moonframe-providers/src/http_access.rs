@@ -289,9 +289,7 @@ fn save(file: Option<&Path>, providers: &BTreeMap<String, Kept>) -> Result<(), S
         fs::create_dir_all(dir)
             .map_err(|error| format!("cannot make {}: {error}", dir.display()))?;
     }
-    let written = file.with_extension("json.new");
-    fs::write(&written, text)
-        .and_then(|()| fs::rename(&written, file))
+    crate::consent::write_private(file, &text)
         .map_err(|error| format!("cannot keep http grants in {}: {error}", file.display()))
 }
 
