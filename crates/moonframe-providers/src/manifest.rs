@@ -120,17 +120,20 @@ pub enum Restart {
 /// What a wasm provider may ask the host for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Capability {
-    /// This machine's CPU, memory, and network load.
-    System,
+    // keep-sorted start
     /// Files the user picked, handed over by a mod its `[files]` names.
     Files,
+    /// One the embedding host registered, by its name.
+    Host(String),
     /// Requests to the hosts its `[http]` table allows.
     Http,
     /// Its own sign-in secrets, in the system's keyring.
     Secrets,
     /// Its own data, kept on this computer.
     Storage,
-    Host(String),
+    /// This machine's CPU, memory, and network load.
+    System,
+    // keep-sorted end
 }
 
 impl Capability {

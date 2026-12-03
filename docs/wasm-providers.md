@@ -866,9 +866,11 @@ a refused host, a timeout or a body too large is an error.
   `receive` hears `{ websocket = "open", protocol? }`, then `{ text }` or
   `{ base64 }` for each message, then `{ done = true, code?, reason? }` or
   `{ error }`. `ws_send { id, text | base64 }` sends one; messages are at
-  most 1 MiB each way.
-- `cancel { id }` stops a `send`, a `stream` or a websocket, and answers
-  `{ cancelled }`: nothing more of it reaches the provider.
+  most 1 MiB each way, and `ws_send` is refused while 4 MiB still wait to
+  go out.
+- `cancel { id }` stops a `send`, a `stream` or a websocket at once, even
+  one waiting on a quiet server, and answers `{ cancelled }`: nothing more
+  of it reaches the provider, and its place is free again.
 
 A provider has at most 8 requests and websockets going at once, and at
 most 16 MiB of answers waiting for its `receive`: past that, what brings
@@ -906,7 +908,9 @@ file of its own in the app's state folder. `secrets` keeps its sign-in
 secrets (a token, a password a mod handed it) in the system's keyring:
 the macOS login Keychain in a signed release, the Linux Secret Service,
 Windows Credential Manager, or a private `0600` file in a macOS
-development build; up to 64 KiB in all. Neither reaches anything of the
+development build; up to 64 KiB in all. A run that keeps nothing of the
+user's (no data folder, as with `--no-user`) keeps them in memory, for
+that run alone. Neither reaches anything of the
 user's, so installing a package does not ask about them.
 
 ```toml

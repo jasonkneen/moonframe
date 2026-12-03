@@ -324,3 +324,68 @@ fn grants_count_only_while_a_provider_takes_them() {
     let error = client.call("fetch", &args).unwrap_err();
     assert!(error.contains("not among"), "{error}");
 }
+
+#[test]
+fn cancelling_a_quiet_stream_frees_its_place_at_once() {
+    let port = trickle(
+        "200 OK",
+        &["data: first\n\n", "data: much later\n\n"],
+        Duration::from_secs(20),
+    );
+    let (mut client, messages) = client(&["api.test"]);
+    let args = json!({ "url": format!("http://api.test:{port}/") });
+    let id = json(&client.call("stream", &args.to_string()).unwrap())["id"].clone();
+    // The head arrives; then the server says nothing for a long while.
+    let open = heard(&messages, Duration::from_millis(500));
+    assert_eq!(open[0]["streaming"], true, "{open:?}");
+    assert_eq!(client.in_flight.load(Ordering::Acquire), 1);
+    client
+        .call("cancel", &json!({ "id": id }).to_string())
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        client.in_flight.load(Ordering::Acquire),
+        0,
+        "the read was cut short"
+    );
+}
+
+#[test]
+fn a_websocket_refuses_more_than_it_can_hold_to_send() {
+    // A server that opens the websocket, then never reads.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        if let Some(Ok(client)) = listener.incoming().next()
+            && let Ok(socket) = tungstenite::accept(client)
+        {
+            std::thread::sleep(Duration::from_secs(30));
+            drop(socket);
+        }
+    });
+    let (mut client, messages) = client(&["api.test"]);
+    let id = json(
+        &client
+            .call(
+                "websocket",
+                &json!({ "url": format!("ws://api.test:{port}/") }).to_string(),
+            )
+            .unwrap(),
+    )["id"]
+        .clone();
+    assert_eq!(
+        heard(&messages, Duration::from_secs(5))[0]["websocket"],
+        "open"
+    );
+    let big = json!({ "id": id, "text": "x".repeat(1024 * 1024) }).to_string();
+    let mut refused = None;
+    for sent in 0..64 {
+        if let Err(error) = client.call("ws_send", &big) {
+            refused = Some((sent, error));
+            break;
+        }
+    }
+    let (sent, error) = refused.expect("ws_send is refused once its budget is full");
+    assert!(error.contains("waiting to go out"), "{error}");
+    assert!(sent <= 16, "refused after {sent} messages");
+}

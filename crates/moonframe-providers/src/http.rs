@@ -97,10 +97,13 @@ impl Queued {
 /// The requests and websockets going, by id.
 type Jobs = Arc<Mutex<BTreeMap<u64, Job>>>;
 
-/// One going: whether it was cancelled, and a websocket's way out.
+/// One going: whether it was cancelled, the agent of its own a `send` or
+/// a `stream` runs on (which `cancel` shuts down, so a read waiting on a
+/// quiet server ends at once), and a websocket's way out.
 struct Job {
     cancelled: Arc<AtomicBool>,
-    outgoing: Option<mpsc::Sender<websocket::Outgoing>>,
+    agent: Option<Agent>,
+    outgoing: Option<websocket::Out>,
 }
 
 /// How the answers to one `send`, `stream` or websocket reach the
@@ -174,6 +177,21 @@ impl Reply {
     }
 }
 
+impl Drop for Client {
+    /// The provider stopped: what it has going ends now, not when its
+    /// servers next answer.
+    fn drop(&mut self) {
+        for (_, job) in
+            std::mem::take(&mut *self.jobs.lock().unwrap_or_else(PoisonError::into_inner))
+        {
+            job.cancelled.store(true, Ordering::Relaxed);
+            if let Some(agent) = job.agent {
+                agent.shutdown();
+            }
+        }
+    }
+}
+
 impl Reply {
     /// Hands the provider its last `answer`, having first forgotten the
     /// job, so nothing can reach it once the provider hears it ended.
@@ -221,17 +239,7 @@ impl Client {
 
     fn with_reach(reach: Reach, inbox: mpsc::Sender<Message>, stop: Arc<AtomicBool>) -> Self {
         let reach = Arc::new(reach);
-        let config = Config::builder()
-            .http_status_as_error(false)
-            .proxy(None)
-            .max_redirects(MAX_REDIRECTS)
-            .save_redirect_history(false)
-            .user_agent(format!("Moonframe provider {}", reach.provider))
-            .timeout_resolve(Some(Duration::from_secs(10)))
-            .timeout_connect(Some(Duration::from_secs(10)))
-            .max_idle_connections_per_host(2)
-            .build();
-        let agent = Agent::with_parts(config, DefaultConnector::default(), Guard(reach.clone()));
+        let agent = agent(&reach);
         Self {
             reach,
             agent,
@@ -243,6 +251,12 @@ impl Client {
             jobs: Jobs::default(),
             queued: Arc::new(Queued::new(MAX_QUEUED)),
         }
+    }
+
+    /// An agent of the provider's own, with no connection shared: for a
+    /// request `cancel` may cut short.
+    fn own_agent(&self) -> Agent {
+        agent(&self.reach)
     }
 
     /// The provider took an answer of `size` bytes: room for the next.
@@ -278,7 +292,8 @@ impl Client {
     fn reply(
         &mut self,
         tag: Option<String>,
-        outgoing: Option<mpsc::Sender<websocket::Outgoing>>,
+        agent: Option<Agent>,
+        outgoing: Option<websocket::Out>,
     ) -> Reply {
         self.next += 1;
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -287,6 +302,7 @@ impl Client {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(self.next, Job {
                 cancelled: cancelled.clone(),
+                agent,
                 outgoing,
             });
         Reply {
@@ -315,8 +331,11 @@ impl Client {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&id);
-        if let Some(job) = &job {
+        if let Some(job) = job.as_ref() {
             job.cancelled.store(true, Ordering::Relaxed);
+            if let Some(agent) = &job.agent {
+                agent.clone().shutdown();
+            }
         }
         Ok(json!({ "cancelled": job.is_some() }).to_string())
     }
@@ -382,13 +401,10 @@ impl Client {
     fn send(&mut self, args: &str) -> Result<String, String> {
         let request = self.check(args, request::SEND)?;
         let place = self.place()?;
-        let reply = self.reply(request.tag.clone(), None);
+        let agent = self.own_agent();
+        let reply = self.reply(request.tag.clone(), Some(agent.clone()), None);
         let id = reply.id;
-        let (agent, provider, max) = (
-            self.agent.clone(),
-            self.reach.provider.clone(),
-            self.max_response,
-        );
+        let (provider, max) = (self.reach.provider.clone(), self.max_response);
         std::thread::Builder::new()
             .name("provider-http".to_owned())
             .spawn(move || {
@@ -413,6 +429,21 @@ impl Drop for Place {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
     }
+}
+
+/// An agent whose every connection goes through `reach`'s guard.
+fn agent(reach: &Arc<Reach>) -> Agent {
+    let config = Config::builder()
+        .http_status_as_error(false)
+        .proxy(None)
+        .max_redirects(MAX_REDIRECTS)
+        .save_redirect_history(false)
+        .user_agent(format!("Moonframe provider {}", reach.provider))
+        .timeout_resolve(Some(Duration::from_secs(10)))
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .max_idle_connections_per_host(2)
+        .build();
+    Agent::with_parts(config, DefaultConnector::default(), Guard(reach.clone()))
 }
 
 /// Makes `request`, up to its response's head.

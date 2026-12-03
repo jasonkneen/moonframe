@@ -9,7 +9,8 @@
 //! - `{ done = true, code?, reason? }` when it closes, or `{ error }`.
 //!
 //! `ws_send { id, text | base64 }` sends a message; `cancel { id }` closes
-//! it. Messages are at most 1 MiB each way. An open websocket takes one of
+//! it. Messages are at most 1 MiB each way, and at most 4 MiB wait to go
+//! out: past that, `ws_send` is refused until some have. An open websocket takes one of
 //! the provider's places for requests until it closes.
 
 use {
@@ -21,7 +22,11 @@ use {
         collections::BTreeMap,
         io::{self, Read, Write},
         net::{SocketAddr, TcpStream},
-        sync::{Arc, OnceLock, PoisonError, mpsc},
+        sync::{
+            Arc, OnceLock, PoisonError,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        },
         time::Duration,
     },
     tungstenite::{
@@ -33,6 +38,8 @@ use {
 
 /// Largest message, each way.
 const MAX_MESSAGE: usize = 1024 * 1024;
+/// Most bytes waiting to go out on one websocket.
+const MAX_OUTGOING: usize = 4 * 1024 * 1024;
 /// How long connecting and the handshake may take, by default and at most.
 const OPENING: Duration = Duration::from_secs(15);
 const MAX_OPENING: Duration = Duration::from_secs(60);
@@ -46,6 +53,13 @@ const MAX_PROTOCOLS: usize = 16;
 pub(crate) enum Outgoing {
     Text(String),
     Binary(Vec<u8>),
+}
+
+/// The way out of one websocket: its messages, and the bytes of them not
+/// sent yet.
+pub(crate) struct Out {
+    sender: mpsc::Sender<Outgoing>,
+    waiting: Arc<AtomicUsize>,
 }
 
 #[derive(Deserialize)]
@@ -141,8 +155,16 @@ impl Client {
             timeout,
         };
         let place = self.place()?;
-        let (outgoing, sent) = mpsc::channel();
-        let reply = self.reply(open.tag, Some(outgoing));
+        let (sender, sent) = mpsc::channel();
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let reply = self.reply(
+            open.tag,
+            None,
+            Some(Out {
+                sender,
+                waiting: waiting.clone(),
+            }),
+        );
         let id = reply.id;
         let reach = self.reach.clone();
         std::thread::Builder::new()
@@ -151,7 +173,7 @@ impl Client {
                 let _place = place;
                 tracing::debug!(provider = %reach.provider, host = %asked.host, "websocket");
                 match connect(&reach, &asked) {
-                    Ok((socket, protocol)) => serve(socket, protocol, &sent, &reply),
+                    Ok((socket, protocol)) => serve(socket, protocol, &sent, &waiting, &reply),
                     Err(error) => {
                         reply.end(json!({ "error": error }));
                     },
@@ -181,13 +203,23 @@ impl Client {
             return Err(format!("a message is at most {MAX_MESSAGE} bytes"));
         }
         let jobs = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
-        let outgoing = jobs
+        let out = jobs
             .get(&id)
             .and_then(|job| job.outgoing.as_ref())
             .ok_or_else(|| format!("no websocket {id} is open"))?;
-        outgoing
-            .send(message)
-            .map_err(|_| format!("websocket {id} has closed"))?;
+        out.waiting
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |waiting| {
+                (waiting + size <= MAX_OUTGOING).then_some(waiting + size)
+            })
+            .map_err(|_| {
+                format!(
+                    "websocket {id} already has {MAX_OUTGOING} bytes waiting to go out; send again once they have"
+                )
+            })?;
+        if out.sender.send(message).is_err() {
+            out.waiting.fetch_sub(size, Ordering::AcqRel);
+            return Err(format!("websocket {id} has closed"));
+        }
         Ok(json!({}).to_string())
     }
 }
@@ -343,6 +375,7 @@ fn serve(
     mut socket: WebSocket<Stream>,
     protocol: Option<String>,
     sent: &mpsc::Receiver<Outgoing>,
+    waiting: &AtomicUsize,
     reply: &Reply,
 ) {
     let mut opened = json!({ "websocket": "open" });
@@ -360,10 +393,17 @@ fn serve(
             return;
         }
         while let Ok(message) = sent.try_recv() {
-            let message = match message {
-                Outgoing::Text(text) => Message::text(text),
-                Outgoing::Binary(bytes) => Message::binary(bytes),
+            let (message, size) = match message {
+                Outgoing::Text(text) => {
+                    let size = text.len();
+                    (Message::text(text), size)
+                },
+                Outgoing::Binary(bytes) => {
+                    let size = bytes.len();
+                    (Message::binary(bytes), size)
+                },
             };
+            waiting.fetch_sub(size, Ordering::AcqRel);
             if let Err(error) = socket.send(message) {
                 reply.end(json!({ "error": format!("cannot send: {error}") }));
                 return;

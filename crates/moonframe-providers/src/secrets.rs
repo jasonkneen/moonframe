@@ -29,6 +29,9 @@ const MAX_NAME: usize = 128;
 
 /// One provider's secrets.
 pub(crate) struct Secrets {
+    /// Kept for this run only, in a run without a data folder (one that
+    /// keeps nothing of the user's, such as `--no-user`).
+    memory: Option<Map<String, Value>>,
     store: Store,
     /// Its entry: the keyring's account, and the private file's name.
     slot: String,
@@ -61,12 +64,20 @@ fn validate(record: &SecretString) -> Result<(), herdr_credentials::Error> {
 }
 
 impl Secrets {
+    /// Its secrets in the system's store, or in memory for this run when
+    /// there is no data folder (`dir`).
     pub(crate) fn new(slot: &str, dir: Option<PathBuf>) -> Self {
-        Self::with_store(Store::for_policy(false), slot, dir)
+        let in_memory = dir.is_none();
+        let mut secrets = Self::with_store(Store::for_policy(false), slot, dir);
+        if in_memory {
+            secrets.memory = Some(Map::new());
+        }
+        secrets
     }
 
     pub(crate) fn with_store(store: Store, slot: &str, dir: Option<PathBuf>) -> Self {
         Self {
+            memory: None,
             store,
             slot: slot.to_owned(),
             dir,
@@ -85,6 +96,9 @@ impl Secrets {
 
     /// Every secret it keeps, by name.
     fn read(&self) -> Result<Map<String, Value>, String> {
+        if let Some(memory) = &self.memory {
+            return Ok(memory.clone());
+        }
         let unreadable =
             |_| "secrets: the keyring could not be read; unlock it and try again".to_owned();
         let record = match self.store {
@@ -106,7 +120,11 @@ impl Secrets {
     }
 
     /// Keeps `secrets`, or forgets the entry when there are none.
-    fn write(&self, secrets: &Map<String, Value>) -> Result<(), String> {
+    fn write(&mut self, secrets: &Map<String, Value>) -> Result<(), String> {
+        if let Some(memory) = &mut self.memory {
+            *memory = secrets.clone();
+            return Ok(());
+        }
         let record = (!secrets.is_empty())
             .then(|| SecretString::from(Value::Object(secrets.clone()).to_string()));
         if let Some(record) = &record {
@@ -272,6 +290,22 @@ mod tests {
             let error = secrets.call(method, &args.to_string()).unwrap_err();
             assert!(error.contains(problem), "{method}: {error}");
         }
+        // A run without a data folder keeps them for itself alone.
+        let mut private = Secrets::new("p-1", None);
+        call(
+            &mut private,
+            "set",
+            json!({ "name": "token", "value": "t" }),
+        );
+        assert_eq!(
+            call(&mut private, "get", json!({ "name": "token" })),
+            json!({ "value": "t" })
+        );
+        let mut next = Secrets::new("p-1", None);
+        assert_eq!(
+            call(&mut next, "get", json!({ "name": "token" })),
+            json!({ "value": null })
+        );
         let mut nowhere = Secrets::with_store(Store::Environment, "p-1", None);
         assert!(
             nowhere

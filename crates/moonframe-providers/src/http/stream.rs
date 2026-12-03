@@ -24,13 +24,10 @@ impl Client {
         let request = self.check(args, super::request::STREAM)?;
         let format = request.format.unwrap_or(Format::Sse);
         let place = self.place()?;
-        let reply = self.reply(request.tag.clone(), None);
+        let agent = self.own_agent();
+        let reply = self.reply(request.tag.clone(), Some(agent.clone()), None);
         let id = reply.id;
-        let (agent, provider, max) = (
-            self.agent.clone(),
-            self.reach.provider.clone(),
-            self.max_response,
-        );
+        let (provider, max) = (self.reach.provider.clone(), self.max_response);
         std::thread::Builder::new()
             .name("provider-http-stream".to_owned())
             .spawn(move || {
