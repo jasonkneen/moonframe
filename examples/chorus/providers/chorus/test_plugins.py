@@ -290,6 +290,18 @@ class TestPluginRuntime(unittest.TestCase):
         self.event({"ev": "members", "room_id": ROOM, "members": [{"id": "@b:x", "name": "B"}], "total": 2500})
         self.assertEqual(self.rt.snapshot()["channel"]["member_count"], 2500)
 
+    def test_signing_in_to_another_backend_stops_the_first(self):
+        self.sign_in()
+        other = dict(HELLO, id="other", title="Other")
+        self.rt.handle_message({"cmd": "backend_event", "backend": "other", "event": other}, "backends")
+        self.rt.handle_message({"cmd": "backend_signing_in", "backend": "other"}, "backends")
+        self.rt.handle_message({"cmd": "backend_event", "backend": "other",
+                                "event": {"ev": "status", "state": "live", "user_id": "@o:x"}}, "backends")
+        self.rt.step()
+        self.assertEqual(self.rt.snapshot()["backend"], "other")
+        stopped = [i for i in self.rt.snapshot()["outbox"]["items"] if i["backend"] == "acme" and i["msg"]["op"] == "logout"]
+        self.assertEqual([i["msg"]["forget"] for i in stopped], [False])
+
     def test_a_dropped_session_falls_back_to_demo(self):
         self.sign_in()
         self.event({"ev": "status", "state": "logged_out", "error": "token revoked"})

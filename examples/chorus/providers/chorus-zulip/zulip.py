@@ -85,6 +85,8 @@ class Backend:
         self.send_topic = ""
         self.typing = {}
         self._to_read = []
+        # Rooms whose history is loading: what the queue changes meanwhile.
+        self._fetching = {}
 
     # ----- the account -------------------------------------------------
 
@@ -271,6 +273,7 @@ class Backend:
             if rid in self.cache:
                 self._cache_message(rid, m)
                 self.emit_timeline(rid)
+            self._touch(rid, m["id"])
             if rid == self.active:
                 # Arriving in the room on show: read, here and on the server.
                 self._to_read.append(m["id"])
@@ -283,6 +286,7 @@ class Backend:
                 entry = {k: e.get(k) for k in ("emoji_name", "emoji_code", "reaction_type", "user_id")}
                 self._set_reaction(m, entry, e.get("op") == "add")
                 self.emit_timeline(zm.room_of(m, self.self_id))
+                self._touch(zm.room_of(m, self.self_id), m["id"])
         elif kind == "update_message":
             for mid in e.get("message_ids") or [e.get("message_id")]:
                 m = self._find(mid)
@@ -294,8 +298,11 @@ class Backend:
                 if "subject" in e:
                     m["subject"] = e["subject"]
                 self.emit_timeline(zm.room_of(m, self.self_id))
+                self._touch(zm.room_of(m, self.self_id), m["id"])
         elif kind == "delete_message":
             for mid in e.get("message_ids") or [e.get("message_id")]:
+                for during in self._fetching.values():
+                    during["deleted"].add(mid)
                 for rid, msgs in self.cache.items():
                     if msgs.pop(mid, None) is not None:
                         self.emit_timeline(rid)
@@ -347,6 +354,11 @@ class Backend:
         for old in sorted(msgs)[:-CACHED]:
             del msgs[old]
 
+    def _touch(self, rid, mid):
+        """Notes a change to a message of a room whose history is loading."""
+        if rid in self._fetching:
+            self._fetching[rid]["touched"].add(mid)
+
     def _find(self, message_id):
         for msgs in self.cache.values():
             if message_id in msgs:
@@ -377,16 +389,26 @@ class Backend:
         kind, target = parsed
         narrow = [{"operator": "stream", "operand": target}] if kind == "stream" else [{"operator": "dm", "operand": target}]
         with self.lock:
-            # Cache the room before fetching, so what arrives meanwhile is kept.
+            # Cache the room before fetching, so what arrives meanwhile is
+            # kept, and note what the queue changes during the fetch.
             self.active = rid
             self.cache.setdefault(rid, {})
-        messages = self._client().messages(narrow)
+            self._fetching[rid] = {"touched": set(), "deleted": set()}
+        try:
+            messages = self._client().messages(narrow)
+        finally:
+            with self.lock:
+                during = self._fetching.pop(rid, {"touched": set(), "deleted": set()})
         with self.lock:
-            # History first, then what the queue brought during the fetch
-            # (newer, and edits the fetch may predate) over it.
-            arrived = self.cache.get(rid, {})
+            # The server's history, with only what changed during the fetch
+            # (new messages, edits, reactions, deletions) taken over it.
+            current = self.cache.get(rid, {})
             fetched = {m["id"]: m for m in messages}
-            fetched.update(arrived)
+            for mid in during["touched"]:
+                if mid in current:
+                    fetched[mid] = current[mid]
+            for mid in during["deleted"]:
+                fetched.pop(mid, None)
             self.cache[rid] = {}
             for m in sorted(fetched.values(), key=lambda m: m["id"]):
                 self._cache_message(rid, m)

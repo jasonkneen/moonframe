@@ -216,6 +216,26 @@ class TestOpening(unittest.TestCase):
         self.assertEqual(backend.unread.get("s:4", 0), 0)
 
 
+class TestReloading(unittest.TestCase):
+    def test_a_reload_takes_the_servers_copy_of_what_did_not_change_meanwhile(self):
+        backend = Backend("/nonexistent", lambda ev, **f: None)
+        backend.self_id = ME
+        backend.cache["s:4"] = {1: msg(1, "", content="old text")}
+
+        class Client:
+            server = "https://x"
+
+            def messages(self, narrow):
+                return [msg(1, "", content="edited on the server")]
+
+            def mark_read(self, ids):
+                pass
+
+        backend.client = Client()
+        backend.open("s:4")
+        self.assertEqual(backend.cache["s:4"][1]["content"], "edited on the server")
+
+
 class Redirecting(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(302)

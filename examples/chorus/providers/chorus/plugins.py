@@ -125,6 +125,11 @@ class Plugins:
                     rt.campfire.disconnect(clear_saved=False)
                 if rt.active_backend == "irc":
                     rt.irc.disconnect()
+                previous = self.known(rt.active_backend)
+                if previous is not None and previous is not backend and previous.connected:
+                    # One plug-in at a time: the one left stops, so it neither
+                    # syncs nor marks read a room nobody looks at any more.
+                    previous.disconnect(clear_saved=False)
                 rt.clear_pending_replies()
                 rt.active_backend = backend.id
                 self.remember(backend.id)
