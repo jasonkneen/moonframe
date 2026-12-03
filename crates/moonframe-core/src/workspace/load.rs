@@ -110,6 +110,10 @@ impl Workspace {
         };
         mounted.slot.scoped = scoped;
         match &mounted.of {
+            InstanceOf::Mod(name) if scratch(name) => {
+                mounted.slot.load_error =
+                    Some(Error::new("a scratch window's mod cannot be mounted"));
+            },
             InstanceOf::Mod(name) => {
                 let candidates = self.roots.mod_candidates(name);
                 if candidates.is_empty() {

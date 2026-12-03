@@ -39,8 +39,12 @@ impl Instance {
     /// that drew it (`editor/tabbed#main`), so two mods' tab bars differ.
     pub fn key(&self, owner: &str) -> String {
         match &self.of {
-            // A preview's instances stay inside it: never a real one's state.
-            InstanceOf::Mod(name) if owner.starts_with(crate::workspace::DEMO) => {
+            // A preview's or a scratch mod's instances stay inside it: never
+            // a real one's state.
+            InstanceOf::Mod(name)
+                if owner.starts_with(crate::workspace::DEMO)
+                    || crate::workspace::scratch(owner) =>
+            {
                 format!("{owner}/{name}#{}", self.id)
             },
             InstanceOf::Mod(name) => format!("{name}#{}", self.id),

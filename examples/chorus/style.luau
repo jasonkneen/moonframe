@@ -21,6 +21,9 @@ return style {
 		["campfire-bg"] = { light = "#ea580c1a", dark = "#fb923c26" },
 		["campfire-border"] = { light = "#ea580c55", dark = "#fb923c66" },
 		["campfire-accent"] = { light = "#c2410c", dark = "#fb923c" },
+		["irc-bg"] = { light = "#0d94881a", dark = "#2dd4bf26" },
+		["irc-border"] = { light = "#0d948855", dark = "#2dd4bf66" },
+		["irc-accent"] = { light = "#0f766e", dark = "#2dd4bf" },
 	},
 
 	rules = {
@@ -113,6 +116,21 @@ return style {
 		},
 		[".ch-cf-pill:hover"] = { background = "campfire-accent/25" },
 		[".ch-cf-dot"] = { width = 7, height = 7, radius = 999, background = "campfire-accent" },
+		[".ch-irc-pill"] = {
+			background = "irc-bg",
+			border = "all",
+			border_color = "irc-border",
+			radius = 999,
+			padding = { 4, 10 },
+			gap = 6,
+			color = "irc-accent",
+		},
+		[".ch-irc-pill:hover"] = { background = "irc-accent/25" },
+		[".ch-irc-dot"] = { width = 7, height = 7, radius = 999, background = "irc-accent" },
+		[".ch-irc-dot-wait"] = { width = 7, height = 7, radius = 999, background = "warning" },
+		[".ch-irc-preset"] = { radius = 999, padding = { 3, 10 }, border = "all", border_color = "border" },
+		[".ch-irc-preset:hover"] = { background = "list-hover" },
+		[".ch-irc-preset-active"] = { radius = 999, padding = { 3, 10 }, border = "all", border_color = "irc-border", background = "irc-bg", color = "irc-accent" },
 		[".ch-cf-error"] = {
 			background = "danger/12",
 			border = "all",

@@ -459,6 +459,12 @@ impl Build for Mount {
                 .key("mod")
                 .fail(format!("`{name}` is not a mod name: use a-z, 0-9, - and _")));
         }
+        if crate::entries::is_scratch(&name) {
+            return Err(fields
+                .cx()
+                .key("mod")
+                .fail("a scratch window's mod cannot be mounted"));
+        }
         match fields.get::<PlainId>("id")? {
             Some(PlainId(id)) => Ok(Self::Instance(Instance {
                 of: InstanceOf::Mod(name),
