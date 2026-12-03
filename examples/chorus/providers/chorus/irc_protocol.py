@@ -202,7 +202,7 @@ def apply_isupport(isupport, params):
             # Servers are untrusted: a bare or empty token keeps the default.
             if val:
                 isupport[key] = _unescape_isupport(val)
-        else:
+        elif key in isupport or len(isupport) < 64:
             isupport[key] = _unescape_isupport(val) if eq else True
     return isupport
 

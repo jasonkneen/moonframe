@@ -23,6 +23,8 @@ from irc_state import (
 
 LIST_LIMIT = 200
 TYPING_SECONDS = 6.0
+TYPING_LIMIT = 256
+REACTION_LIMIT = 50
 
 # Replies shown in the open buffer (WHOIS and friends); other numerics go to the server log.
 _WHOIS = {"301", "311", "312", "313", "317", "319", "320", "330", "338", "378", "379", "671", "276", "307"}
@@ -280,8 +282,10 @@ def _tagmsg(be, msg, rt):
     cid = casefold(target, be.mapping) if be.is_channel(target) else dm_id(msg.nick, be.mapping)
     typing = msg.tags.get("+typing") or msg.tags.get("+draft/typing")
     if typing == "active":
-        be.typing_expires[(cid, msg.nick)] = time.time() + TYPING_SECONDS
-        be.rebuild_typing()
+        key = (cid, msg.nick)
+        if key in be.typing_expires or len(be.typing_expires) < TYPING_LIMIT:
+            be.typing_expires[key] = time.time() + TYPING_SECONDS
+            be.rebuild_typing()
     elif typing in ("paused", "done"):
         be.typing_expires.pop((cid, msg.nick), None)
         be.rebuild_typing()
@@ -298,6 +302,8 @@ def apply_reaction(be, cid, msgid, emoji, who, mine):
         reactions = entry.setdefault("reactions", [])
         row = next((r for r in reactions if r["emoji"] == emoji), None)
         if row is None:
+            if len(reactions) >= REACTION_LIMIT:
+                return False
             row = {"emoji": emoji, "count": 0, "mine": False, "tooltip": ""}
             reactions.append(row)
         if mine and row.get("mine"):

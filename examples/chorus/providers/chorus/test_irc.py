@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import irc_backend
 from chorus import Runtime
 from irc_backend import parse_server, split_channels
-from irc_client import MAX_RX_LINE_BYTES, WANTED_CAPS
+from irc_client import MAX_OUT_QUEUE, MAX_RX_LINE_BYTES, WANTED_CAPS
 from irc_state import CHANNEL_LIMIT, MEMBER_LIMIT, ensure_member, tracked_channel_count
 from irc_protocol import (
     MAX_LINE_BYTES,
@@ -487,6 +487,22 @@ class TestIrcRuntime(IrcHarness, unittest.TestCase):
             ensure_member(store, f"ghost{i}", "rfc1459")
         self.assertLessEqual(len(store["members"]), MEMBER_LIMIT)
         self.assertIn(store["self_id"], store["members"])
+
+    def test_ctcp_flood_and_channel_ctcp_stay_bounded(self):
+        self.connect_and_join()
+        conn = self.rt.irc.conn
+        # Channel-wide CTCP requests must not trigger automatic replies.
+        self.state.bot_line("maya", "PRIVMSG #chorus :\x01VERSION\x01")
+        time.sleep(0.2)
+        self.rt.step()
+        self.assertFalse(any("NOTICE maya :\x01VERSION" in ln for ln in self.state.bot("maya").received))
+        # Direct CTCP floods are throttled and the outgoing queue is bounded.
+        for _ in range(MAX_OUT_QUEUE + 50):
+            conn._reply_ctcp(parse_line(":maya!m@host PRIVMSG fabien :\x01VERSION\x01"))
+        self.assertLessEqual(conn._out.qsize(), 1)
+        for i in range(MAX_OUT_QUEUE + 50):
+            conn.send("PRIVMSG", "#chorus", f"line {i}")
+        self.assertLessEqual(conn._out.qsize(), MAX_OUT_QUEUE)
 
 
 for _name in PROFILES:

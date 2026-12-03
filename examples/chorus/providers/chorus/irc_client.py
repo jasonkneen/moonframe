@@ -18,6 +18,7 @@ import time
 
 from irc_protocol import (
     apply_isupport,
+    casefold,
     ctcp,
     decode_line,
     default_isupport,
@@ -44,6 +45,8 @@ VERSION_REPLY = "Chorus (Moonframe) IRC backend"
 MAX_RX_LINE_BYTES = 16384
 MAX_CAP_LS_LINES = 32
 MAX_QUEUED_EVENTS = 4096
+MAX_OUT_QUEUE = 256
+CTCP_COOLDOWN = 1.0
 
 _FATAL_BEFORE_WELCOME = {
     # keep-sorted start
@@ -125,7 +128,7 @@ class IrcConnection:
         self._rate = rate
         self._tokens = float(burst)
         self._last_refill = time.time()
-        self._out = queue.Queue()
+        self._out = queue.Queue(maxsize=MAX_OUT_QUEUE)
         self._events = []
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -142,6 +145,7 @@ class IrcConnection:
         self._cap_negotiating = False
         self._sasl_in_progress = False
         self._nick_attempt = 0
+        self._last_ctcp_reply = 0.0
 
     # -- public API ---------------------------------------------------------------------------
 
@@ -159,11 +163,17 @@ class IrcConnection:
             self._thread.join(wait)
         self._close()
 
+    def _enqueue(self, line):
+        try:
+            self._out.put_nowait(line)
+        except queue.Full:
+            pass
+
     def send(self, command, *params, tags=None):
-        self._out.put(format_line(command, *params, tags=tags))
+        self._enqueue(format_line(command, *params, tags=tags))
 
     def send_raw(self, line):
-        self._out.put(line.replace("\r", " ").replace("\n", " "))
+        self._enqueue(line.replace("\r", " ").replace("\n", " "))
 
     def drain_events(self):
         with self._lock:
@@ -388,7 +398,7 @@ class IrcConnection:
             for cap in acked:
                 if cap.startswith("-"):
                     self.caps.discard(cap[1:])
-                else:
+                elif cap in WANTED_CAPS or cap == "sasl":
                     self.caps.add(cap)
             if "sasl" in acked and not self.registered and self.config.wants_sasl:
                 self._sasl_in_progress = True
@@ -418,13 +428,20 @@ class IrcConnection:
         parsed = parse_ctcp(msg.trailing)
         if not parsed or parsed[0] == "ACTION" or not msg.nick:
             return False
+        mapping = self.isupport.get("CASEMAPPING") or "rfc1459"
+        if casefold(msg.param(0), mapping) != casefold(self.nick, mapping):
+            return True
+        now = time.time()
+        if now - self._last_ctcp_reply < CTCP_COOLDOWN or self._out.qsize() >= 32:
+            return True
         name, arg = parsed
         replies = {
             "VERSION": VERSION_REPLY,
-            "PING": arg,
+            "PING": arg[:128],
             "TIME": time.strftime("%a %b %d %H:%M:%S %Y"),
             "CLIENTINFO": "ACTION CLIENTINFO PING TIME VERSION",
         }
         if name in replies:
+            self._last_ctcp_reply = now
             self.send("NOTICE", msg.nick, ctcp(name, replies[name]))
         return True
