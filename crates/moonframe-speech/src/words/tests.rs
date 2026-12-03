@@ -275,6 +275,7 @@ fn engine(wait: &str) -> (tempfile::TempDir, Value) {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     let program = path.to_string_lossy().into_owned();
     let settings = json!({
+        "askers": ["editor"],
         "prefer": ["local"],
         "engines": {
             "local": { "kind": "command", "command": [program, "{file}"],
@@ -380,8 +381,15 @@ fn files_wait_their_turn_and_a_cancel_stops_one() {
     rig.until(|rig| rig.state()["media"][&*one]["progress"] == 0.5);
     assert_eq!(rig.state()["media"][&*two]["state"], "queued");
 
-    // Another mod's cancel of the same id is not this one's.
+    // Another mod's cancel of the same id is not this one's, and a mod
+    // not among `askers` may not ask at all.
     rig.tell("other", json!({ "cancel": 1 }));
+    rig.tell("other", json!({ "transcribe": { "id": "x", "path": two } }));
+    let refused = rig.answers("other", "x", 1).remove(0);
+    assert!(
+        refused["error"].as_str().unwrap().contains("askers"),
+        "{refused}"
+    );
     assert_eq!(rig.state()["media"][&*one]["state"], "transcribing");
     let started = Instant::now();
     rig.tell("editor", json!({ "cancel": 1 }));

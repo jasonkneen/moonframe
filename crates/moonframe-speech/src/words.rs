@@ -7,7 +7,10 @@
 //! times: Apple's on-device recognizer, or a program such as whisper.cpp
 //! given `words` arguments. Remote engines are never used for a file.
 //!
-//! Messages, from any mod:
+//! Messages, only from mods in `[settings] askers` (a file's words are
+//! shown to every mod, so only those may name a file to read); a cancel or
+//! forget from any other is ignored, and a transcribe answered with an
+//! error:
 //! - `{ transcribe = { path, id?, engine?, language?, fresh? } }` (or
 //!   `transcribe = path`) hears the file at `path`, after the files asked
 //!   before it. A file heard before and unchanged since (same size and
@@ -53,7 +56,7 @@ use {
     },
     cache::{Cache, Stamp},
     moonframe_core::Data,
-    moonframe_providers::{Handle, Native, Origin, from_json, owner, to_json},
+    moonframe_providers::{Handle, Mods, Native, Origin, from_json, owner, to_json},
     serde_json::{Value, json},
     std::{
         collections::{BTreeMap, VecDeque},
@@ -114,6 +117,8 @@ enum Entry {
 }
 
 pub(crate) struct Words {
+    /// The mods that may ask; none by default.
+    askers: Mods,
     engines: Engines,
     statuses: Vec<Status>,
     cache: Cache,
@@ -128,6 +133,7 @@ impl Words {
     /// default.
     pub(crate) fn new(cache: Option<PathBuf>) -> Self {
         Self {
+            askers: Mods::default(),
             engines: Engines::default(),
             statuses: Vec::new(),
             cache: Cache::new(cache.unwrap_or_else(Cache::default_dir)),
@@ -158,6 +164,10 @@ impl Words {
                 .unwrap_or(Value::Null),
             origin: host.origin(),
         };
+        if !self.askers.allows(from) {
+            let refused = format!("`{}` isn't in the words provider's askers", owner(from));
+            return answer(host, &asker, None, Err(refused));
+        }
         let Some(path) = path.filter(|path| PathBuf::from(path).is_absolute()) else {
             return answer(
                 host,
@@ -460,6 +470,7 @@ impl Native for Words {
         if let Some(dir) = settings.get("cache").and_then(Value::as_str) {
             self.cache = Cache::new(PathBuf::from(crate::engine::expand(dir)));
         }
+        self.askers = Mods::from_settings(host.settings(), "askers");
         self.engines = Engines::read_with(host.settings(), &[]);
         for problem in &self.engines.problems {
             tracing::warn!(target: "moonframe::words", "{problem}");
@@ -476,12 +487,17 @@ impl Native for Words {
 
     fn receive(&mut self, host: &Handle, from: &str, message: Data) {
         let message = to_json(&message);
+        let allowed = self.askers.allows(from);
         if let Some(request) = message.get("transcribe") {
             self.ask(host, from, request);
         } else if let Some(id) = message.get("cancel") {
-            self.cancel(host, from, id);
+            if allowed {
+                self.cancel(host, from, id);
+            }
         } else if let Some(path) = message.get("forget").and_then(Value::as_str) {
-            self.forget(&crate::engine::expand(path));
+            if allowed {
+                self.forget(&crate::engine::expand(path));
+            }
         } else {
             self.check_engines();
         }

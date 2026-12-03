@@ -17,6 +17,10 @@ interval = 0.25
 kind     = "native"
 
 [settings]
+# The mods that may ask for a file's words: the words are shown to every mod,
+# so only these may name a file to read. None in the starter; an app such
+# as Cutaway lists its own (copy this folder into the app's providers).
+askers = []
 # The engines a file that names none is heard by, best first.
 prefer = ["whisper", "apple"]
 # Where transcripts are kept; empty for the cache folder's `moonframe/words`.
