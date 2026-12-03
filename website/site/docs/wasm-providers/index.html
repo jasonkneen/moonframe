@@ -909,7 +909,7 @@ hop-by-hop headers are the host's, and naming one is an error), <code>body</code
 The answer is <code>status</code>, <code>url</code> (where it ended up after redirects),
 <code>headers</code> (names in lower case, repeats joined with <code>,</code>, <code>set-cookie</code>'s
 with a line break) and <code>body</code>, or <code>body_base64</code> when the body is not
-UTF-8, up to 4 MiB. A status of 404 or 500 is an answer, not an error;
+UTF-8, up to 4 MiB (and its headers up to 64 KiB). A status of 404 or 500 is an answer, not an error;
 a refused host, a timeout or a body too large is an error.</p>
 <ul>
 <li><code>fetch</code> holds the provider until the answer comes: 20 seconds by

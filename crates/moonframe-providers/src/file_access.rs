@@ -1,7 +1,8 @@
 //! Which files a provider with the `files` capability may read: only ones
 //! the user picked or dropped, which a mod its provider.toml names handed
-//! it (`app:allow-files`). The app checks the user gave that mod each path
-//! before it calls [`Providers::allow_files`](crate::Providers::allow_files).
+//! it (`app:allow-files`). [`Providers::allow_files`](crate::Providers::allow_files)
+//! takes the host's own answer to whether the user gave that mod each path,
+//! and refuses any it did not.
 //! Grants last until the app quits, as the user's picks do.
 //!
 //! ```toml
@@ -122,15 +123,17 @@ impl FileGrants {
 
 impl crate::Providers {
     /// Hands the provider `provider` the files and folders `paths`, for
-    /// the mod `from`, which the caller has checked the user gave them:
-    /// only a mod its provider.toml names in `[files] grants` may, and, for
-    /// an entry's provider, only one of its namespace. Answers the paths as
-    /// kept (canonical).
+    /// the mod `from`: only a mod its provider.toml names in `[files]
+    /// grants` may, and, for an entry's provider, only one of its
+    /// namespace; and only paths the user gave that mod, as `picked`
+    /// answers for each (canonical) path: what the user picked (`app:pick`)
+    /// or dropped for it. Answers the paths as kept (canonical).
     pub fn allow_files(
         &self,
         from: &str,
         provider: &str,
         paths: &[PathBuf],
+        picked: &dyn Fn(&Path) -> bool,
     ) -> Result<Vec<PathBuf>, moonframe_core::Error> {
         let problem = |text: String| moonframe_core::Error::new(text);
         let (folder, manifest) = match self.found.get(provider) {
@@ -171,7 +174,14 @@ impl crate::Providers {
             .iter()
             .map(|path| {
                 path.canonicalize()
-                    .map_err(|error| problem(format!("{}: {error}", path.display())))
+                    .ok()
+                    .filter(|real| picked(real))
+                    .ok_or_else(|| {
+                        problem(format!(
+                            "the user did not pick {} for this mod",
+                            path.display()
+                        ))
+                    })
             })
             .collect::<Result<Vec<_>, _>>()?;
         self.options

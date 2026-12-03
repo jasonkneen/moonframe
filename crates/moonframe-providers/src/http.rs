@@ -51,6 +51,8 @@ use {
 
 /// Requests one provider may have going at once.
 pub(crate) const MAX_IN_FLIGHT: usize = 8;
+/// Largest response head (status line and headers) read.
+const MAX_HEAD: usize = 64 * 1024;
 /// Bytes of answers that may wait for a provider to take them.
 pub(crate) const MAX_QUEUED: usize = 16 * 1024 * 1024;
 /// Longest the arguments may be: a body at its largest, as base64.
@@ -442,6 +444,9 @@ fn agent(reach: &Arc<Reach>) -> Agent {
         .timeout_resolve(Some(Duration::from_secs(10)))
         .timeout_connect(Some(Duration::from_secs(10)))
         .max_idle_connections_per_host(2)
+        // A response's head, all its headers together, is at most this:
+        // a server cannot fill memory with headers, as bodies are capped.
+        .max_response_header_size(MAX_HEAD)
         .build();
     Agent::with_parts(config, DefaultConnector::default(), Guard(reach.clone()))
 }

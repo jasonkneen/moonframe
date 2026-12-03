@@ -299,14 +299,17 @@ impl Hub {
     }
 
     /// Hands a provider files for its `files` capability
-    /// (`app:allow-files`), for the mod `from`, which the user gave them.
+    /// (`app:allow-files`), for the mod `from`: only those the user picked
+    /// or dropped for it.
     pub(super) fn allow_files(
         &self,
         from: &str,
         provider: &str,
         paths: &[PathBuf],
     ) -> Result<Vec<PathBuf>, Error> {
-        self.providers.allow_files(from, provider, paths)
+        self.providers.allow_files(from, provider, paths, &|real| {
+            crate::render::images::is_granted(from, real)
+        })
     }
 
     /// Starts the provider `name` again (`app:restart`, or Retry).

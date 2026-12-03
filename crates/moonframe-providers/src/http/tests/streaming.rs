@@ -389,3 +389,14 @@ fn a_websocket_refuses_more_than_it_can_hold_to_send() {
     assert!(error.contains("waiting to go out"), "{error}");
     assert!(sent <= 16, "refused after {sent} messages");
 }
+
+#[test]
+fn a_response_head_too_large_is_an_error() {
+    let (port, _) = server(|_| {
+        let huge = format!("X-Huge: {}\r\n", "h".repeat(100 * 1024));
+        answer("200 OK", &huge, b"ok")
+    });
+    let (mut client, _) = client(&["api.test"]);
+    let args = json!({ "url": format!("http://api.test:{port}/") });
+    assert!(client.call("fetch", &args.to_string()).is_err());
+}

@@ -94,29 +94,18 @@ impl MoonframeApp {
             }
             return;
         }
-        let picked: Result<Vec<PathBuf>, String> = request
-            .paths
-            .iter()
-            .map(|path| {
-                PathBuf::from(path)
-                    .canonicalize()
-                    .ok()
-                    .filter(|real| crate::render::images::is_granted(from, real))
-                    .ok_or_else(|| format!("the user did not pick {path} for this mod"))
+        let paths: Vec<PathBuf> = request.paths.iter().map(PathBuf::from).collect();
+        let done = self
+            .hub
+            .update(cx, |hub, _| {
+                hub.allow_files(from, &request.provider, &paths)
             })
-            .collect();
-        let done = picked.and_then(|paths| {
-            self.hub
-                .update(cx, |hub, _| {
-                    hub.allow_files(from, &request.provider, &paths)
-                })
-                .map(|kept| {
-                    kept.into_iter()
-                        .map(|path| path.to_string_lossy().into_owned())
-                        .collect()
-                })
-                .map_err(|problem| problem.to_string())
-        });
+            .map(|kept| {
+                kept.into_iter()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .collect()
+            })
+            .map_err(|problem| problem.to_string());
         match (&done, request.answer(done.clone())) {
             (_, Some(answer)) => self.deliver(from, answer, cx),
             (Err(problem), None) => self

@@ -77,13 +77,22 @@ fn only_the_mods_a_provider_names_hand_it_files() {
         },
     );
     let real = picked.canonicalize().unwrap();
+    let real_picked = real.clone();
+    // A path the user did not give the mod is refused, whatever it asks.
+    let other = dir.path().join("other.txt");
+    fs::write(&other, "x").unwrap();
+    let error = providers
+        .allow_files("import", "importer", &[other], &|real| real == real_picked)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("did not pick"), "{error}");
     for (from, provider, problem) in [
         ("other", "importer", "not `other`"),
         ("import", "plain", "takes no files"),
         ("import", "gone", "no provider `gone`"),
     ] {
         let error = providers
-            .allow_files(from, provider, std::slice::from_ref(&picked))
+            .allow_files(from, provider, std::slice::from_ref(&picked), &|_| true)
             .unwrap_err()
             .to_string();
         assert!(error.contains(problem), "{from} {provider}: {error}");
@@ -91,7 +100,8 @@ fn only_the_mods_a_provider_names_hand_it_files() {
     assert!(!grants.allows("importer", &folder, &real));
     assert_eq!(
         providers
-            .allow_files("import/list#1", "importer", &[picked])
+            .allow_files("import/list#1", "importer", &[picked], &|real| real
+                == real_picked)
             .unwrap(),
         std::slice::from_ref(&real)
     );

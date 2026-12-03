@@ -840,7 +840,7 @@ hop-by-hop headers are the host's, and naming one is an error), `body`
 The answer is `status`, `url` (where it ended up after redirects),
 `headers` (names in lower case, repeats joined with `, `, `set-cookie`'s
 with a line break) and `body`, or `body_base64` when the body is not
-UTF-8, up to 4 MiB. A status of 404 or 500 is an answer, not an error;
+UTF-8, up to 4 MiB (and its headers up to 64 KiB). A status of 404 or 500 is an answer, not an error;
 a refused host, a timeout or a body too large is an error.
 
 - `fetch` holds the provider until the answer comes: 20 seconds by
