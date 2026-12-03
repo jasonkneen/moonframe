@@ -84,6 +84,7 @@ class Backend:
         self.flat_topics = ("",)
         self.send_topic = ""
         self.typing = {}
+        self._to_read = []
 
     # ----- the account -------------------------------------------------
 
@@ -252,6 +253,13 @@ class Backend:
                         self._event(event)
                     except (KeyError, TypeError, ValueError) as exc:
                         print(f"chorus-zulip: skipped an event: {exc!r}", file=sys.stderr)
+            with self.lock:
+                to_read, self._to_read = self._to_read, []
+            if to_read:
+                try:
+                    client.mark_read(to_read)
+                except ZulipError as exc:
+                    print(f"chorus-zulip: could not mark read: {exc}", file=sys.stderr)
 
     def _event(self, e):
         kind = e.get("type")
@@ -263,7 +271,10 @@ class Backend:
             if rid in self.cache:
                 self._cache_message(rid, m)
                 self.emit_timeline(rid)
-            if rid != self.active and int(m.get("sender_id", 0)) != self.self_id:
+            if rid == self.active:
+                # Arriving in the room on show: read, here and on the server.
+                self._to_read.append(m["id"])
+            elif int(m.get("sender_id", 0)) != self.self_id:
                 self.unread[rid] = self.unread.get(rid, 0) + 1
             self.emit_rooms()
         elif kind == "reaction":
@@ -365,10 +376,20 @@ class Backend:
             raise ZulipError(f"no room {rid}")
         kind, target = parsed
         narrow = [{"operator": "stream", "operand": target}] if kind == "stream" else [{"operator": "dm", "operand": target}]
+        with self.lock:
+            # Cache the room before fetching, so what arrives meanwhile is kept.
+            self.active = rid
+            self.cache.setdefault(rid, {})
         messages = self._client().messages(narrow)
         with self.lock:
-            self.active = rid
-            self.cache[rid] = {m["id"]: m for m in messages}
+            # History first, then what the queue brought during the fetch
+            # (newer, and edits the fetch may predate) over it.
+            arrived = self.cache.get(rid, {})
+            fetched = {m["id"]: m for m in messages}
+            fetched.update(arrived)
+            self.cache[rid] = {}
+            for m in sorted(fetched.values(), key=lambda m: m["id"]):
+                self._cache_message(rid, m)
             self.unread[rid] = 0
             self.emit_timeline(rid)
             self.emit_rooms()

@@ -188,6 +188,34 @@ class TestAccounts(unittest.TestCase):
         self.assertEqual(backend.self_id, 9)
 
 
+class TestOpening(unittest.TestCase):
+    def test_messages_arriving_while_a_room_opens_are_kept_and_read(self):
+        said = []
+        backend = Backend("/nonexistent", lambda ev, **f: said.append(dict(f, ev=ev)))
+        backend.self_id = ME
+
+        class Client:
+            server = "https://x"
+            marked = []
+
+            def messages(self, narrow):
+                # The queue brings a new message while the history loads.
+                backend._event({"type": "message", "message": msg(9, "", ts=900, content="live")})
+                return [msg(1, "", ts=100, content="old")]
+
+            def mark_read(self, ids):
+                Client.marked += list(ids)
+
+        backend.client = Client()
+        backend.open("s:4")
+        self.assertEqual(sorted(backend.cache["s:4"]), [1, 9])
+        timeline = [e for e in said if e["ev"] == "timeline"][-1]
+        self.assertEqual([m["body"] for m in timeline["messages"]], ["old", "live"])
+        backend._event({"type": "message", "message": msg(10, "", ts=1000, content="after")})
+        self.assertIn(10, backend._to_read)
+        self.assertEqual(backend.unread.get("s:4", 0), 0)
+
+
 class Redirecting(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(302)

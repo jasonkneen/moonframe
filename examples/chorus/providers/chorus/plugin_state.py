@@ -134,14 +134,15 @@ def ensure_member(store, ids, mxid, name=None):
     return member
 
 
-def apply_members(store, ids, room_id, members):
-    """Names the members; with a `room_id`, also counts that room's."""
+def apply_members(store, ids, room_id, members, total=None):
+    """Names the members; with a `room_id`, also counts that room's: `total`
+    when the members came in batches, else these."""
     for m in members or []:
         if isinstance(m, dict) and m.get("id"):
             ensure_member(store, ids, m["id"], m.get("name"))
     ch = store["channels"].get(ids.room(room_id)) if room_id else None
     if ch is not None and members:
-        ch["member_count"] = len(members)
+        ch["member_count"] = int(total) if isinstance(total, int) else len(members)
 
 
 def apply_rooms(store, ids, rooms):

@@ -293,8 +293,35 @@ async fn absorb(client: &Client, shared: &SharedRef, out: &Out, response: SyncRe
     if rooms_changed || !changed.is_empty() {
         emit_rooms(client, shared, out).await;
     }
+    let active = shared.lock().unwrap().active.clone();
     for room_id in changed {
         emit_timeline(shared, out, &room_id);
+        // What arrives in the room on show is read.
+        if active.as_deref() == Some(room_id.as_str())
+            && let Some(room) = client.get_room(&room_id_of(&room_id))
+        {
+            mark_read(&room, shared).await;
+        }
+    }
+}
+
+/// Sends a read receipt for the newest event of a room.
+pub async fn mark_read(room: &Room, shared: &SharedRef) {
+    let latest = {
+        let guard = shared.lock().unwrap();
+        guard
+            .logs
+            .get(room.room_id().as_str())
+            .and_then(RoomLog::latest_id)
+    };
+    if let Some(latest) = latest.and_then(|id| matrix_sdk::ruma::OwnedEventId::try_from(id).ok()) {
+        let _ = room
+            .send_single_receipt(
+                matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType::Read,
+                matrix_sdk::ruma::events::receipt::ReceiptThread::Unthreaded,
+                latest,
+            )
+            .await;
     }
 }
 

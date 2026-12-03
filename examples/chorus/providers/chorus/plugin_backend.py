@@ -144,7 +144,7 @@ class PluginBackend:
             convert_messages(store, self.ids, str(event.get("room_id")), event.get("messages"))
             return True
         if kind == "members":
-            apply_members(store, self.ids, event.get("room_id"), event.get("members"))
+            apply_members(store, self.ids, event.get("room_id"), event.get("members"), event.get("total"))
             return True
         if kind == "typing":
             rid = self.ids.room(event.get("room_id"))

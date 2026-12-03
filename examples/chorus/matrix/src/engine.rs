@@ -7,14 +7,10 @@ use {
         room::MessagesOptions,
         ruma::{
             OwnedEventId, OwnedRoomId, OwnedUserId, UInt,
-            api::client::{
-                receipt::create_receipt::v3::ReceiptType,
-                room::{
-                    Visibility,
-                    create_room::v3::{Request as CreateRoom, RoomPreset},
-                },
+            api::client::room::{
+                Visibility,
+                create_room::v3::{Request as CreateRoom, RoomPreset},
             },
-            events::receipt::ReceiptThread,
             serde::Raw,
         },
     },
@@ -28,6 +24,9 @@ use crate::{
     rooms,
     session::{self, Paths},
 };
+
+/// The most members in one publish (three values each).
+const MEMBER_BATCH: usize = 1000;
 
 pub struct Engine {
     out: Out,
@@ -334,10 +333,18 @@ impl Engine {
         live::refresh_redactors(&room, &self.shared).await;
         live::unlock(&room, &self.shared).await;
         live::emit_timeline(&self.shared, &self.out, room_id);
+        // A publish holds at most 10,000 values: members go in batches, the
+        // last naming the room so Chorus counts them all.
         let members = rooms::members(&room).await;
-        self.out
-            .emit("members", json!({ "room_id": room_id, "members": members }));
-        self.mark_read(&room).await;
+        let batches: Vec<_> = members.chunks(MEMBER_BATCH).collect();
+        for (i, batch) in batches.iter().enumerate() {
+            let room = (i + 1 == batches.len()).then_some(room_id);
+            self.out.emit(
+                "members",
+                json!({ "room_id": room, "members": batch, "total": members.len() }),
+            );
+        }
+        live::mark_read(&room, &self.shared).await;
         Ok(())
     }
 
@@ -379,17 +386,6 @@ impl Engine {
         log.prev_token = page.end;
         log.backfilled = true;
         Ok(grew || first)
-    }
-
-    async fn mark_read(&self, room: &Room) {
-        let latest = self
-            .with_log(room.room_id().as_str(), |log| log.latest_id())
-            .flatten();
-        if let Some(latest) = latest.and_then(|id| OwnedEventId::try_from(id).ok()) {
-            let _ = room
-                .send_single_receipt(ReceiptType::Read, ReceiptThread::Unthreaded, latest)
-                .await;
-        }
     }
 
     async fn opened(&mut self, room: &Room) {

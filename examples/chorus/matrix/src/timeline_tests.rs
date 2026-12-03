@@ -237,3 +237,14 @@ fn a_server_applied_redaction_always_counts() {
     gone["unsigned"] = json!({ "redacted_because": { "sender": "@mod:x" } });
     assert!(log(vec![gone]).project("@a:x").is_empty());
 }
+
+#[test]
+fn a_huge_page_of_history_is_capped() {
+    let mut log = log(vec![text("$new", "@a:x", 1_000_000, "newest")]);
+    let page: Vec<Value> = (0..5_000)
+        .map(|i| text(&format!("$o{i}"), "@a:x", i, "old"))
+        .collect();
+    assert!(log.prepend(page));
+    assert_eq!(log.len(), super::KEEP);
+    assert_eq!(log.latest_id().as_deref(), Some("$new"));
+}

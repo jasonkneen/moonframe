@@ -284,6 +284,12 @@ class TestPluginRuntime(unittest.TestCase):
         self.rt.handle_message({"cmd": "close_picker"})
         self.assertNotIn(picked, [m["id"] for m in self.rt.snapshot()["members"]])
 
+    def test_members_in_batches_count_the_whole_room(self):
+        self.sign_in()
+        self.event({"ev": "members", "members": [{"id": "@a:x", "name": "A"}]})
+        self.event({"ev": "members", "room_id": ROOM, "members": [{"id": "@b:x", "name": "B"}], "total": 2500})
+        self.assertEqual(self.rt.snapshot()["channel"]["member_count"], 2500)
+
     def test_a_dropped_session_falls_back_to_demo(self):
         self.sign_in()
         self.event({"ev": "status", "state": "logged_out", "error": "token revoked"})

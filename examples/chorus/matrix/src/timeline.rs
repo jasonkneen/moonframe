@@ -92,8 +92,11 @@ impl RoomLog {
 
     /// Puts older events (oldest first) before those it has.
     pub fn prepend(&mut self, older: Vec<Value>) -> bool {
+        // The server sets a page's size: take at most what the log keeps,
+        // the newest of them, whatever it sends.
+        let skip = older.len().saturating_sub(KEEP);
         let mut fresh = Vec::new();
-        for event in older {
+        for event in older.into_iter().skip(skip) {
             if let Some(id) = event_id(&event)
                 && self.ids.insert(id)
             {
@@ -105,6 +108,13 @@ impl RoomLog {
         }
         fresh.append(&mut self.events);
         self.events = fresh;
+        // Over KEEP, the oldest go, as they do when `push` adds.
+        let extra = self.events.len().saturating_sub(KEEP);
+        for gone in self.events.drain(..extra) {
+            if let Some(id) = event_id(&gone) {
+                self.ids.remove(&id);
+            }
+        }
         true
     }
 

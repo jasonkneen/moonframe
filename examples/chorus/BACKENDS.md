@@ -73,7 +73,7 @@ Each event is a JSON object with `ev` naming it.
 | `status` | `state`, `user_id`, `account`, `server`, `detail`, `error`, `has_saved_session` | whenever it changes |
 | `rooms` | `rooms`: every room, each a **room** | after signing in, and when the list or an unread count changes |
 | `timeline` | `room_id`, `messages`: the room's messages, oldest first, each a **message**; `more` | after `open`, and when a message in a loaded room arrives, changes or goes |
-| `members` | `members`: `{ id, name }`; optional `room_id` (then also its member count) | after signing in or opening a room |
+| `members` | `members`: `{ id, name }`; optional `room_id` (then also its member count) and `total` (that count, when members come in batches) | after signing in or opening a room; split a large list into batches of ~1,000 |
 | `typing` | `room_id`, `user_ids` | as people start and stop |
 | `opened` | `room_id`, and `request` when answering a command that carried one | after `create_room`, `create_dm` or `join`: Chorus switches to it |
 | `notice` | `text`, `tone` (`accent`, `muted`, `danger`) | a line for the user: a failed send, a created room |
