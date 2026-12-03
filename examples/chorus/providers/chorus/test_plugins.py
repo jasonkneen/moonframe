@@ -99,7 +99,7 @@ class TestPluginRuntime(unittest.TestCase):
         return rt
 
     def event(self, event, rt=None):
-        (rt or self.rt).handle_message({"cmd": "backend_event", "backend": "acme", "event": event})
+        (rt or self.rt).handle_message({"cmd": "backend_event", "backend": "acme", "event": event}, "backends")
         (rt or self.rt).step()
 
     def outbox(self, rt=None):
@@ -107,7 +107,7 @@ class TestPluginRuntime(unittest.TestCase):
 
     def sign_in(self):
         self.event(dict(HELLO))
-        self.rt.handle_message({"cmd": "backend_signing_in", "backend": "acme"})
+        self.rt.handle_message({"cmd": "backend_signing_in", "backend": "acme"}, "backends")
         self.event({"ev": "status", "state": "live", "user_id": ME, "server": "https://example.org"})
         self.event({"ev": "rooms", "rooms": ROOMS})
         self.event({"ev": "members", "members": [{"id": BOB, "name": "Bob Builder"}]})
@@ -146,9 +146,9 @@ class TestPluginRuntime(unittest.TestCase):
         self.sign_in()
         box = self.rt.snapshot()["outbox"]
         self.assertTrue(box["items"])
-        self.rt.handle_message({"cmd": "outbox_ack", "epoch": box["epoch"], "seq": box["items"][-1]["seq"]})
+        self.rt.handle_message({"cmd": "outbox_ack", "epoch": box["epoch"], "seq": box["items"][-1]["seq"]}, "backends")
         self.assertEqual(self.outbox(), [])
-        self.rt.handle_message({"cmd": "outbox_ack", "epoch": "other", "seq": 10**6})
+        self.rt.handle_message({"cmd": "outbox_ack", "epoch": "other", "seq": 10**6}, "backends")
 
     def test_a_direct_message_opens_and_sends_its_first_line(self):
         self.sign_in()
@@ -161,7 +161,7 @@ class TestPluginRuntime(unittest.TestCase):
 
     def test_signing_out_returns_to_demo_mode_and_forgets(self):
         self.sign_in()
-        self.rt.handle_message({"cmd": "backend_disconnect", "backend": "acme", "forget": True})
+        self.rt.handle_message({"cmd": "backend_disconnect", "backend": "acme", "forget": True}, "backends")
         snap = self.rt.snapshot()
         self.assertEqual(snap["backend"], "demo")
         self.assertIn({"op": "logout", "forget": True}, self.outbox())
@@ -189,7 +189,7 @@ class TestPluginRuntime(unittest.TestCase):
     def test_members_sent_before_the_status_keep_their_names(self):
         # Zulip names everyone, then says who you are.
         self.event(dict(HELLO))
-        self.rt.handle_message({"cmd": "backend_signing_in", "backend": "acme"})
+        self.rt.handle_message({"cmd": "backend_signing_in", "backend": "acme"}, "backends")
         self.event({"ev": "status", "state": "connecting"})
         self.event({"ev": "members", "members": [{"id": "8", "name": "Maya Chen"}, {"id": "9", "name": "Kenji Sato"}]})
         self.event({"ev": "rooms", "rooms": ROOMS})
@@ -202,9 +202,24 @@ class TestPluginRuntime(unittest.TestCase):
 
     def test_a_new_sign_in_starts_from_an_empty_store(self):
         self.sign_in()
-        self.rt.handle_message({"cmd": "backend_disconnect", "backend": "acme", "forget": True})
-        self.rt.handle_message({"cmd": "backend_signing_in", "backend": "acme"})
+        self.rt.handle_message({"cmd": "backend_disconnect", "backend": "acme", "forget": True}, "backends")
+        self.rt.handle_message({"cmd": "backend_signing_in", "backend": "acme"}, "backends")
         self.assertEqual(self.rt.plugins.known("acme").store["channels"], {})
+
+    def test_only_the_relay_speaks_for_backends(self):
+        self.sign_in()
+        forged = {"cmd": "backend_event", "backend": "acme", "event": {"ev": "timeline", "room_id": ROOM,
+                  "messages": [message("$x", BOB, "forged")]}}
+        self.rt.handle_message(forged, "feed")
+        self.rt.handle_message({"cmd": "backend_disconnect", "backend": "acme", "forget": True}, "feed")
+        self.rt.handle_message({"cmd": "outbox_ack", "epoch": self.rt.plugins.epoch, "seq": 10**6}, "feed")
+        snap = self.rt.snapshot()
+        self.assertNotIn("forged", [m["body"] for m in snap["messages"]])
+        self.assertEqual(snap["backend"], "acme")
+        self.assertTrue(snap["outbox"]["items"])
+        import json
+        self.rt.receive(json.dumps({"from": "backends", "message": forged}).encode())
+        self.assertIn("forged", [m["body"] for m in self.rt.snapshot()["messages"]])
 
     def test_a_dropped_session_falls_back_to_demo(self):
         self.sign_in()

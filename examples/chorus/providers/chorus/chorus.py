@@ -309,7 +309,8 @@ class Runtime:
 
         return changed
 
-    def handle_message(self, msg):
+    def handle_message(self, msg, sender=""):
+        """`sender` is the mod that sent it, as Moonframe names it."""
         if not isinstance(msg, dict):
             return
         cmd = msg.get("cmd")
@@ -322,7 +323,7 @@ class Runtime:
                     self.campfire.error = None
             return
 
-        if self.plugins.handle(self, msg):
+        if self.plugins.handle(self, msg, sender):
             return
 
         if cmd == "close_modal":
@@ -405,7 +406,7 @@ class Runtime:
             return
         msg = value.get("message") if isinstance(value, dict) else None
         if isinstance(msg, dict):
-            self.handle_message(msg)
+            self.handle_message(msg, str(value.get("from") or ""))
 
     def snapshot(self):
         snap = out(

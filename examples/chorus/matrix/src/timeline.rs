@@ -18,6 +18,21 @@ pub struct RoomLog {
     pub prev_token: Option<String>,
     /// Whether `/messages` has filled it (sync alone gives a short tail).
     pub backfilled: bool,
+    /// Who may redact other people's events, from the room's power levels.
+    pub redactors: Redactors,
+}
+
+/// Who may redact events they did not send. Anyone may redact their own.
+#[derive(Debug, Default)]
+pub struct Redactors {
+    pub everyone: bool,
+    pub users: HashSet<String>,
+}
+
+impl Redactors {
+    fn allow(&self, user: &str) -> bool {
+        self.everyone || self.users.contains(user)
+    }
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -158,7 +173,15 @@ impl RoomLog {
             .unwrap_or_else(|| root.to_owned())
     }
 
+    /// The events taken back. A redaction counts when its sender wrote the
+    /// event or may redact others' (the server enforces neither for what it
+    /// relays); one the server applied itself (`redacted_because`) always.
     fn redacted(&self) -> HashSet<String> {
+        let authors: HashMap<String, &str> = self
+            .events
+            .iter()
+            .filter_map(|e| Some((event_id(e)?, sender(e))))
+            .collect();
         let mut out = HashSet::new();
         for event in &self.events {
             if kind(event) == "m.room.redaction" {
@@ -166,7 +189,11 @@ impl RoomLog {
                     .get("redacts")
                     .or_else(|| event.pointer("/content/redacts"))
                     .and_then(Value::as_str);
-                if let Some(target) = target {
+                let by = sender(event);
+                if let Some(target) = target
+                    && let Some(author) = authors.get(target)
+                    && (*author == by || self.redactors.allow(by))
+                {
                     out.insert(target.to_owned());
                 }
             }

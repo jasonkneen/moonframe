@@ -331,6 +331,7 @@ impl Engine {
         if !backfilled {
             self.backfill(&room, 60).await?;
         }
+        live::refresh_redactors(&room, &self.shared).await;
         live::unlock(&room, &self.shared).await;
         live::emit_timeline(&self.shared, &self.out, room_id);
         let members = rooms::members(&room).await;

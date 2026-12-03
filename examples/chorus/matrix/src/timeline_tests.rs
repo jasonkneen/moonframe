@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::RoomLog;
+use super::{Redactors, RoomLog};
 
 fn text(id: &str, sender: &str, ts: i64, body: &str) -> Value {
     json!({
@@ -203,4 +203,37 @@ fn older_events_go_before_and_skip_known_ones() {
     assert_eq!(shown.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), [
         "$1", "$2"
     ]);
+}
+
+fn redaction(id: &str, by: &str, target: &str) -> Value {
+    json!({ "type": "m.room.redaction", "event_id": id, "sender": by, "origin_server_ts": 50, "redacts": target, "content": {} })
+}
+
+#[test]
+fn a_redaction_by_someone_without_the_right_is_ignored() {
+    let log = log(vec![
+        text("$1", "@a:x", 10, "mine"),
+        redaction("$r", "@mallory:x", "$1"),
+    ]);
+    assert_eq!(log.project("@a:x").len(), 1);
+}
+
+#[test]
+fn a_moderator_may_redact_others() {
+    let mut log = log(vec![
+        text("$1", "@a:x", 10, "spam"),
+        redaction("$r", "@mod:x", "$1"),
+    ]);
+    log.redactors = Redactors {
+        everyone: false,
+        users: ["@mod:x".to_owned()].into(),
+    };
+    assert!(log.project("@a:x").is_empty());
+}
+
+#[test]
+fn a_server_applied_redaction_always_counts() {
+    let mut gone = text("$1", "@a:x", 10, "");
+    gone["unsigned"] = json!({ "redacted_because": { "sender": "@mod:x" } });
+    assert!(log(vec![gone]).project("@a:x").is_empty());
 }

@@ -168,6 +168,8 @@ pub async fn run(client: Client, shared: SharedRef, out: Out) {
 
 async fn absorb(client: &Client, shared: &SharedRef, out: &Out, response: SyncResponse) {
     let mut changed: HashSet<String> = HashSet::new();
+    // Rooms whose power levels changed: who may redact must be read again.
+    let mut levels: HashSet<String> = HashSet::new();
     let mut rooms_changed = !response.rooms.invited.is_empty() || !response.rooms.left.is_empty();
     {
         let mut guard = shared.lock().unwrap();
@@ -184,9 +186,13 @@ async fn absorb(client: &Client, shared: &SharedRef, out: &Out, response: SyncRe
                 log.prev_token = update.timeline.prev_batch.clone();
             }
             for event in &update.timeline.events {
-                if let Ok(value) = serde_json::from_str::<Value>(event.raw().json().get())
-                    && log.push(value)
-                {
+                let Ok(value) = serde_json::from_str::<Value>(event.raw().json().get()) else {
+                    continue;
+                };
+                if value.get("type").and_then(Value::as_str) == Some("m.room.power_levels") {
+                    levels.insert(id.clone());
+                }
+                if log.push(value) {
                     changed.insert(id.clone());
                 }
             }
@@ -221,6 +227,12 @@ async fn absorb(client: &Client, shared: &SharedRef, out: &Out, response: SyncRe
             }
         }
     }
+    for room_id in levels {
+        if let Some(room) = client.get_room(&room_id_of(&room_id)) {
+            refresh_redactors(&room, shared).await;
+            changed.insert(room_id);
+        }
+    }
     // Keys that came with this sync may open messages that arrived locked.
     if !response.to_device.is_empty() {
         for room_id in locked_rooms(shared) {
@@ -251,6 +263,21 @@ fn locked_rooms(shared: &SharedRef) -> Vec<String> {
         .filter(|(_, log)| !log.locked_ids().is_empty())
         .map(|(id, _)| id.clone())
         .collect()
+}
+
+/// Learns from the room's power levels who may redact others' events.
+pub async fn refresh_redactors(room: &Room, shared: &SharedRef) {
+    let levels = room.power_levels_or_default().await;
+    let everyone = levels.users_default >= levels.redact;
+    let users = levels
+        .users
+        .keys()
+        .filter(|u| levels.user_can_redact_event_of_other(u))
+        .map(|u| u.to_string())
+        .collect();
+    let mut guard = shared.lock().unwrap();
+    let log = guard.logs.entry(room.room_id().to_string()).or_default();
+    log.redactors = crate::timeline::Redactors { everyone, users };
 }
 
 /// Fetches the locked events of a room again, which decrypts those whose

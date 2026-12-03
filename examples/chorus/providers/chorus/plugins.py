@@ -10,11 +10,16 @@ on and acknowledges with `ack`.
 import json
 import os
 import secrets
+import sys
 
 from plugin_backend import PluginBackend
 
 # The most commands waiting for the relay; older ones are dropped.
 OUTBOX_LIMIT = 64
+
+# The mod that relays for the backends; only it may speak for them.
+RELAY = "backends"
+RELAY_ONLY = ("backend_event", "outbox_ack", "backend_signing_in", "backend_disconnect")
 
 
 class Plugins:
@@ -136,10 +141,15 @@ class Plugins:
             backend.disconnect(clear_saved=False)
         self.remember(None)
 
-    def handle(self, rt, msg):
+    def handle(self, rt, msg, sender=""):
         """Handles the commands about backends themselves; False for the
-        rest, which go to the active backend."""
+        rest, which go to the active backend. A backend's events, the relay's
+        acknowledgements and sign-in news count only from the relay mod, so
+        another mod can't pass itself off as a server."""
         cmd = msg.get("cmd")
+        if cmd in RELAY_ONLY and sender != RELAY:
+            print(f"chorus: ignored {cmd} from {sender or 'the app'}", file=sys.stderr)
+            return True
         if cmd == "backend_event":
             self.event(msg.get("backend"), msg.get("event"), rt.active_backend)
             return True
