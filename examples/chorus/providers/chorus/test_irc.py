@@ -504,6 +504,19 @@ class TestIrcRuntime(IrcHarness, unittest.TestCase):
             conn.send("PRIVMSG", "#chorus", f"line {i}")
         self.assertLessEqual(conn._out.qsize(), MAX_OUT_QUEUE)
 
+    def test_messages_for_unjoined_or_listed_channels_are_dropped(self):
+        self.state.add_bot("kenji", ["#listed"])
+        self.connect_and_join()
+        self.rt.handle_message({"cmd": "set_view", "view": "browser"})
+        self.assertTrue(pump(self.rt, lambda: "#listed" in self.rt.irc.store["channels"]))
+        for c in self.state.real_clients():
+            c.send(":kenji!u@h PRIVMSG #listed :unsolicited flood")
+            c.send(":kenji!u@h PRIVMSG #neverjoined :also unsolicited")
+        time.sleep(0.2)
+        self.rt.step()
+        self.assertEqual(self.bodies("#listed"), [])
+        self.assertNotIn("#neverjoined", self.rt.irc.store["channels"])
+
 
 for _name in PROFILES:
     _cls = type(f"Test{_name.capitalize()}", (IrcNetworkTests, unittest.TestCase), {"PROFILE": _name})

@@ -252,9 +252,9 @@ def _privmsg(be, msg, rt):
     from_self = _is_self(be, msg.nick)
     if be.is_channel(target):
         cid = casefold(target, be.mapping)
-        if cid not in be.store["channels"] and tracked_channel_count(be.store) >= CHANNEL_LIMIT:
+        ch = be.store["channels"].get(cid)
+        if ch is None or ch.get("_listed") or (not ch.get("joined") and not from_self):
             return
-        cid = ensure_channel(be.store, target, be.mapping, joined=False)["id"]
         label = target
     else:
         peer = target if from_self else msg.nick
@@ -398,7 +398,8 @@ def _numeric(be, msg, rt):
         return
     if code == "353" and len(args) >= 3:
         cid = casefold(args[1], be.mapping)
-        if cid not in be.store["channels"]:
+        ch = be.store["channels"].get(cid)
+        if ch is None or not ch.get("joined"):
             return
         pending = be.names_pending.setdefault(cid, {})
         symbols = be.isupport.get("PREFIX", ("ov", "@+"))[1]

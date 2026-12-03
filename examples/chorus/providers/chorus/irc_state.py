@@ -13,6 +13,7 @@ from irc_protocol import casefold, highest_prefix
 
 SERVER_BUFFER = "*server"
 HISTORY_LIMIT = 500
+MAX_BODY_CHARS = 2048
 ACTIVITY_LIMIT = 50
 CHANNEL_LIMIT = 100
 DM_LIMIT = 100
@@ -323,7 +324,7 @@ def add_message(store, cid, author_id, body, tags=None, mentioned=False, notice=
         "date": date_label,
         "time": time_label,
         "short_time": time_label,
-        "body": body,
+        "body": str(body or "")[:MAX_BODY_CHARS],
         "reactions": [],
         "mentioned": bool(mentioned),
     }
