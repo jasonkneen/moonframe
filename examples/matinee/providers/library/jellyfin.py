@@ -5,6 +5,7 @@ and artwork. Standard library only."""
 
 import http.client
 import json
+import re
 import socket
 import threading
 import time
@@ -96,7 +97,11 @@ def discover(wait=1.5):
         while True:
             data, _ = sock.recvfrom(4096)
             server = json.loads(data)
-            found[server["Id"]] = {"id": server["Id"], "name": server.get("Name"), "address": server.get("Address")}
+            # Anyone on the network can answer, so its scheme isn't the
+            # user's choice: dropped, HTTPS is tried first and plain HTTP
+            # still asks.
+            address = re.sub(r"^[a-zA-Z]+://", "", server.get("Address") or "")
+            found[server["Id"]] = {"id": server["Id"], "name": server.get("Name"), "address": address}
     except (OSError, ValueError, KeyError):
         pass
     finally:

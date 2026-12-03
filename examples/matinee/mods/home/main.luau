@@ -276,7 +276,10 @@ return mod<<State>> {
 			(state :: any)[msg.msg] = msg.value or ""
 			return state
 		elseif msg.use then
-			state.address = msg.use
+			-- A found server's address came from the network, not the
+			-- user: without its scheme, HTTPS is tried first and plain
+			-- HTTP still asks.
+			state.address = (string.gsub(msg.use, "^%a+://", ""))
 			return state
 		elseif msg.styles then
 			state.home_style = msg.styles.home or state.home_style
