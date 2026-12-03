@@ -249,7 +249,10 @@ impl HttpGrants {
         allow: bool,
     ) -> Result<(), String> {
         let mut granted = self.lock();
-        let kept = granted.providers.entry(provider.to_owned()).or_default();
+        // Changed on a copy, which replaces the live grants only once it is
+        // kept: a grant or a revoke that cannot be saved changes nothing.
+        let mut providers = granted.providers.clone();
+        let kept = providers.entry(provider.to_owned()).or_default();
         if kept.folder != folder {
             *kept = Kept {
                 folder: folder.to_owned(),
@@ -266,29 +269,38 @@ impl HttpGrants {
         } else {
             kept.hosts.remove(host);
             if kept.hosts.is_empty() {
-                granted.providers.remove(provider);
+                providers.remove(provider);
             }
         }
-        granted.save()
+        save(granted.file.as_deref(), &providers)?;
+        granted.providers = providers;
+        Ok(())
     }
 }
 
-impl Granted {
-    fn save(&self) -> Result<(), String> {
-        let Some(file) = &self.file else {
-            return Ok(());
-        };
-        let text =
-            serde_json::to_string_pretty(&self.providers).map_err(|error| error.to_string())?;
-        if let Some(dir) = file.parent() {
-            fs::create_dir_all(dir)
-                .map_err(|error| format!("cannot make {}: {error}", dir.display()))?;
-        }
-        let written = file.with_extension("json.new");
-        fs::write(&written, text)
-            .and_then(|()| fs::rename(&written, file))
-            .map_err(|error| format!("cannot keep http grants in {}: {error}", file.display()))
+/// Writes `providers` to `file`, replacing it whole; nothing to do with
+/// no file.
+fn save(file: Option<&Path>, providers: &BTreeMap<String, Kept>) -> Result<(), String> {
+    let Some(file) = file else {
+        return Ok(());
+    };
+    let text = serde_json::to_string_pretty(providers).map_err(|error| error.to_string())?;
+    if let Some(dir) = file.parent() {
+        fs::create_dir_all(dir)
+            .map_err(|error| format!("cannot make {}: {error}", dir.display()))?;
     }
+    let written = file.with_extension("json.new");
+    fs::write(&written, text)
+        .and_then(|()| fs::rename(&written, file))
+        .map_err(|error| format!("cannot keep http grants in {}: {error}", file.display()))
+}
+
+/// Whether `message` is one of `http`'s answers: the app's own (no mod's
+/// name), with a top-level `http` key.
+#[cfg_attr(not(feature = "wasm"), allow(dead_code))]
+pub(crate) fn answer(message: &crate::Message) -> bool {
+    message.from.is_empty()
+        && matches!(&message.data, moonframe_core::Data::Map(fields) if fields.contains_key("http"))
 }
 
 /// Whether `message`, from a mod, looks like one of `http`'s `send`

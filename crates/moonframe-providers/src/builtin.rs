@@ -34,6 +34,9 @@ pub(crate) struct Setup {
     /// Its own messages, where answers that come later go (`http`'s
     /// `send`, `stream` and websockets): a wasm provider with `http` only.
     pub(crate) inbox: Option<mpsc::Sender<Message>>,
+    /// Whether its provider.toml lists `http`, on or turned off: a mod's
+    /// message shaped as an answer never reaches such a provider.
+    pub(crate) guards_http: bool,
     pub(crate) http_grants: HttpGrants,
     pub(crate) file_grants: crate::FileGrants,
     /// Where `storage` and `secrets` keep theirs.
@@ -48,11 +51,13 @@ impl Setup {
         manifest: &mut Manifest,
         inbox: &mpsc::Sender<Message>,
     ) -> Self {
+        let guards_http = manifest.capabilities.contains(&crate::Capability::Http);
         let refused = consent::turned_off(&options.capability_choices, name, manifest);
         consent::apply(manifest, &refused);
         Self {
             refused,
             inbox: (manifest.kind == Kind::Wasm && manifest.http.is_some()).then(|| inbox.clone()),
+            guards_http,
             http_grants: options.http_grants.clone(),
             file_grants: options.file_grants.clone(),
             data_dir: options.data_dir.clone(),
@@ -155,6 +160,16 @@ impl Builtins {
             }),
             declared,
         }
+    }
+
+    /// The provider took a message of `size` bytes, as it reads them, that
+    /// one of `http`'s answers made: room for the next.
+    pub(crate) fn taken(&self, size: usize) {
+        #[cfg(feature = "http")]
+        if let Some(client) = &self.http {
+            client.taken(size);
+        }
+        let _ = size;
     }
 
     /// `host_call(capability, method, args)` when `capability` is one of

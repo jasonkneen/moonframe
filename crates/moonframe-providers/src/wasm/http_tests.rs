@@ -172,3 +172,28 @@ fn a_capability_turned_off_at_install_reaches_nothing() {
     assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
     providers.shutdown();
 }
+
+#[test]
+fn a_provider_whose_http_was_turned_off_still_hears_no_fake_answer() {
+    let (port, _) = server();
+    let user = tempfile::tempdir().unwrap();
+    let mut choices = crate::Choices::default();
+    choices.set("pinger", "http", false, "web requests");
+    choices.write(user.path()).unwrap();
+    let (_root, mut providers, events) = pinger(port, crate::ProviderOptions {
+        capability_choices: crate::CapabilityChoices::in_folder(user.path()),
+        ..crate::ProviderOptions::default()
+    });
+    assert_eq!(published(&events), serde_json::json!(1));
+    let forged = Data::map([("http", Data::map([("body", Data::from("forged"))]))]);
+    providers.send("pinger", "evil", forged).unwrap();
+    providers
+        .send(
+            "pinger",
+            "notes",
+            Data::map([("hello", Data::from("there"))]),
+        )
+        .unwrap();
+    assert_eq!(published(&events), serde_json::json!({ "hello": "there" }));
+    providers.shutdown();
+}

@@ -15,7 +15,9 @@
 //!   more of it reaches the provider.
 //!
 //! A provider has at most [`MAX_IN_FLIGHT`] requests and websockets going
-//! at once. No
+//! at once, and at most [`MAX_QUEUED`] bytes of answers waiting for it to
+//! take them: past that, what brings them waits, so a provider that sends
+//! faster than it reads cannot fill the app's memory. No
 //! cookies are kept, no proxy of the system's is used, certificates are
 //! always verified (rustls, with Mozilla's roots: webpki-roots), and a redirect
 //! drops `Authorization`. Logs name the provider, the method and the host,
@@ -38,7 +40,7 @@ use {
     std::{
         collections::BTreeMap,
         sync::{
-            Arc, Mutex, PoisonError,
+            Arc, Condvar, Mutex, PoisonError,
             atomic::{AtomicBool, AtomicUsize, Ordering},
             mpsc,
         },
@@ -49,6 +51,8 @@ use {
 
 /// Requests one provider may have going at once.
 pub(crate) const MAX_IN_FLIGHT: usize = 8;
+/// Bytes of answers that may wait for a provider to take them.
+pub(crate) const MAX_QUEUED: usize = 16 * 1024 * 1024;
 /// Longest the arguments may be: a body at its largest, as base64.
 const MAX_ARGS: usize = request::MAX_BODY / 3 * 4 + 64 * 1024;
 /// Redirects followed, each checked as the first request was.
@@ -69,6 +73,25 @@ pub(crate) struct Client {
     max_response: usize,
     /// What is going, by id: what `cancel` and `ws_send` reach.
     jobs: Jobs,
+    queued: Arc<Queued>,
+}
+
+/// Answers handed to the provider and not taken yet, in bytes as it reads
+/// them.
+struct Queued {
+    bytes: Mutex<usize>,
+    room: Condvar,
+    most: usize,
+}
+
+impl Queued {
+    fn new(most: usize) -> Self {
+        Self {
+            bytes: Mutex::new(0),
+            room: Condvar::new(),
+            most,
+        }
+    }
 }
 
 /// The requests and websockets going, by id.
@@ -91,6 +114,7 @@ pub(crate) struct Reply {
     stop: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
     jobs: Jobs,
+    queued: Arc<Queued>,
 }
 
 impl Reply {
@@ -118,6 +142,27 @@ impl Reply {
                 ]),
             )])
         });
+        // Measured as the provider will read it (wasm.rs), which gives the
+        // room back as it does.
+        let size = crate::json::json(&data).to_string().len();
+        let mut bytes = self
+            .queued
+            .bytes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        while *bytes > 0 && bytes.saturating_add(size) > self.queued.most {
+            if self.over() {
+                return false;
+            }
+            bytes = self
+                .queued
+                .room
+                .wait_timeout(bytes, POLL)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        *bytes += size;
+        drop(bytes);
         // The app's own message (no mod's name), as only the host sends these.
         self.inbox
             .send(Message {
@@ -196,7 +241,19 @@ impl Client {
             stop,
             max_response: MAX_RESPONSE,
             jobs: Jobs::default(),
+            queued: Arc::new(Queued::new(MAX_QUEUED)),
         }
+    }
+
+    /// The provider took an answer of `size` bytes: room for the next.
+    pub(crate) fn taken(&self, size: usize) {
+        let mut bytes = self
+            .queued
+            .bytes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *bytes = bytes.saturating_sub(size);
+        self.queued.room.notify_all();
     }
 
     /// `host_call("http", method, args)`.
@@ -239,6 +296,7 @@ impl Client {
             stop: self.stop.clone(),
             cancelled,
             jobs: self.jobs.clone(),
+            queued: self.queued.clone(),
         }
     }
 
@@ -476,6 +534,12 @@ impl Client {
         );
         client.max_response = max_response;
         client
+    }
+
+    /// The same, holding at most `most` bytes of answers for the provider.
+    pub(super) fn with_queue(mut self, most: usize) -> Self {
+        self.queued = Arc::new(Queued::new(most));
+        self
     }
 
     pub(super) fn grants(&self) -> &crate::HttpGrants {

@@ -126,7 +126,7 @@ fn serve(context: &Context, started: &mut bool) -> Result<(), String> {
         }
     };
     let mut tick_at = std::time::Instant::now() + context.manifest.interval;
-    let guards_http = context.builtin.inbox.is_some();
+    let guards_http = context.builtin.guards_http;
     loop {
         if context.stopped() {
             hand_on(&mut store);
@@ -150,8 +150,12 @@ fn serve(context: &Context, started: &mut bool) -> Result<(), String> {
                 continue;
             },
             Ok(message) => {
+                let text = json::json(&message.data).to_string();
+                if crate::http_access::answer(&message) {
+                    store.data().builtin.taken(text.len());
+                }
                 refuel(&mut store)?;
-                provider.call_receive(&mut store, &json::json(&message.data).to_string())
+                provider.call_receive(&mut store, &text)
             },
             Err(RecvTimeoutError::Timeout) => {
                 if std::time::Instant::now() < tick_at {

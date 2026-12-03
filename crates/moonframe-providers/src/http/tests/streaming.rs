@@ -267,3 +267,49 @@ fn a_websocket_is_checked_as_a_request_is() {
         );
     }
 }
+
+#[test]
+fn answers_wait_while_the_provider_has_not_taken_enough() {
+    let (port, _) = server(|_| answer("200 OK", "", b"hello"));
+    let (client, messages) = client(&["api.test"]);
+    // Room for one answer at a time.
+    let mut client = client.with_queue(1);
+    let args = json!({ "url": format!("http://api.test:{port}/") }).to_string();
+    for _ in 0..3 {
+        client.call("send", &args).unwrap();
+    }
+    let first = messages.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(
+        messages.recv_timeout(Duration::from_millis(500)).is_err(),
+        "the next waits until the first is taken"
+    );
+    client.taken(crate::json::json(&first.data).to_string().len());
+    let second = messages.recv_timeout(Duration::from_secs(5)).unwrap();
+    client.taken(crate::json::json(&second.data).to_string().len());
+    messages.recv_timeout(Duration::from_secs(5)).unwrap();
+}
+
+#[test]
+fn grants_count_only_while_a_provider_takes_them() {
+    let (port, _) = server(|_| answer("200 OK", "", b"hi"));
+    let here: IpAddr = "127.0.0.1".parse().unwrap();
+    let access = HttpAccess {
+        hosts: Vec::new(),
+        grants: Vec::new(),
+        local: false,
+    };
+    let (inbox, _messages) = mpsc::channel();
+    let mut client = Client::for_test(
+        access,
+        [("granted.test".to_owned(), vec![here])].into(),
+        inbox,
+        MAX_RESPONSE,
+    );
+    client
+        .grants()
+        .set("test", Path::new("/test"), "granted.test", true)
+        .unwrap();
+    let args = json!({ "url": format!("http://granted.test:{port}/") }).to_string();
+    let error = client.call("fetch", &args).unwrap_err();
+    assert!(error.contains("not among"), "{error}");
+}

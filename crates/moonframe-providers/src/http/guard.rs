@@ -51,7 +51,9 @@ impl Reach {
     /// Whether the provider may reach `host`, a name as
     /// [`crate::host_name`] gives it.
     pub(super) fn allows_host(&self, host: &str) -> bool {
-        self.access.covers(host) || self.grants.allows(&self.provider, &self.folder, host)
+        self.access.covers(host)
+            || (!self.access.grants.is_empty()
+                && self.grants.allows(&self.provider, &self.folder, host))
     }
 
     /// Why `host` may not be reached at `ip`, if it may not: off the

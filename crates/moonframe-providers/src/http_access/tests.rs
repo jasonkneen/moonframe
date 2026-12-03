@@ -268,3 +268,14 @@ fn only_the_host_answers_as_http() {
         moonframe_core::Data::map([("server", moonframe_core::Data::from("x"))])
     )));
 }
+
+#[test]
+fn a_grant_that_cannot_be_kept_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    // The grants' folder is a file: nothing can be written there.
+    fs::write(dir.path().join("state"), "").unwrap();
+    let grants = HttpGrants::open(dir.path().join("state/http-grants.json"));
+    let here = Path::new("/p");
+    assert!(grants.set("chat", here, "chat.example.org", true).is_err());
+    assert!(!grants.allows("chat", here, "chat.example.org"));
+}
