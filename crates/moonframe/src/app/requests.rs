@@ -82,9 +82,12 @@ impl MoonframeApp {
             Request::Zoom(scale) => self.set_zoom(from, scale, cx),
             Request::Variants(asked) => {
                 let own = self.folders.own();
-                if let Err(problem) =
-                    crate::variants::try_from_window(&asked.dir, &asked.variant, own.as_deref())
-                {
+                if let Err(problem) = crate::variants::try_from_window(
+                    from,
+                    &asked.dir,
+                    &asked.variant,
+                    own.as_deref(),
+                ) {
                     self.workspace
                         .refuse(from, Error::new(format!("`app:variants`: {problem}")));
                 }

@@ -1,7 +1,8 @@
 //! `app:variants`: opens one version of the app live, from a variants
 //! folder `moonframe variants` drew, in a window of its own: `{ try =
-//! "/abs/design/bar.variants", variant = "b" }`. Only in Developer Mode;
-//! the app checks the folder holds a `variants.toml`.
+//! "/abs/design/bar.variants", variant = "b" }`. The app takes it only in
+//! Developer Mode, from the Variants tab's own mod, for the folder that
+//! tab was written for, and never for a variant naming another build.
 
 use {
     super::APP,

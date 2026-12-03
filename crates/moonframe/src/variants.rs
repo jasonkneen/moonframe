@@ -515,13 +515,37 @@ fn watch(base: &Base, dir: &Path, own: Option<&Path>, flags: &Flags) -> Result<(
 }
 
 /// `app:variants` from a mod: opens a variant live, as `variants try`
-/// does. Only in Developer Mode, and only for a folder that holds a
-/// `variants.toml`.
-pub(crate) fn try_from_window(dir: &str, letter: &str, own: Option<&Path>) -> Result<(), String> {
+/// does. Only in Developer Mode, only from the Variants tab's own mod
+/// (`from`), only for the folder `moonframe variants open` wrote that mod
+/// for in the user's folder `own`, and never a variant that runs another
+/// build or app folder: those start with `moonframe variants try`, which
+/// the user (or their agent) runs.
+pub(crate) fn try_from_window(
+    from: &str,
+    dir: &str,
+    letter: &str,
+    own: Option<&Path>,
+) -> Result<(), String> {
     if crate::release() {
         return Err("variants open only in Developer Mode".to_owned());
     }
+    if from != "variants" && !from.starts_with("variants#") {
+        return Err("only the Variants tab opens variants".to_owned());
+    }
+    if !live::wrote_for(own, Path::new(dir)) {
+        return Err(format!(
+            "{dir} is not the variants folder the Variants tab shows"
+        ));
+    }
     let spec = Spec::read(Path::new(dir))?;
+    let variant = spec.variant(letter)?;
+    if variant.binary.is_some() || variant.app.is_some() {
+        return Err(format!(
+            "variant {} runs another checkout: open it with `moonframe variants try {dir} {}`",
+            variant.letter,
+            variant.key()
+        ));
+    }
     let base = Base::from_words(std::env::args().skip(1))?.quieting(own);
     try_live(&base, &spec, letter)
 }

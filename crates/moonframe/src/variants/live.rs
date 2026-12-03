@@ -189,6 +189,19 @@ return mod {{
     )
 }
 
+/// Whether the Variants tab's mod in `own` is one [`open`] wrote for the
+/// variants folder `dir`: what a request from the tab may open.
+pub(super) fn wrote_for(own: Option<&Path>, dir: &Path) -> bool {
+    let Ok(file) = mod_file(own) else {
+        return false;
+    };
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return false;
+    };
+    let line = format!("\nlocal DIR = {}\n", quoted(&dir.display().to_string()));
+    text.starts_with("-- Written by `moonframe variants open") && text.contains(&line)
+}
+
 /// The mod `text` with its tab closing; `None` when no mod [`open`] wrote.
 pub(super) fn closing(text: &str) -> Option<String> {
     let at = text.rfind(DONE_FALSE)?;
@@ -241,6 +254,15 @@ mod tests {
             Some(source(&spec, "", "r1", true).as_str())
         );
         assert!(closing("return {}").is_none());
+        // Only the folder the tab was written for may be opened from it.
+        let own = dir.path().join("user");
+        let file = mod_file(Some(&own))?;
+        std::fs::create_dir_all(file.parent().ok_or("no folder")?)
+            .map_err(|error| error.to_string())?;
+        std::fs::write(&file, &open).map_err(|error| error.to_string())?;
+        assert!(wrote_for(Some(&own), &spec.dir));
+        assert!(!wrote_for(Some(&own), Path::new("/elsewhere")));
+        assert!(!wrote_for(None, &spec.dir));
         Ok(())
     }
 }
