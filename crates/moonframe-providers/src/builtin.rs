@@ -45,16 +45,21 @@ pub(crate) struct Setup {
     pub(crate) guards_exec: bool,
     pub(crate) http_grants: HttpGrants,
     pub(crate) file_grants: crate::FileGrants,
-    /// Declared `[files] write` roots across all discovered providers.
+    /// Declared `[files] write` roots across all discovered and active workers.
     pub(crate) write_roots: crate::file_access::WriteRoots,
+    /// App/config/state/package folders that no provider's `[files] write` may touch.
+    pub(crate) protected_folders: Vec<PathBuf>,
     /// Where `storage` and `secrets` keep theirs.
     pub(crate) data_dir: Option<PathBuf>,
 }
 
 impl Setup {
     /// Takes from `manifest` what the user turned off, and gathers the rest.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         options: &ProviderOptions,
+        roots: &moonframe_core::Roots,
+        build_dir: &std::path::Path,
         write_roots: &crate::file_access::WriteRoots,
         name: &str,
         dir: &std::path::Path,
@@ -68,6 +73,21 @@ impl Setup {
         consent::apply(manifest, &refused);
         let needs_inbox = manifest.kind == Kind::Wasm
             && (manifest.http.is_some() || manifest.tcp.is_some() || manifest.exec.is_some());
+        let mut protected_folders: Vec<PathBuf> =
+            roots.layers().map(std::path::Path::to_owned).collect();
+        for entry in roots.external_entries().values() {
+            protected_folders.push(entry.root.clone());
+            protected_folders.push(entry.path.clone());
+        }
+        protected_folders.extend(options.capability_choices.protected_folders());
+        if let Some(data_dir) = &options.data_dir {
+            protected_folders.push(data_dir.clone());
+        }
+        if let Some(state_dir) = &options.state_dir {
+            protected_folders.push(state_dir.clone());
+        }
+        protected_folders.push(build_dir.to_owned());
+        protected_folders.push(dir.to_owned());
         Self {
             refused,
             inbox: needs_inbox.then(|| inbox.clone()),
@@ -77,6 +97,7 @@ impl Setup {
             http_grants: options.http_grants.clone(),
             file_grants: options.file_grants.clone(),
             write_roots: write_roots.clone(),
+            protected_folders,
             data_dir: options.data_dir.clone(),
         }
     }
@@ -212,6 +233,8 @@ impl Builtins {
                     &context.dir,
                     access,
                     setup.file_grants.clone(),
+                    &setup.write_roots,
+                    setup.protected_folders.clone(),
                 )
             }),
             declared,

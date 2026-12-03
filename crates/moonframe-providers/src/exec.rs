@@ -27,8 +27,8 @@ use {
     crate::{Data, ExecAccess, Message, exec_access::valid_env_name},
     base64::Engine as _,
     io::{
-        forbidden_env, kill_process_group, pump_output, put_output, read_capped, reap_bounded,
-        recv_bounded, resolve_program, supervise,
+        filtered_search_path, forbidden_env, kill_process_group, pump_output, put_output,
+        read_capped, reap_bounded, recv_bounded, resolve_program, supervise,
     },
     serde::Deserialize,
     serde_json::{Value, json},
@@ -415,10 +415,10 @@ impl Runner {
                 return Err(format!("`env`: `{key}` may not contain NUL bytes"));
             }
         }
-        let program = resolve_program(command, &self.write_roots)?;
+        let search_path = filtered_search_path(&self.write_roots);
+        let program = resolve_program(command, &search_path, &self.write_roots)?;
         let mut built = Command::new(&program);
         built.env_clear();
-        let search_path = crate::program::default_search_path();
         if !search_path.is_empty() {
             built.env("PATH", search_path);
         }

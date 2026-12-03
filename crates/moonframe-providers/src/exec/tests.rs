@@ -179,3 +179,34 @@ fn symlinked_command_preserves_invoked_argv0() {
         expected.to_string_lossy()
     );
 }
+
+#[test]
+fn active_write_lease_survives_failed_reload_and_filters_child_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = crate::file_access::WriteRoots::default();
+    let lease = roots
+        .register(vec![dir.path().to_string_lossy().into_owned()])
+        .unwrap();
+    // Simulate a failed reload clearing discovered manifests: the live worker's
+    // lease must keep its write root protected until the lease drops.
+    roots.refresh(&BTreeMap::new());
+    let expected = dir.path().canonicalize().unwrap();
+    assert!(roots.resolved().contains(&expected));
+    drop(lease);
+    assert!(!roots.resolved().contains(&expected));
+
+    // Any PATH directory covered by a write root is stripped from child PATH.
+    let bin = crate::program::default_search_path();
+    let first = env::split_paths(&bin).next().unwrap();
+    let filtered = filtered_search_path(&crate::file_access::WriteRoots::from_raw(vec![
+        first.to_string_lossy().into_owned(),
+    ]));
+    let resolved_first = crate::file_access::resolve_path(&first).unwrap_or_else(|| first.clone());
+    assert!(
+        env::split_paths(&filtered).all(|dir| {
+            let resolved = crate::file_access::resolve_path(&dir).unwrap_or(dir);
+            !resolved.starts_with(&resolved_first)
+        }),
+        "writable PATH entry must be stripped from child PATH"
+    );
+}

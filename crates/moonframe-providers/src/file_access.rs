@@ -157,16 +157,15 @@ pub(crate) fn expand_home(raw: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Canonicalizes an existing root, or canonicalizes its nearest existing
+/// Canonicalizes an existing path, or canonicalizes its nearest existing
 /// ancestor and appends the remaining normal components.
 #[cfg_attr(not(any(feature = "files", feature = "exec")), allow(dead_code))]
-fn resolve_root(raw: &str) -> Option<PathBuf> {
-    let expanded = expand_home(Path::new(raw))?;
+pub(crate) fn resolve_path(expanded: &Path) -> Option<PathBuf> {
     if let Ok(real) = expanded.canonicalize() {
         return Some(real);
     }
     let mut suffix = Vec::new();
-    let mut cursor = expanded.as_path();
+    let mut cursor = expanded;
     while !cursor.exists() {
         let name = cursor.file_name()?;
         suffix.push(name.to_owned());
@@ -179,13 +178,47 @@ fn resolve_root(raw: &str) -> Option<PathBuf> {
     Some(real)
 }
 
+#[cfg_attr(not(any(feature = "files", feature = "exec")), allow(dead_code))]
+fn resolve_root(raw: &str) -> Option<PathBuf> {
+    let expanded = expand_home(Path::new(raw))?;
+    resolve_path(&expanded)
+}
+
 /// What a provider with `files` and no grants or paths is told.
 pub(crate) const NEEDS_GRANTS: &str = "`files` needs `[files]` with `grants`, `read`, or `write`";
 
-/// All `[files] write` roots declared across every discovered provider, shared
-/// with `exec` so neither a provider nor a sibling can plant and run a binary.
+/// All `[files] write` roots declared across every discovered provider AND
+/// every still-running worker (including retained fallback workers after a
+/// failed reload), shared with `exec` so neither a provider nor a sibling can
+/// plant and run a binary.
 #[derive(Clone, Default)]
-pub(crate) struct WriteRoots(Arc<Mutex<Vec<String>>>);
+pub(crate) struct WriteRoots(Arc<Mutex<WriteRootsState>>);
+
+#[derive(Default)]
+struct WriteRootsState {
+    discovered: Vec<String>,
+    active: BTreeMap<u64, Vec<String>>,
+    next_id: u64,
+}
+
+/// RAII lease keeping a running `Files` worker's write roots registered until
+/// that worker actually drops.
+#[cfg_attr(not(feature = "files"), allow(dead_code))]
+pub(crate) struct WriteRootLease {
+    id: u64,
+    roots: WriteRoots,
+}
+
+impl Drop for WriteRootLease {
+    fn drop(&mut self) {
+        self.roots
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .active
+            .remove(&self.id);
+    }
+}
 
 impl WriteRoots {
     pub(crate) fn refresh(
@@ -200,20 +233,44 @@ impl WriteRoots {
                 roots.extend(files.write.iter().cloned());
             }
         }
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = roots;
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .discovered = roots;
+    }
+
+    /// Registers a running worker's write roots until the returned lease drops.
+    #[cfg_attr(not(feature = "files"), allow(dead_code))]
+    pub(crate) fn register(&self, roots: Vec<String>) -> Option<WriteRootLease> {
+        if roots.is_empty() {
+            return None;
+        }
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.next_id += 1;
+        let id = state.next_id;
+        state.active.insert(id, roots);
+        Some(WriteRootLease {
+            id,
+            roots: self.clone(),
+        })
     }
 
     #[cfg(all(test, feature = "exec", unix))]
     pub(crate) fn from_raw(roots: Vec<String>) -> Self {
-        Self(Arc::new(Mutex::new(roots)))
+        Self(Arc::new(Mutex::new(WriteRootsState {
+            discovered: roots,
+            active: BTreeMap::new(),
+            next_id: 0,
+        })))
     }
 
     #[cfg_attr(not(feature = "exec"), allow(dead_code))]
     pub(crate) fn resolved(&self) -> Vec<PathBuf> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .discovered
             .iter()
+            .chain(state.active.values().flatten())
             .filter_map(|raw| resolve_root(raw))
             .collect()
     }

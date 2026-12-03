@@ -7,6 +7,8 @@ use {
     base64::Engine as _,
     serde_json::{Value, json},
     std::{
+        env,
+        ffi::OsString,
         io::Read,
         path::{Path, PathBuf},
         process::Child,
@@ -129,18 +131,40 @@ pub(super) fn forbidden_env(name: &str) -> bool {
         || FORBIDDEN_ENV.contains(&upper.as_str())
 }
 
+/// Returns `default_search_path()` with any directory covered by a provider's
+/// `[files] write` root removed, so neither direct command lookup nor child
+/// processes spawning subcommands via `PATH` can execute a planted binary.
+pub(super) fn filtered_search_path(write_roots: &WriteRoots) -> OsString {
+    let raw = crate::program::default_search_path();
+    let roots = write_roots.resolved();
+    if roots.is_empty() {
+        return raw;
+    }
+    let kept: Vec<PathBuf> = env::split_paths(&raw)
+        .filter(|dir| {
+            let resolved = crate::file_access::resolve_path(dir).unwrap_or_else(|| dir.clone());
+            !roots.iter().any(|root| resolved.starts_with(root))
+        })
+        .collect();
+    env::join_paths(kept).unwrap_or_default()
+}
+
 /// Resolves an allowlisted command to an absolute path (preserving any final
 /// symlink so multicall binaries like `cargo` -> `rustup` keep their invoked
 /// `argv[0]`), and refuses any binary whose link or canonical target lies
-/// inside any installed provider's `[files] write` root.
-pub(super) fn resolve_program(command: &str, write_roots: &WriteRoots) -> Result<PathBuf, String> {
+/// inside any installed or active provider's `[files] write` root.
+pub(super) fn resolve_program(
+    command: &str,
+    search_path: &std::ffi::OsStr,
+    write_roots: &WriteRoots,
+) -> Result<PathBuf, String> {
     let path = Path::new(command);
     let resolved = if path.is_absolute() {
         path.is_file()
             .then(|| path.to_owned())
             .ok_or_else(|| format!("`{command}` does not exist"))?
     } else {
-        crate::program::find(command, &crate::program::default_search_path())
+        crate::program::find(command, search_path)
             .ok_or_else(|| format!("cannot find `{command}` on PATH"))?
     };
     let file_name = resolved

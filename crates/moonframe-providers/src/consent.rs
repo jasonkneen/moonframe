@@ -262,6 +262,16 @@ impl CapabilityChoices {
         self
     }
 
+    /// Folders holding `capabilities.toml` and installed/linked packages,
+    /// which no wasm provider's `[files] write` may overwrite.
+    pub(crate) fn protected_folders(&self) -> Vec<PathBuf> {
+        let mut folders = self.packages.clone();
+        if let Some(folder) = &self.folder {
+            folders.push(folder.clone());
+        }
+        folders
+    }
+
     /// Whether `dir` is inside the folder of a package installed or linked.
     fn in_package(&self, dir: &Path) -> bool {
         let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_owned());

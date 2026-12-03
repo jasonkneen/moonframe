@@ -650,6 +650,8 @@ impl Providers {
             let (sender, messages) = mpsc::channel();
             let builtin = builtin::Setup::new(
                 &self.options,
+                &self.roots,
+                &self.build_dir,
                 &self.write_roots,
                 &name,
                 &dir,

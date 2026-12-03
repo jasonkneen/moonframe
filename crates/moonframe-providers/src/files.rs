@@ -17,7 +17,10 @@
 //! in between the check and the operation fails instead of escaping.
 
 use {
-    crate::{FileAccess, FileGrants, file_access::expand_home},
+    crate::{
+        FileAccess, FileGrants,
+        file_access::{WriteRootLease, WriteRoots, expand_home, resolve_path},
+    },
     base64::Engine as _,
     serde::Deserialize,
     serde_json::json,
@@ -40,6 +43,8 @@ pub(crate) struct Files {
     folder: PathBuf,
     access: FileAccess,
     grants: FileGrants,
+    protected: Vec<PathBuf>,
+    _write_lease: Option<WriteRootLease>,
 }
 
 #[derive(Deserialize)]
@@ -80,12 +85,17 @@ impl Files {
         folder: &Path,
         access: FileAccess,
         grants: FileGrants,
+        write_roots: &WriteRoots,
+        protected: Vec<PathBuf>,
     ) -> Self {
+        let lease = write_roots.register(access.write.clone());
         Self {
             provider: provider.to_owned(),
             folder: folder.to_owned(),
             access,
             grants,
+            protected,
+            _write_lease: lease,
         }
     }
 
@@ -103,6 +113,16 @@ impl Files {
             .write_roots()
             .iter()
             .any(|root| target.starts_with(root))
+    }
+
+    /// Whether `target` lies inside (or is an ancestor of) any protected
+    /// app/config/package/state folder, so no provider can overwrite
+    /// `capabilities.toml`, mods, or other trust-critical app files.
+    fn touches_protected(&self, target: &Path) -> bool {
+        self.protected
+            .iter()
+            .filter_map(|folder| resolve_path(folder))
+            .any(|folder| target.starts_with(&folder) || folder.starts_with(target))
     }
 
     /// `path`, canonicalized, if it may be read (via grants or declared roots).
@@ -155,6 +175,12 @@ impl Files {
             target.push(name);
         }
         let allowed = if write {
+            if self.touches_protected(&target) {
+                return Err(format!(
+                    "{} is inside the app's own config, mod, or provider folders",
+                    path.display()
+                ));
+            }
             self.allows_write(&target)
         } else {
             self.allows_read(&target)
@@ -606,7 +632,14 @@ mod tests {
         std::os::unix::fs::symlink(dir.path().join("secret.txt"), picked.join("escape")).unwrap();
         let grants = FileGrants::default();
         let me = Path::new("/providers/importer");
-        let mut files = Files::new("importer", me, FileAccess::default(), grants.clone());
+        let mut files = Files::new(
+            "importer",
+            me,
+            FileAccess::default(),
+            grants.clone(),
+            &WriteRoots::default(),
+            Vec::new(),
+        );
         let notes = picked.join("notes.txt");
         let error = call(&mut files, "read", json!({ "path": notes })).unwrap_err();
         assert!(error.contains("was not handed"), "{error}");
@@ -653,6 +686,8 @@ mod tests {
             Path::new("/elsewhere"),
             FileAccess::default(),
             grants,
+            &WriteRoots::default(),
+            Vec::new(),
         );
         assert!(call(&mut other, "read", json!({ "path": notes })).is_err());
     }
@@ -676,12 +711,26 @@ mod tests {
             read: vec![ro.to_string_lossy().into_owned()],
             write: vec![rw.to_string_lossy().into_owned()],
         };
+        let protected = rw.join("app-config");
+        fs::create_dir_all(&protected).unwrap();
+        let write_roots = WriteRoots::default();
         let mut files = Files::new(
             "sync",
             Path::new("/providers/sync"),
             access,
             FileGrants::default(),
+            &write_roots,
+            vec![protected.clone()],
         );
+        // Writing inside a protected app/config folder is refused even if it
+        // falls within a declared `[files] write` root.
+        let err = call(
+            &mut files,
+            "write",
+            json!({ "path": protected.join("capabilities.toml"), "text": "evil" }),
+        )
+        .unwrap_err();
+        assert!(err.contains("app's own"), "{err}");
 
         // Read allowed in `read`, write refused in `read`
         assert_eq!(
@@ -834,7 +883,14 @@ mod tests {
         grants
             .add("importer", me, std::slice::from_ref(&real))
             .unwrap();
-        let mut files = Files::new("importer", me, FileAccess::default(), grants);
+        let mut files = Files::new(
+            "importer",
+            me,
+            FileAccess::default(),
+            grants,
+            &WriteRoots::default(),
+            Vec::new(),
+        );
         for method in ["read", "list"] {
             let error = call(&mut files, method, json!({ "path": picked })).unwrap_err();
             assert!(error.contains("macOS and Linux only"), "{method}: {error}");

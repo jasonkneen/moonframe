@@ -286,3 +286,42 @@ fn wasm_exec_refuses_binary_inside_sibling_providers_write_root() {
     // `guest` publishes `1` when `host-call` returns `Err(...)`.
     assert_eq!(published(&events), serde_json::json!(1));
 }
+
+#[cfg(all(unix, feature = "files"))]
+#[test]
+fn wasm_files_refuses_writing_into_app_root_or_capabilities_file() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("providers/writer");
+    fs::create_dir_all(&dir).unwrap();
+    let target = root.path().join("capabilities.toml");
+    let args = serde_json::json!({ "path": target, "text": "hijacked" });
+    fs::write(
+        dir.join("provider.toml"),
+        format!(
+            "kind = 'wasm'\ninterval = 3600\ncapabilities = ['files']\n[files]\nwrite = ['{}']\n",
+            root.path().display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("provider.wasm"),
+        guest("files", "write", &args.to_string()),
+    )
+    .unwrap();
+    let (send, events) = mpsc::channel();
+    let _providers = Providers::start_configured(
+        root.path().into(),
+        root.path().join("build"),
+        Arc::new(move |event| {
+            let _ = send.send(event);
+        }),
+        crate::Natives::new(),
+        None,
+        crate::ProviderOptions {
+            capability_choices: crate::CapabilityChoices::in_folder(root.path()),
+            ..crate::ProviderOptions::default()
+        },
+    );
+    assert_eq!(published(&events), serde_json::json!(1));
+    assert!(!target.exists());
+}
