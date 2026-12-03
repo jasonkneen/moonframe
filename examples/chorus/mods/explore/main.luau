@@ -197,7 +197,8 @@ return mod<<State>> {
 
 		-- Global Search view
 		local s = chorus.search or { query = "", tokens = {}, sort = "newest", results = {}, total = 0 }
-		local is_campfire = chorus.backend == "campfire"
+		-- Live backends filter by their real channels instead of the demo's.
+		local is_campfire = chorus.backend == "campfire" or chorus.backend == "irc"
 		local active_tokens: { [string]: boolean } = {}
 		for _, tok in s.tokens or {} do
 			if tok.id then

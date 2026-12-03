@@ -343,6 +343,9 @@ impl Roots {
         for (name, entry) in &self.entries {
             let path = match dir {
                 "mods" => entry.path.clone(),
+                // A scratch window runs the folder's mod alone: never a
+                // provider it ships, which nothing reviewed.
+                "providers" if entry.namespace == crate::entries::SCRATCH => continue,
                 "providers" => entry.provider_dir(),
                 _ => continue,
             };

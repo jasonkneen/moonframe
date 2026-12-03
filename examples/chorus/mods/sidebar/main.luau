@@ -190,7 +190,9 @@ return mod<<State>> {
 				icon_button {
 					icon = "plus",
 					size = "small",
-					tooltip = if caps.create_channel then "Create a Campfire room" else "Browse or join channels",
+					tooltip = if chorus.backend == "irc" then "Join an IRC channel"
+						elseif caps.create_channel then "Create a Campfire room"
+						else "Browse or join channels",
 					msg = if caps.create_channel then { cmd = "open_modal", modal = "new-room" } else { cmd = "set_view", view = "browser" },
 					to = "provider:chorus",
 				}

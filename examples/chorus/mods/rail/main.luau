@@ -25,7 +25,8 @@ return mod<<State>> {
 	view = function(_, app)
 		local chorus = app.chorus
 		local is_campfire = chorus ~= nil and chorus.backend == "campfire"
-		local active = chorus ~= nil and (chorus.demo_mode ~= false or is_campfire)
+		local is_irc = chorus ~= nil and chorus.backend == "irc"
+		local active = chorus ~= nil and (chorus.demo_mode ~= false or is_campfire or is_irc)
 		if not active or not chorus then
 			return ui.row { width = 0 }
 		end
@@ -96,8 +97,12 @@ return mod<<State>> {
 				selected = if view == "feed" or view == "stage" then chorus.workspace_id else nil,
 				event = "select_workspace",
 				folder_event = "toggle_folder",
-				add = if is_campfire then { cmd = "open_modal", modal = "campfire" } else { cmd = "add_workspace" },
-				add_tooltip = if is_campfire then "Switch or reconnect ONCE Campfire server" else "Create a demo workspace",
+				add = if is_irc then { cmd = "open_modal", modal = "irc" }
+					elseif is_campfire then { cmd = "open_modal", modal = "campfire" }
+					else { cmd = "add_workspace" },
+				add_tooltip = if is_irc then "Switch IRC network"
+					elseif is_campfire then "Switch or reconnect ONCE Campfire server"
+					else "Create a demo workspace",
 				fill = true,
 				bottom = bottom_items,
 			},
