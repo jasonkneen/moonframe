@@ -299,13 +299,17 @@ class CampfireClient:
         return msgs[0] if msgs else None
 
     def edit_message(self, room_id, message_id, body):
-        """Edit an existing message via `PATCH /rooms/:id/messages/:id`."""
+        """Edit an existing message via `PATCH /rooms/:id/messages/:id`.
+
+        Campfire answers the HTML form with a 302 to the message, which
+        urllib refuses to follow for PATCH, so the redirect is the success.
+        """
         self._request(
             "PATCH",
             f"/rooms/{room_id}/messages/{message_id}",
             data={"message[body]": body},
             accept="text/html, application/json",
-            follow_redirects=True,
+            follow_redirects=False,
         )
 
     def delete_message(self, room_id, message_id):

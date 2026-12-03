@@ -9,6 +9,7 @@ import uuid
 
 from campfire_client import CampfireClient, CampfireError, USER_AGENT, normalize_base_url
 from campfire_parse import (
+    MESSAGE_KEY,
     parse_boost,
     parse_messages,
     parse_presentation_fragment,
@@ -29,11 +30,13 @@ from campfire_state import (
 from campfire_ws import ActionCableClient
 
 
-_PRES_TARGET_RE = re.compile(r"^presentation_message_(\d+)$")
-_MSG_TARGET_RE = re.compile(r"^message_(\d+)$")
-_BOOSTS_TARGET_RE = re.compile(r"^boosts_message_(\d+)$")
+# Message targets carry Message#to_key, the client_message_id (see MESSAGE_KEY).
+_PRES_TARGET_RE = re.compile(r"^presentation_message_" + MESSAGE_KEY + "$")
+_MSG_TARGET_RE = re.compile(r"^message_" + MESSAGE_KEY + "$")
+_BOOSTS_TARGET_RE = re.compile(r"^boosts_message_" + MESSAGE_KEY + "$")
 _BOOST_TARGET_RE = re.compile(r"^boost_(\d+)$")
-_ROOM_MSGS_TARGET_RE = re.compile(r"^room_(\d+)_messages$")
+# dom_id(room, :messages): Rooms::Open, Rooms::Closed and Rooms::Direct.
+_ROOM_MSGS_TARGET_RE = re.compile(r"^messages_rooms_(?:open|closed|direct)_(\d+)$")
 
 _MAX_JUMP_BACK_PAGES = 20
 _RESYNC_RETRY_DELAY = 2.0
@@ -579,9 +582,8 @@ class CampfireBackend:
 
             m_pres = _PRES_TARGET_RE.match(target)
             if action == "replace" and m_pres:
-                mid = m_pres.group(1)
                 _pid, body, atts = parse_presentation_fragment(inner)
-                found = self._find_message_with_room(mid)
+                found = self._find_message_by_key(m_pres.group(1))
                 if found is not None:
                     rid, msg = found
                     msg["body"] = body
@@ -593,10 +595,10 @@ class CampfireBackend:
 
             m_msg = _MSG_TARGET_RE.match(target)
             if action == "remove" and m_msg:
-                mid = m_msg.group(1)
+                key = m_msg.group(1)
                 for rid, msgs in self.store["messages"].items():
                     before = len(msgs)
-                    msgs[:] = [x for x in msgs if x.get("id") != mid]
+                    msgs[:] = [x for x in msgs if x.get("client_message_id") != key]
                     if len(msgs) != before:
                         rebuild_channel_files(self.store, rid)
                         changed = True
@@ -604,8 +606,8 @@ class CampfireBackend:
 
             m_boosts = _BOOSTS_TARGET_RE.match(target)
             if action == "append" and m_boosts:
-                mid = m_boosts.group(1)
-                msg = self._find_message_any(mid)
+                found = self._find_message_by_key(m_boosts.group(1))
+                msg = found[1] if found is not None else None
                 if msg is not None:
                     boosts = msg.setdefault("_boosts", [])
                     existing_ids = {b["id"] for b in boosts}
@@ -636,6 +638,14 @@ class CampfireBackend:
         for rid, msgs in self.store["messages"].items():
             for m in msgs:
                 if m.get("id") == target:
+                    return rid, m
+        return None
+
+    def _find_message_by_key(self, key):
+        """Find a message by its DOM key, the client_message_id."""
+        for rid, msgs in self.store["messages"].items():
+            for m in msgs:
+                if m.get("client_message_id") == key:
                     return rid, m
         return None
 
