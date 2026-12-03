@@ -58,21 +58,14 @@ return component {
 		local width = math.max(props.width or 1280, 900)
 		local column = math.floor((width - 48 - 6 * 4) / 7)
 		local days: { Element } = {}
+		-- The library narrowed and counted the days (filters before caps).
 		local show = props.show or "all"
-		local watched_films, watched_episodes = 0, 0
+		local watched_films = (week and week.watched_films) or 0
+		local watched_episodes = (week and week.watched_episodes) or 0
 		for _, day in (week and week.days) or {} do
 			local items: { Element } = {}
 			for _, item in day.items or {} do
-				if item.state == "watched" then
-					if item.kind == "Movie" then
-						watched_films += 1
-					else
-						watched_episodes += 1
-					end
-				end
-				if show == "all" or item.state == show then
-					table.insert(items, entry(item, column - 8))
-				end
+				table.insert(items, entry(item, column - 8))
 			end
 			table.insert(days, ui.column {
 				width = column,

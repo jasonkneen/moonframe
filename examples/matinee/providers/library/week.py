@@ -28,8 +28,15 @@ def recent(text):
     return at is not None and datetime.datetime.now().astimezone() - at < NEW_FOR
 
 
-def board(servers, item_of, offset=0):
-    """The week `offset` weeks from this one, Monday first."""
+# The most entries a day shows, after its filter.
+PER_DAY = 12
+
+
+def board(servers, item_of, offset=0, show="all"):
+    """The week `offset` weeks from this one, Monday first: each day's
+    entries narrowed to `show` ("all", "watched", "new" or "airing")
+    before they are capped, and the films and episodes watched counted
+    from every entry."""
     today = datetime.date.today()
     monday = today - datetime.timedelta(days=today.weekday()) + datetime.timedelta(weeks=offset)
     days = [monday + datetime.timedelta(days=n) for n in range(7)]
@@ -68,17 +75,26 @@ def board(servers, item_of, offset=0):
                     place(at, item)
             except jellyfin.Error as error:
                 log.line(f"week: {error}")
+    def day_items(day):
+        # One entry per item, the day's latest first.
+        latest = {item["id"] + item["state"]: item for _, item in sorted(entries[day], key=lambda pair: pair[0], reverse=True)}
+        return [item for item in latest.values() if show == "all" or item["state"] == show][:PER_DAY]
+
+    watched = [item for day in days for _, item in entries[day] if item["state"] == "watched"]
+    seen = {item["id"]: item for item in watched}
     return {
         "offset": offset,
+        "show": show,
         "title": f"{days[0].strftime('%-d %b')} – {days[-1].strftime('%-d %b')}",
+        "watched_films": sum(1 for item in seen.values() if item["kind"] == "Movie"),
+        "watched_episodes": sum(1 for item in seen.values() if item["kind"] != "Movie"),
         "days": [
             {
                 "date": day.isoformat(),
                 "number": day.day,
                 "name": day.strftime("%a"),
                 "today": day == today,
-                # One entry per item, the day's latest first.
-                "items": list({item["id"] + item["state"]: item for _, item in sorted(entries[day], key=lambda pair: pair[0], reverse=True)}.values())[:12],
+                "items": day_items(day),
             }
             for day in days
         ],

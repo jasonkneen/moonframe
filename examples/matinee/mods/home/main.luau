@@ -20,7 +20,6 @@ local week_board = use "week-board"
 type State = {
 	address: string,
 	user: string,
-	password: string,
 	home_style: string,
 	library_style: string,
 	-- Marquee: which title is up top.
@@ -68,7 +67,9 @@ local function sign_in(state: State, library: any)
 		ui.text { "Your server's address, as its web page shows it. HTTPS is tried first.", class = "faint" },
 		ui.input { value = state.address, placeholder = "192.168.1.20:8096", change = "address", submit = "connect" },
 		ui.input { value = state.user, placeholder = "User", change = "user", submit = "connect" },
-		ui.input { value = state.password, placeholder = "Password", secret = true, change = "password", submit = "connect" },
+		-- The password never enters this mod's state, which is saved to
+		-- disk: each edit goes straight to the library's memory.
+		ui.input { id = "password", placeholder = "Password", secret = true, change = "password", submit = "connect" },
 		string.sub(state.address, 1, 7) == "http://" and ui.text {
 			"Plain HTTP: your password and token would cross the network unencrypted.",
 			tone = "warning",
@@ -246,7 +247,8 @@ return mod<<State>> {
 		local state = previous or {} :: any
 		state.address = state.address or ""
 		state.user = state.user or ""
-		state.password = ""
+		-- A password an older version kept here goes.
+		(state :: any).password = nil
 		state.home_style = state.home_style or "marquee"
 		state.library_style = state.library_style or "wall"
 		state.featured = state.featured or 1
@@ -260,10 +262,8 @@ return mod<<State>> {
 
 	update = function(state, msg)
 		if msg == "connect" then
-			local connect = { address = state.address, user = state.user, password = state.password }
-			-- The password goes to the library once and is not kept.
-			state.password = ""
-			return state, to_library({ connect = connect })
+			-- The library has the password, from each edit.
+			return state, to_library({ connect = { address = state.address, user = state.user } })
 		elseif msg == "quick-connect" then
 			return state, to_library({ quick_connect = state.address })
 		elseif msg == "discover" or msg == "cancel" or msg == "back" or msg == "refresh" then
@@ -283,7 +283,10 @@ return mod<<State>> {
 		if typeof(msg) ~= "table" then
 			return
 		end
-		if msg.msg == "address" or msg.msg == "user" or msg.msg == "password" then
+		if msg.msg == "password" then
+			return state, to_library({ draft = { password = msg.value or "" } })
+		end
+		if msg.msg == "address" or msg.msg == "user" then
 			(state :: any)[msg.msg] = msg.value or ""
 			return state
 		elseif msg.use then
@@ -296,7 +299,7 @@ return mod<<State>> {
 			state.home_style = msg.styles.home or state.home_style
 			state.library_style = msg.styles.library or state.library_style
 			if state.home_style == "week" then
-				return state, to_library({ week = state.week })
+				return state, to_library({ week = state.week, show = state.week_show })
 			end
 			return state
 		elseif msg.go then
@@ -304,7 +307,7 @@ return mod<<State>> {
 			if msg.go == "home" then
 				local sends = to_library("home")
 				if state.home_style == "week" then
-					table.insert(sends, { to = "provider:library", msg = { week = state.week } })
+					table.insert(sends, { to = "provider:library", msg = { week = state.week, show = state.week_show } })
 				end
 				return state, sends
 			end
@@ -313,7 +316,7 @@ return mod<<State>> {
 			return state, to_library({ shelf = msg.go, wall = state.wall })
 		elseif msg.week then
 			state.week = msg.week
-			return state, to_library({ week = msg.week })
+			return state, to_library({ week = msg.week, show = state.week_show })
 		elseif msg.feature then
 			state.featured = msg.feature
 			return state
@@ -340,7 +343,7 @@ return mod<<State>> {
 			return wall_changed(state)
 		elseif msg.select and (msg.select == "all" or msg.select == "watched" or msg.select == "new" or msg.select == "airing") then
 			state.week_show = msg.select
-			return state
+			return state, to_library({ week = state.week, show = state.week_show })
 		elseif msg.select then
 			state.wall.sort = msg.select
 			state.wall.page = nil

@@ -76,14 +76,17 @@ def values(value):
 
 
 def within_limit(out):
-    """`out` cut down until the host takes it: the longest lists (a week,
-    the latest rows, a shelf's or a page's titles) lose their tail first.
-    Pages and shelves are paged already; this is the last guard."""
+    """`out` cut down until the host takes it: the longest of the unpaged
+    lists (the home rows, a week's days) lose their tail first. A shelf's
+    page and a show's page of episodes are never cut, or their arrows
+    would skip what was cut: they are sized to fit (`PAGE` brief titles,
+    `EPISODES` brief episodes, under 3,000 values each), whatever else
+    the state holds."""
     total = values(out)
     if total <= MOST_VALUES:
         return out
     lists = []
-    for key in ("week", "home", "shelf", "detail"):
+    for key in ("week", "home"):
         for found in lists_in(out.get(key)):
             lists.append(found)
     lists.sort(key=len, reverse=True)
@@ -503,9 +506,17 @@ EPISODES = 100
 episode_page = {"page": 0}
 
 
+def brief_episode(item):
+    """An episode as a show's page lists it."""
+    keep_keys = ("id", "server", "kind", "name", "subtitle", "episode", "season", "overview", "duration", "position", "progress", "played", "play")
+    out = {key: item[key] for key in keep_keys if key in item}
+    out["_art"] = {"thumb": item["_art"]["thumb"]}
+    return out
+
+
 def page_view(detail):
     """`detail` with one page of its episodes."""
-    episodes = detail.get("episodes") or []
+    episodes = [brief_episode(episode) for episode in detail.get("episodes") or []]
     pages_count = max(1, -(-len(episodes) // EPISODES))
     page = min(episode_page["page"], pages_count - 1)
     return {
@@ -627,6 +638,9 @@ def quick_connect_then(address, allow_http=False, attempt=0):
 # A sign-in waiting for the user to accept plain HTTP: address, user and
 # password, in memory only.
 pending_sign_in = {}
+# The password as it is typed: the form sends each edit here, so it is
+# never in the mod's state, which is saved to disk.
+draft = {}
 
 
 def forget(gone):
@@ -677,7 +691,8 @@ def obey(message):
             publish()
             # Kept in memory only, never published: a sign-in the user then
             # agrees to send over plain HTTP doesn't ask for it again.
-            pending_sign_in.update(address=c.get("address", ""), user=c.get("user", ""), password=c.get("password", ""))
+            pending_sign_in.update(address=c.get("address", ""), user=c.get("user", ""), password=draft.get("password", ""))
+            draft.clear()
             sign_in(pending_sign_in["address"], pending_sign_in["user"], pending_sign_in["password"])
             pending_sign_in.clear()
             refresh_home()
@@ -714,7 +729,7 @@ def obey(message):
             open_detail(message["detail"], message.get("server"), message.get("kind"), message.get("season"), int(message.get("page") or 0))
         elif "week" in message:
             offset = int(message.get("week") or 0)
-            board = week.board([(sid, srv) for sid, srv in servers.items()], item_of, offset)
+            board = week.board([(sid, srv) for sid, srv in servers.items()], item_of, offset, message.get("show") or "all")
             with lock:
                 state["week"] = board
                 rebuild_art()
@@ -739,6 +754,10 @@ def work(messages):
             continue
         if message is StopIteration:
             return
+        # A password being typed: kept, nothing logged or published.
+        if isinstance(message, dict) and "draft" in message:
+            draft.update(message["draft"] or {})
+            continue
         log.line(f"message {json.dumps(log.redact(message))}")
         try:
             obey(message)
