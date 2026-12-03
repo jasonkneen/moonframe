@@ -88,7 +88,7 @@ impl FileAccess {
     }
 
     /// Declared roots that allow writing (`write` only), resolved.
-    #[cfg_attr(not(any(feature = "files", feature = "exec")), allow(dead_code))]
+    #[cfg_attr(not(feature = "files"), allow(dead_code))]
     pub(crate) fn write_roots(&self) -> Vec<PathBuf> {
         self.write
             .iter()
@@ -181,6 +181,43 @@ fn resolve_root(raw: &str) -> Option<PathBuf> {
 
 /// What a provider with `files` and no grants or paths is told.
 pub(crate) const NEEDS_GRANTS: &str = "`files` needs `[files]` with `grants`, `read`, or `write`";
+
+/// All `[files] write` roots declared across every discovered provider, shared
+/// with `exec` so neither a provider nor a sibling can plant and run a binary.
+#[derive(Clone, Default)]
+pub(crate) struct WriteRoots(Arc<Mutex<Vec<String>>>);
+
+impl WriteRoots {
+    pub(crate) fn refresh(
+        &self,
+        found: &BTreeMap<String, (PathBuf, Result<crate::Manifest, moonframe_core::Error>)>,
+    ) {
+        let mut roots = Vec::new();
+        for (_, manifest) in found.values() {
+            if let Ok(manifest) = manifest
+                && let Some(files) = &manifest.files
+            {
+                roots.extend(files.write.iter().cloned());
+            }
+        }
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = roots;
+    }
+
+    #[cfg(all(test, feature = "exec", unix))]
+    pub(crate) fn from_raw(roots: Vec<String>) -> Self {
+        Self(Arc::new(Mutex::new(roots)))
+    }
+
+    #[cfg_attr(not(feature = "exec"), allow(dead_code))]
+    pub(crate) fn resolved(&self) -> Vec<PathBuf> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter_map(|raw| resolve_root(raw))
+            .collect()
+    }
+}
 
 /// Files and folders mods handed providers this run, each provider's with
 /// its folder: a provider of the same name elsewhere has none of them.

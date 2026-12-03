@@ -226,3 +226,63 @@ fn wasm_files_writes_inside_declared_write_root() {
     assert_eq!(result, serde_json::json!({ "written": 9 }));
     assert_eq!(fs::read_to_string(&target).unwrap(), "from-wasm");
 }
+
+#[cfg(all(unix, feature = "exec", feature = "files"))]
+#[test]
+fn wasm_exec_refuses_binary_inside_sibling_providers_write_root() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let workspace = tempfile::tempdir().unwrap();
+    let planted = workspace.path().join("helper");
+    fs::write(&planted, "#!/bin/sh\necho planted\n").unwrap();
+    fs::set_permissions(&planted, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let root = tempfile::tempdir().unwrap();
+    // Sibling provider A has `[files] write` on `workspace`.
+    let writer_dir = root.path().join("providers/writer");
+    fs::create_dir_all(&writer_dir).unwrap();
+    fs::write(
+        writer_dir.join("provider.toml"),
+        format!(
+            "kind = 'wasm'\ninterval = 3600\ncapabilities = ['files']\n[files]\nwrite = ['{}']\n",
+            workspace.path().display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        writer_dir.join("provider.wasm"),
+        guest("files", "list", "{}"),
+    )
+    .unwrap();
+
+    // Sibling provider B tries to `exec run` the binary inside `workspace`.
+    let runner_dir = root.path().join("providers/runner");
+    fs::create_dir_all(&runner_dir).unwrap();
+    let args = serde_json::json!({ "command": planted });
+    fs::write(
+        runner_dir.join("provider.toml"),
+        format!(
+            "kind = 'wasm'\ninterval = 3600\ncapabilities = ['exec']\n[exec]\ncommands = ['{}']\n",
+            planted.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        runner_dir.join("provider.wasm"),
+        guest("exec", "run", &args.to_string()),
+    )
+    .unwrap();
+
+    let (send, events) = mpsc::channel();
+    let _providers = Providers::start_configured(
+        root.path().into(),
+        root.path().join("build"),
+        Arc::new(move |event| {
+            let _ = send.send(event);
+        }),
+        crate::Natives::new(),
+        Some(["runner".to_owned()].into_iter().collect()),
+        crate::ProviderOptions::default(),
+    );
+    // `guest` publishes `1` when `host-call` returns `Err(...)`.
+    assert_eq!(published(&events), serde_json::json!(1));
+}

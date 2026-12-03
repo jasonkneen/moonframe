@@ -385,6 +385,8 @@ pub struct Providers {
     /// State wasm providers hand to their next build.
     kept: Kept,
     options: ProviderOptions,
+    /// Declared `[files] write` roots across all discovered providers.
+    write_roots: file_access::WriteRoots,
 }
 
 /// Which providers something wants running.
@@ -541,6 +543,7 @@ impl Providers {
             wanted: wanted.map_or(Wanted::All, Wanted::Names),
             kept: Kept::default(),
             options,
+            write_roots: file_access::WriteRoots::default(),
         };
         providers.reload();
         providers
@@ -576,6 +579,7 @@ impl Providers {
     /// those that went. The others keep running, and keep their state.
     pub fn reload(&mut self) {
         self.found = discover_with(&self.roots, &self.options.capabilities);
+        self.write_roots.refresh(&self.found);
         self.sync();
     }
 
@@ -644,7 +648,14 @@ impl Providers {
                 },
             };
             let (sender, messages) = mpsc::channel();
-            let builtin = builtin::Setup::new(&self.options, &name, &dir, &mut manifest, &sender);
+            let builtin = builtin::Setup::new(
+                &self.options,
+                &self.write_roots,
+                &name,
+                &dir,
+                &mut manifest,
+                &sender,
+            );
             let previous = Running::live(self.running.remove(&name));
             let replaces = previous
                 .as_ref()

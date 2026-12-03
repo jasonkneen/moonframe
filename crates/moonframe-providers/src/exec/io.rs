@@ -3,7 +3,7 @@
 
 use {
     super::{EXIT_DRAIN, KILL_GRACE, MAX_CHUNK, MAX_LINE, MAX_OUTPUT, POLL, Reply},
-    crate::FileAccess,
+    crate::file_access::WriteRoots,
     base64::Engine as _,
     serde_json::{Value, json},
     std::{
@@ -129,13 +129,11 @@ pub(super) fn forbidden_env(name: &str) -> bool {
         || FORBIDDEN_ENV.contains(&upper.as_str())
 }
 
-/// Resolves an allowlisted command and refuses to execute any binary whose
-/// canonical path lies inside one of the provider's `[files] write` roots
-/// (so a provider cannot plant and execute its own binary).
-pub(super) fn resolve_program(
-    command: &str,
-    files: Option<&FileAccess>,
-) -> Result<PathBuf, String> {
+/// Resolves an allowlisted command to an absolute path (preserving any final
+/// symlink so multicall binaries like `cargo` -> `rustup` keep their invoked
+/// `argv[0]`), and refuses any binary whose link or canonical target lies
+/// inside any installed provider's `[files] write` root.
+pub(super) fn resolve_program(command: &str, write_roots: &WriteRoots) -> Result<PathBuf, String> {
     let path = Path::new(command);
     let resolved = if path.is_absolute() {
         path.is_file()
@@ -145,30 +143,32 @@ pub(super) fn resolve_program(
         crate::program::find(command, &crate::program::default_search_path())
             .ok_or_else(|| format!("cannot find `{command}` on PATH"))?
     };
-    let real = resolved
+    let file_name = resolved
+        .file_name()
+        .ok_or_else(|| format!("`{command}` has no file name"))?;
+    let parent = match resolved.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    // Canonicalize the parent directory so relative PATH entries never shift
+    // when `prepare` sets `current_dir`, without following the final symlink.
+    let invoked = parent
+        .canonicalize()
+        .map_err(|error| format!("cannot resolve `{command}`: {error}"))?
+        .join(file_name);
+    let real = invoked
         .canonicalize()
         .map_err(|error| format!("cannot resolve `{command}`: {error}"))?;
-    if let Some(files) = files {
-        let roots = files.write_roots();
-        let link_in_write = resolved
-            .parent()
-            .and_then(|parent| parent.canonicalize().ok())
-            .is_some_and(|parent| {
-                let candidate = resolved
-                    .file_name()
-                    .map(|name| parent.join(name))
-                    .unwrap_or(parent);
-                roots.iter().any(|root| candidate.starts_with(root))
-            });
-        if link_in_write || roots.iter().any(|root| real.starts_with(root)) {
-            return Err(format!(
-                "refused to run `{command}`: its resolved path is inside a writable `[files] write` root"
-            ));
-        }
+    let roots = write_roots.resolved();
+    if roots
+        .iter()
+        .any(|root| invoked.starts_with(root) || real.starts_with(root))
+    {
+        return Err(format!(
+            "refused to run `{command}`: its resolved path is inside a writable `[files] write` root"
+        ));
     }
-    // Return `resolved` (not `real`) so symlinked multicall binaries (such as
-    // `cargo` -> `rustup`) keep their invoked `argv[0]`.
-    Ok(resolved)
+    Ok(invoked)
 }
 
 pub(super) fn read_capped<R: Read>(mut reader: R, stop: &AtomicBool) -> (Vec<u8>, bool) {

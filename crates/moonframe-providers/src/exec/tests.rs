@@ -29,7 +29,7 @@ fn run_and_spawn_work_and_refuse_unlisted_commands_and_env() {
             ],
             env: Vec::new(),
         },
-        None,
+        crate::file_access::WriteRoots::default(),
         tx,
         Arc::default(),
     );
@@ -138,11 +138,7 @@ fn exec_refuses_running_binary_inside_writable_files_root() {
             commands: vec![script_str.clone()],
             env: Vec::new(),
         },
-        Some(crate::FileAccess {
-            grants: Vec::new(),
-            read: Vec::new(),
-            write: vec![dir.path().to_string_lossy().into_owned()],
-        }),
+        crate::file_access::WriteRoots::from_raw(vec![dir.path().to_string_lossy().into_owned()]),
         tx,
         Arc::default(),
     );
@@ -163,6 +159,7 @@ fn symlinked_command_preserves_invoked_argv0() {
     std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::os::unix::fs::symlink(&target, &link).unwrap();
     let link_str = link.to_string_lossy().into_owned();
+    let expected = dir.path().canonicalize().unwrap().join("alias-cmd");
     let (tx, _rx) = mpsc::channel();
     let mut runner = Runner::new(
         "test",
@@ -171,11 +168,14 @@ fn symlinked_command_preserves_invoked_argv0() {
             commands: vec![link_str.clone()],
             env: Vec::new(),
         },
-        None,
+        crate::file_access::WriteRoots::default(),
         tx,
         Arc::default(),
     );
     let out = call(&mut runner, "run", json!({ "command": link_str })).unwrap();
     assert_eq!(out["status"], 0);
-    assert_eq!(out["stdout"].as_str().unwrap().trim(), link_str);
+    assert_eq!(
+        out["stdout"].as_str().unwrap().trim(),
+        expected.to_string_lossy()
+    );
 }

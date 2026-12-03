@@ -45,6 +45,8 @@ pub(crate) struct Setup {
     pub(crate) guards_exec: bool,
     pub(crate) http_grants: HttpGrants,
     pub(crate) file_grants: crate::FileGrants,
+    /// Declared `[files] write` roots across all discovered providers.
+    pub(crate) write_roots: crate::file_access::WriteRoots,
     /// Where `storage` and `secrets` keep theirs.
     pub(crate) data_dir: Option<PathBuf>,
 }
@@ -53,6 +55,7 @@ impl Setup {
     /// Takes from `manifest` what the user turned off, and gathers the rest.
     pub(crate) fn new(
         options: &ProviderOptions,
+        write_roots: &crate::file_access::WriteRoots,
         name: &str,
         dir: &std::path::Path,
         manifest: &mut Manifest,
@@ -73,6 +76,7 @@ impl Setup {
             guards_exec,
             http_grants: options.http_grants.clone(),
             file_grants: options.file_grants.clone(),
+            write_roots: write_roots.clone(),
             data_dir: options.data_dir.clone(),
         }
     }
@@ -180,7 +184,7 @@ impl Builtins {
                         &context.name,
                         &context.dir,
                         access,
-                        context.manifest.files.clone(),
+                        setup.write_roots.clone(),
                         inbox.clone(),
                         context.stop.clone(),
                     )

@@ -115,7 +115,7 @@ pub(crate) struct Runner {
     provider: String,
     folder: PathBuf,
     access: ExecAccess,
-    files: Option<crate::FileAccess>,
+    write_roots: crate::file_access::WriteRoots,
     inbox: mpsc::Sender<Message>,
     in_flight: Arc<AtomicUsize>,
     next: u64,
@@ -331,7 +331,7 @@ impl Runner {
         provider: &str,
         folder: &Path,
         access: ExecAccess,
-        files: Option<crate::FileAccess>,
+        write_roots: crate::file_access::WriteRoots,
         inbox: mpsc::Sender<Message>,
         stop: Arc<AtomicBool>,
     ) -> Self {
@@ -339,7 +339,7 @@ impl Runner {
             provider: provider.to_owned(),
             folder: folder.to_owned(),
             access,
-            files,
+            write_roots,
             inbox,
             in_flight: Arc::default(),
             next: 0,
@@ -415,7 +415,7 @@ impl Runner {
                 return Err(format!("`env`: `{key}` may not contain NUL bytes"));
             }
         }
-        let program = resolve_program(command, self.files.as_ref())?;
+        let program = resolve_program(command, &self.write_roots)?;
         let mut built = Command::new(&program);
         built.env_clear();
         let search_path = crate::program::default_search_path();
