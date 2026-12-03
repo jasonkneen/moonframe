@@ -16,6 +16,7 @@ members = [
   "crates/moonframe-diagrams",
   "crates/moonframe-docs",
   "crates/moonframe-documents",
+  "crates/moonframe-edit",
   "crates/moonframe-forge",
   "crates/moonframe-frames",
   "crates/moonframe-git",
@@ -123,6 +124,7 @@ moonframe-diagram   = { default-features = false, path = "crates/moonframe-diagr
 moonframe-diagrams  = { path = "crates/moonframe-diagrams" }
 moonframe-docs      = { path = "crates/moonframe-docs" }
 moonframe-documents = { path = "crates/moonframe-documents" }
+moonframe-edit      = { default-features = false, path = "crates/moonframe-edit" }
 moonframe-forge     = { path = "crates/moonframe-forge" }
 moonframe-frames    = { path = "crates/moonframe-frames" }
 moonframe-git       = { path = "crates/moonframe-git" }

@@ -1,0 +1,23 @@
+[package]
+description            = "Video editing primitives: an edit document of tracks and clips, operations on it with undo, and a GPUI multitrack timeline to draw and edit it"
+edition.workspace      = true
+license.workspace      = true
+name                   = "moonframe-edit"
+publish.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+version.workspace      = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["view"]
+# The GPUI timeline. Without it the crate is the document and its
+# operations alone, plain data with no GUI (an engine, an MCP server, tests).
+view = ["dep:gpui-kit"]
+
+[dependencies]
+gpui-kit   = { optional = true, workspace = true }
+serde      = { workspace = true }
+serde_json = { workspace = true }

@@ -6812,6 +6812,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "moonframe-edit"
+version = "1.10.0"
+dependencies = [
+ "gpui-kit",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "moonframe-forge"
 version = "1.10.0"
 dependencies = [
