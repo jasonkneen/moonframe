@@ -6996,6 +6996,7 @@ dependencies = [
  "moonframe-core",
  "moonframe-provider",
  "rusqlite",
+ "rustix 1.1.6",
  "rustls",
  "secrecy",
  "serde",

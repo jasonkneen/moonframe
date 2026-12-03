@@ -2,8 +2,9 @@
 //! providers may use each capability it lists (`http`, `moonframe.view`,
 //! ...), and keeping the answers in the folder it goes in
 //! (`capabilities.toml`), where the app reads them as each provider starts.
-//! A capability already answered is not asked about again, so an update
-//! asks only about what is new, or what now does more (or other) than was
+//! A package newly installed or linked is asked about in full, whatever
+//! was answered before for a provider of the same name. An update asks
+//! only about what is new, or what now does more (or other) than was
 //! allowed: `http` with other hosts is asked about again.
 
 use {
@@ -29,9 +30,10 @@ pub(super) fn choose(
     for (_, part) in contents.parts() {
         for (provider, asks) in &part.asks {
             for (capability, what) in asks {
-                if choices
-                    .get(provider, capability)
-                    .is_some_and(|answer| answer.what == *what)
+                if !contents.fresh
+                    && choices
+                        .get(provider, capability)
+                        .is_some_and(|answer| answer.what == *what)
                 {
                     continue;
                 }
@@ -166,6 +168,27 @@ mod tests {
         );
         assert_eq!(declined, Err("declined".to_owned()));
         assert!(!dir.path().join("other").join(CAPABILITIES_FILE).exists());
+    }
+
+    #[test]
+    fn a_new_install_is_asked_about_whatever_was_answered_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let (source, user) = (dir.path().join("source"), dir.path().join("profile"));
+        choose(&package(&source, "'http'"), &user, false, &mut |_, _, _| {
+            Ok(true)
+        })
+        .unwrap();
+        // Another package's provider of the same name, reaching the same.
+        let mut other = package(&dir.path().join("other"), "'http'");
+        other.fresh = true;
+        let mut asked = 0;
+        choose(&other, &user, false, &mut |_, _, _| {
+            asked += 1;
+            Ok(false)
+        })
+        .unwrap();
+        assert_eq!(asked, 1);
+        assert_eq!(Choices::read(&user).unwrap().refused("chat"), ["http"]);
     }
 
     #[test]

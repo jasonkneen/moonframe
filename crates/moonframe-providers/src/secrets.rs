@@ -121,10 +121,6 @@ impl Secrets {
 
     /// Keeps `secrets`, or forgets the entry when there are none.
     fn write(&mut self, secrets: &Map<String, Value>) -> Result<(), String> {
-        if let Some(memory) = &mut self.memory {
-            *memory = secrets.clone();
-            return Ok(());
-        }
         let record = (!secrets.is_empty())
             .then(|| SecretString::from(Value::Object(secrets.clone()).to_string()));
         if let Some(record) = &record {
@@ -134,6 +130,10 @@ impl Secrets {
                     herdr_credentials::LIMIT
                 )
             })?;
+        }
+        if let Some(memory) = &mut self.memory {
+            *memory = secrets.clone();
+            return Ok(());
         }
         let unwritable =
             |_| "secrets: the keyring refused the change; unlock it and try again".to_owned();
@@ -301,6 +301,14 @@ mod tests {
             call(&mut private, "get", json!({ "name": "token" })),
             json!({ "value": "t" })
         );
+        let error = private
+            .call(
+                "set",
+                &json!({ "name": "big", "value": "v".repeat(herdr_credentials::LIMIT) })
+                    .to_string(),
+            )
+            .unwrap_err();
+        assert!(error.contains("at most"), "kept in memory or not: {error}");
         let mut next = Secrets::new("p-1", None);
         assert_eq!(
             call(&mut next, "get", json!({ "name": "token" })),

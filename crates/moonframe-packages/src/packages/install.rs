@@ -50,7 +50,8 @@ pub fn install(user: &Path, source: &str, approve: Approve) -> Result<(String, C
         if let Some(reference) = &source.reference {
             checkout(&incoming, Some(reference))?;
         }
-        let contents = Contents::read(&incoming, source.name())?;
+        let mut contents = Contents::read(&incoming, source.name())?;
+        contents.fresh = true;
         approve(&contents)?;
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
@@ -102,7 +103,8 @@ pub fn link(user: &Path, folder: &str, approve: Approve) -> Result<(String, Cont
         n += 1;
         id = format!("local/{name}-{n}");
     }
-    let contents = Contents::read(&folder, name)?;
+    let mut contents = Contents::read(&folder, name)?;
+    contents.fresh = true;
     approve(&contents)?;
     list.package.insert(id.clone(), Entry {
         url,

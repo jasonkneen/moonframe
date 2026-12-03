@@ -21,6 +21,11 @@ pub struct Contents {
     /// Each wasm provider's capabilities the user is asked about, with
     /// what each lets it do.
     pub(super) asks: Vec<(String, Vec<(String, String)>)>,
+    /// Whether this is a package newly installed or linked, not a new
+    /// version of one: then each capability is asked about afresh, so a
+    /// provider of the same name as one answered before never inherits its
+    /// answer.
+    pub(super) fresh: bool,
     components: Vec<String>,
     style: bool,
     /// What an app ships beside it and requires (`./shared`), by the

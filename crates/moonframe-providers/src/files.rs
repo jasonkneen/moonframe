@@ -9,7 +9,10 @@
 //!   inside it: `{ name, folder, size }`, up to 1000.
 //!
 //! A path is followed to the file it names before it is checked, so a link
-//! inside a folder handed over leads nowhere outside it.
+//! inside a folder handed over leads nowhere outside it. On Unix what was
+//! checked is then opened one name at a time from `/`, never following a
+//! link, so a file or folder swapped for a link between the check and the
+//! read fails rather than leads elsewhere.
 
 use {
     crate::FileGrants,
@@ -83,7 +86,7 @@ impl Files {
                     text,
                 } = serde_json::from_str(args).map_err(parse)?;
                 let real = self.handed(&path)?;
-                let mut file = fs::File::open(&real).map_err(|error| error.to_string())?;
+                let mut file = open_exactly(&real, false).map_err(|error| error.to_string())?;
                 let size = file.metadata().map_err(|error| error.to_string())?.len();
                 let length = length.unwrap_or(MAX_READ).min(MAX_READ);
                 file.seek(SeekFrom::Start(offset))
@@ -110,23 +113,7 @@ impl Files {
             "list" => {
                 let List { path } = serde_json::from_str(args).map_err(parse)?;
                 let real = self.handed(&path)?;
-                let mut entries = Vec::new();
-                for entry in fs::read_dir(&real).map_err(|error| error.to_string())? {
-                    if entries.len() == MAX_ENTRIES {
-                        break;
-                    }
-                    let Ok(entry) = entry else {
-                        continue;
-                    };
-                    let Ok(meta) = entry.metadata() else {
-                        continue;
-                    };
-                    entries.push(json!({
-                        "name": entry.file_name().to_string_lossy(),
-                        "folder": meta.is_dir(),
-                        "size": meta.len(),
-                    }));
-                }
+                let entries = list_exactly(&real).map_err(|error| error.to_string())?;
                 json!({ "entries": entries })
             },
             other => {
@@ -137,6 +124,90 @@ impl Files {
         };
         Ok(answer.to_string())
     }
+}
+
+/// The file (or folder) at `real`, a canonical path, opened exactly there:
+/// each name from `/` on, without following a link.
+#[cfg(unix)]
+fn open_exactly(real: &Path, folder: bool) -> std::io::Result<fs::File> {
+    use rustix::fs::{Mode, OFlags, open, openat};
+    let names: Vec<&std::ffi::OsStr> = real
+        .components()
+        .filter_map(|part| match part {
+            std::path::Component::Normal(name) => Some(name),
+            _ => None,
+        })
+        .collect();
+    let mut at = open(
+        "/",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    for (index, name) in names.iter().enumerate() {
+        let mut flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+        if folder || index + 1 < names.len() {
+            flags |= OFlags::DIRECTORY;
+        }
+        at = openat(&at, *name, flags, Mode::empty())?;
+    }
+    Ok(fs::File::from(at))
+}
+
+#[cfg(not(unix))]
+fn open_exactly(real: &Path, _folder: bool) -> std::io::Result<fs::File> {
+    fs::File::open(real)
+}
+
+/// What the folder at `real` holds, read from the folder opened exactly
+/// there: up to [`MAX_ENTRIES`].
+#[cfg(unix)]
+fn list_exactly(real: &Path) -> std::io::Result<Vec<serde_json::Value>> {
+    use rustix::fs::{AtFlags, Dir, FileType, statat};
+    let folder = std::os::fd::OwnedFd::from(open_exactly(real, true)?);
+    let mut entries = Vec::new();
+    for entry in Dir::read_from(&folder)? {
+        if entries.len() == MAX_ENTRIES {
+            break;
+        }
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let name = entry.file_name();
+        if name.to_bytes() == b"." || name.to_bytes() == b".." {
+            continue;
+        }
+        let Ok(stat) = statat(&folder, name, AtFlags::SYMLINK_NOFOLLOW) else {
+            continue;
+        };
+        entries.push(json!({
+            "name": String::from_utf8_lossy(name.to_bytes()),
+            "folder": FileType::from_raw_mode(stat.st_mode) == FileType::Directory,
+            "size": stat.st_size,
+        }));
+    }
+    Ok(entries)
+}
+
+#[cfg(not(unix))]
+fn list_exactly(real: &Path) -> std::io::Result<Vec<serde_json::Value>> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(real)? {
+        if entries.len() == MAX_ENTRIES {
+            break;
+        }
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        entries.push(json!({
+            "name": entry.file_name().to_string_lossy(),
+            "folder": meta.is_dir(),
+            "size": meta.len(),
+        }));
+    }
+    Ok(entries)
 }
 
 #[cfg(test)]
@@ -215,5 +286,33 @@ mod tests {
         // Another package's provider of the same name was handed nothing.
         let mut other = Files::new("importer", Path::new("/elsewhere"), grants);
         assert!(call(&mut other, "read", json!({ "path": notes })).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_swapped_for_a_link_after_the_check_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let picked = dir.path().join("picked");
+        fs::create_dir_all(picked.join("inner")).unwrap();
+        fs::write(picked.join("inner/notes.txt"), "mine").unwrap();
+        fs::create_dir_all(dir.path().join("elsewhere")).unwrap();
+        fs::write(dir.path().join("elsewhere/notes.txt"), "secret").unwrap();
+        let checked = picked.join("inner/notes.txt").canonicalize().unwrap();
+        assert_eq!(fs::read_to_string(checked.clone()).unwrap(), "mine");
+        let mut opened = String::new();
+        open_exactly(&checked, false)
+            .unwrap()
+            .read_to_string(&mut opened)
+            .unwrap();
+        assert_eq!(opened, "mine");
+        // Between the check and the open, `inner` becomes a link elsewhere.
+        fs::rename(picked.join("inner"), dir.path().join("moved")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("elsewhere"), picked.join("inner")).unwrap();
+        assert!(
+            open_exactly(&checked, false).is_err(),
+            "the link is not followed"
+        );
+        assert!(list_exactly(&picked.join("inner").canonicalize().unwrap()).is_ok());
+        assert!(list_exactly(&picked.canonicalize().unwrap().join("inner")).is_err());
     }
 }

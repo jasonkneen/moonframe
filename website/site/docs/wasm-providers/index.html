@@ -1108,8 +1108,10 @@ what = &quot;web requests to api.zulip.com, and hosts the mod signin grants it (
 <p>A capability with <code>on = false</code> is taken from the provider before it
 starts: its calls answer that it is turned off in <code>capabilities.toml</code>.
 Edit the file to change an answer; it counts from the provider's next
-start (a relaunch, or <code>app:restart</code>). An update asks again about a
-capability that is new, or whose <code>what</code> changed (other hosts, <code>local</code>,
+start (a relaunch, or <code>app:restart</code>). A package newly installed or linked
+is asked about in full, even where a provider of the same name was
+answered before. An update asks again about a capability that is new, or
+whose <code>what</code> changed (other hosts, <code>local</code>,
 other granting mods), and <code>--yes</code> allows them all. A package whose mod
 takes the name of one a provider trusts to grant hosts is named in the
 install prompt, as mods trusted by the built-in providers are. A capability no one answered
