@@ -173,10 +173,17 @@ fn terminate(child: &Child) {
 #[cfg(not(unix))]
 fn terminate(_: &Child) {}
 
-fn kill(child: &mut Child) {
+/// Sends SIGKILL to `child`'s process group (and `child` itself) without
+/// waiting, so callers can bound reaping separately.
+#[cfg_attr(not(feature = "exec"), allow(dead_code))]
+pub(crate) fn kill_group(child: &mut Child) {
     #[cfg(unix)]
     signal_group(child, libc::SIGKILL);
     let _ = child.kill();
+}
+
+fn kill(child: &mut Child) {
+    kill_group(child);
     let _ = child.wait();
 }
 

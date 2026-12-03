@@ -497,12 +497,16 @@ mod tests {
         let quiet = manifest("kind = 'wasm'\ncapabilities = ['system']\n");
         assert!(asked(&quiet).is_empty());
 
-        let full = manifest(
+        #[cfg(windows)]
+        let abs_cmd = "C:\\Windows\\System32\\cmd.exe";
+        #[cfg(not(windows))]
+        let abs_cmd = "/usr/bin/osascript";
+        let full = manifest(&format!(
             "kind = 'wasm'\ncapabilities = ['tcp', 'exec', 'files']\n\
              [tcp]\nhosts = ['irc.libera.chat']\nports = [6697]\nlocal = true\nplaintext = true\n\
-             [exec]\ncommands = ['signal-cli', '/usr/bin/osascript']\nenv = ['SIGNAL_DIR']\n\
-             [files]\nread = ['~/Library/Messages']\nwrite = ['~/Documents/Out']\n",
-        );
+             [exec]\ncommands = ['signal-cli', '{abs_cmd}']\nenv = ['SIGNAL_DIR']\n\
+             [files]\nread = ['~/Library/Messages']\nwrite = ['~/Documents/Out']\n"
+        ));
         assert_eq!(asked(&full), [
             (
                 "tcp".to_owned(),
@@ -511,7 +515,7 @@ mod tests {
             ),
             (
                 "exec".to_owned(),
-                "runs commands: signal-cli, /usr/bin/osascript (with env SIGNAL_DIR)".to_owned()
+                format!("runs commands: signal-cli, {abs_cmd} (with env SIGNAL_DIR)")
             ),
             (
                 "files".to_owned(),

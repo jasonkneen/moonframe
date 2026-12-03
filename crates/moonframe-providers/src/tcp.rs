@@ -28,7 +28,7 @@ use {
             atomic::{AtomicBool, AtomicUsize, Ordering},
             mpsc,
         },
-        time::Duration,
+        time::{Duration, Instant},
     },
 };
 
@@ -40,6 +40,8 @@ pub(crate) const MAX_QUEUED: usize = 16 * 1024 * 1024;
 const MAX_MESSAGE: usize = 1024 * 1024;
 /// Most outgoing bytes waiting to be written on one socket.
 const MAX_OUTGOING: usize = 4 * 1024 * 1024;
+/// Most queued outgoing messages waiting to be written on one socket.
+const MAX_OUTGOING_MESSAGES: usize = 1024;
 /// Largest raw chunk delivered per event in binary mode.
 const MAX_CHUNK: usize = 64 * 1024;
 /// Largest single line delivered when `lines = true`.
@@ -88,7 +90,16 @@ impl Reach {
         None
     }
 
-    fn look_up(&self, name: &str, port: u16, wait: Duration) -> Result<Vec<SocketAddr>, String> {
+    fn look_up(
+        &self,
+        name: &str,
+        port: u16,
+        wait: Duration,
+        reply: &Reply,
+    ) -> Result<Vec<SocketAddr>, String> {
+        if reply.over() {
+            return Err("cancelled".to_owned());
+        }
         #[cfg(test)]
         if let Some(addresses) = self.names.get(name) {
             return Ok(addresses
@@ -106,11 +117,23 @@ impl Reach {
                 let _ = found.send(addresses);
             })
             .map_err(|error| format!("cannot look `{name}` up: {error}"))?;
-        match find.recv_timeout(wait) {
-            Ok(Ok(addresses)) if !addresses.is_empty() => Ok(addresses),
-            Ok(Ok(_)) => Err(format!("`{name}` has no address")),
-            Ok(Err(error)) => Err(format!("cannot look `{name}` up: {error}")),
-            Err(_) => Err(format!("looking `{name}` up timed out")),
+        let deadline = Instant::now() + wait;
+        loop {
+            if reply.over() {
+                return Err("cancelled".to_owned());
+            }
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return Err(format!("looking `{name}` up timed out"));
+            };
+            match find.recv_timeout(remaining.min(POLL)) {
+                Ok(Ok(addresses)) if !addresses.is_empty() => return Ok(addresses),
+                Ok(Ok(_)) => return Err(format!("`{name}` has no address")),
+                Ok(Err(error)) => return Err(format!("cannot look `{name}` up: {error}")),
+                Err(mpsc::RecvTimeoutError::Timeout) => {},
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(format!("looking `{name}` up stopped"));
+                },
+            }
         }
     }
 }
@@ -140,7 +163,7 @@ struct Job {
 }
 
 struct Out {
-    sender: mpsc::Sender<Vec<u8>>,
+    sender: mpsc::SyncSender<Vec<u8>>,
     waiting: Arc<AtomicUsize>,
 }
 
@@ -156,7 +179,7 @@ struct Reply {
 
 impl Reply {
     fn over(&self) -> bool {
-        self.stop.load(Ordering::Relaxed) || self.cancelled.load(Ordering::Relaxed)
+        self.stop.load(Ordering::SeqCst) || self.cancelled.load(Ordering::SeqCst)
     }
 
     fn send(&self, mut answer: Value) -> bool {
@@ -227,7 +250,7 @@ impl Drop for Client {
         for (_, job) in
             std::mem::take(&mut *self.jobs.lock().unwrap_or_else(PoisonError::into_inner))
         {
-            job.cancelled.store(true, Ordering::Relaxed);
+            job.cancelled.store(true, Ordering::SeqCst);
             if let Some(stream) = job
                 .socket
                 .lock()
@@ -401,7 +424,7 @@ impl Client {
             timeout,
         };
         let place = self.place()?;
-        let (sender, sent) = mpsc::channel();
+        let (sender, sent) = mpsc::sync_channel(MAX_OUTGOING_MESSAGES);
         let waiting = Arc::new(AtomicUsize::new(0));
         let socket_handle: Arc<Mutex<Option<TcpStream>>> = Arc::default();
         self.next += 1;
@@ -428,7 +451,7 @@ impl Client {
             queued: self.queued.clone(),
         };
         let reach = self.reach.clone();
-        std::thread::Builder::new()
+        if let Err(error) = std::thread::Builder::new()
             .name("provider-tcp".to_owned())
             .spawn(move || {
                 let _place = place;
@@ -439,14 +462,20 @@ impl Client {
                     tls = asked.tls,
                     "tcp connect"
                 );
-                match dial(&reach, &asked, &socket_handle) {
+                match dial(&reach, &asked, &socket_handle, &reply) {
                     Ok(stream) => serve(stream, asked.lines, &sent, &waiting, &reply),
                     Err(error) => {
                         reply.end(json!({ "error": error }));
                     },
                 }
             })
-            .map_err(|error| format!("cannot open a tcp connection: {error}"))?;
+        {
+            self.jobs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&id);
+            return Err(format!("cannot open a tcp connection: {error}"));
+        }
         Ok(json!({ "id": id }).to_string())
     }
 
@@ -461,6 +490,9 @@ impl Client {
             _ => return Err("give `text` or `base64`".to_owned()),
         };
         let size = bytes.len();
+        if size == 0 {
+            return Err("cannot send an empty payload".to_owned());
+        }
         if size > MAX_MESSAGE {
             return Err(format!("a message is at most {MAX_MESSAGE} bytes"));
         }
@@ -478,11 +510,19 @@ impl Client {
                     "tcp connection {id} already has {MAX_OUTGOING} bytes waiting to go out; send again once they have"
                 )
             })?;
-        if out.sender.send(bytes).is_err() {
-            out.waiting.fetch_sub(size, Ordering::AcqRel);
-            return Err(format!("tcp connection {id} has closed"));
+        match out.sender.try_send(bytes) {
+            Ok(()) => Ok(json!({}).to_string()),
+            Err(mpsc::TrySendError::Full(_)) => {
+                out.waiting.fetch_sub(size, Ordering::AcqRel);
+                Err(format!(
+                    "tcp connection {id} already has {MAX_OUTGOING_MESSAGES} messages waiting to go out"
+                ))
+            },
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                out.waiting.fetch_sub(size, Ordering::AcqRel);
+                Err(format!("tcp connection {id} has closed"))
+            },
         }
-        Ok(json!({}).to_string())
     }
 
     fn close(&mut self, args: &str) -> Result<String, String> {
@@ -494,7 +534,7 @@ impl Client {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&id);
         if let Some(job) = job.as_ref() {
-            job.cancelled.store(true, Ordering::Relaxed);
+            job.cancelled.store(true, Ordering::SeqCst);
             if let Some(stream) = job
                 .socket
                 .lock()
@@ -566,10 +606,17 @@ fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
         .clone()
 }
 
-fn first_answering(addresses: &[SocketAddr], wait: Duration) -> Result<TcpStream, String> {
+fn first_answering(
+    addresses: &[SocketAddr],
+    wait: Duration,
+    reply: &Reply,
+) -> Result<TcpStream, String> {
     let share = wait / u32::try_from(addresses.len().max(1)).unwrap_or(u32::MAX);
     let mut last = String::from("no address");
     for address in addresses {
+        if reply.over() {
+            return Err("cancelled".to_owned());
+        }
         match TcpStream::connect_timeout(address, share.max(Duration::from_millis(1))) {
             Ok(tcp) => return Ok(tcp),
             Err(error) => last = error.to_string(),
@@ -582,21 +629,37 @@ fn dial(
     reach: &Reach,
     asked: &Asked,
     socket_handle: &Arc<Mutex<Option<TcpStream>>>,
+    reply: &Reply,
 ) -> Result<Stream, String> {
-    let addresses = reach.look_up(&asked.lookup_name, asked.port, asked.timeout)?;
+    if reply.over() {
+        return Err("cancelled".to_owned());
+    }
+    let addresses = reach.look_up(&asked.lookup_name, asked.port, asked.timeout, reply)?;
+    if reply.over() {
+        return Err("cancelled".to_owned());
+    }
     if let Some(why) = addresses
         .iter()
         .find_map(|address| reach.refuses_address(&asked.host, address.ip(), asked.tls))
     {
         return Err(format!("refused: {why}"));
     }
-    let tcp = first_answering(&addresses, asked.timeout)?;
+    let tcp = first_answering(&addresses, asked.timeout, reply)?;
     let _ = tcp.set_nodelay(true);
     tcp.set_read_timeout(Some(asked.timeout))
         .and_then(|()| tcp.set_write_timeout(Some(asked.timeout)))
         .map_err(|error| error.to_string())?;
-    if let Ok(cloned) = tcp.try_clone() {
-        *socket_handle.lock().unwrap_or_else(PoisonError::into_inner) = Some(cloned);
+    // Publish the socket handle and check cancellation under the same mutex so
+    // a concurrent `close` cannot miss shutting down a freshly opened socket.
+    {
+        let mut slot = socket_handle.lock().unwrap_or_else(PoisonError::into_inner);
+        if reply.over() {
+            let _ = tcp.shutdown(Shutdown::Both);
+            return Err("cancelled".to_owned());
+        }
+        if let Ok(cloned) = tcp.try_clone() {
+            *slot = Some(cloned);
+        }
     }
     let mut stream = if asked.tls {
         let server = rustls::pki_types::ServerName::try_from(asked.lookup_name.clone())
@@ -604,10 +667,18 @@ fn dial(
         let connection = rustls::ClientConnection::new(tls_config()?, server)
             .map_err(|error| format!("TLS: {error}"))?;
         let mut tls = rustls::StreamOwned::new(connection, tcp);
+        if reply.over() {
+            let _ = tls.get_ref().shutdown(Shutdown::Both);
+            return Err("cancelled".to_owned());
+        }
         // Complete the TLS handshake within `asked.timeout` before reporting open.
         tls.flush()
             .map_err(|error| format!("TLS handshake: {error}"))?;
         while tls.conn.is_handshaking() {
+            if reply.over() {
+                let _ = tls.get_ref().shutdown(Shutdown::Both);
+                return Err("cancelled".to_owned());
+            }
             tls.conn
                 .complete_io(&mut tls.sock)
                 .map_err(|error| format!("TLS handshake: {error}"))?;
@@ -616,6 +687,10 @@ fn dial(
     } else {
         Stream::Plain(tcp)
     };
+    if reply.over() {
+        let _ = stream.tcp().shutdown(Shutdown::Both);
+        return Err("cancelled".to_owned());
+    }
     stream
         .tcp()
         .set_read_timeout(Some(POLL))
@@ -777,6 +852,10 @@ mod tests {
         let id = opened["id"].as_u64().unwrap();
         assert_eq!(next(&rx, &client)["tcp"]["event"], "open");
 
+        assert!(
+            call(&mut client, "send", json!({ "id": id, "text": "" })).is_err(),
+            "empty send must be refused"
+        );
         call(&mut client, "send", json!({ "id": id, "text": "hello" })).unwrap();
         let reply = next(&rx, &client);
         assert_eq!(reply["tcp"]["event"], "data");

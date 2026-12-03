@@ -108,6 +108,11 @@ fn validate_declared(field: &str, paths: &[String]) -> Result<(), String> {
             return Err(format!("`[files] {field}`: empty or invalid path"));
         }
         let body = if let Some(rest) = raw.strip_prefix("~/") {
+            if rest.starts_with(['/', '\\']) || Path::new(rest).is_absolute() {
+                return Err(format!(
+                    "`[files] {field}`: `{raw}` must not have leading `/` after `~/`"
+                ));
+            }
             Path::new(rest)
         } else if Path::new(raw).is_absolute() {
             Path::new(raw)
@@ -134,11 +139,15 @@ fn validate_declared(field: &str, paths: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Expands a leading `~/` against the user's home directory.
+/// Expands a leading `~/` against the user's home directory, refusing extra
+/// leading separators (`~//...`) that would discard the home prefix.
 #[cfg_attr(not(feature = "files"), allow(dead_code))]
 pub(crate) fn expand_home(raw: &Path) -> Option<PathBuf> {
     let text = raw.to_str()?;
     if let Some(rest) = text.strip_prefix("~/") {
+        if rest.starts_with(['/', '\\']) || Path::new(rest).is_absolute() {
+            return None;
+        }
         let home = env::var_os("HOME")
             .or_else(|| env::var_os("USERPROFILE"))
             .map(PathBuf::from)?;

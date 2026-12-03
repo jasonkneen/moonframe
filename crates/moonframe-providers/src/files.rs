@@ -380,7 +380,9 @@ fn write_exactly(
     create_dirs: bool,
 ) -> std::io::Result<()> {
     use {
-        rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, renameat, unlinkat},
+        rustix::fs::{
+            AtFlags, FileType, Mode, OFlags, fchmod, fstat, openat, renameat, statat, unlinkat,
+        },
         std::{
             io::Write as _,
             sync::atomic::{AtomicU64, Ordering},
@@ -401,7 +403,8 @@ fn write_exactly(
             | OFlags::CLOEXEC
             | OFlags::NOFOLLOW
             | OFlags::NONBLOCK;
-        let fd = openat(&dir, name, flags, Mode::from_raw_mode(0o644))?;
+        // New files default to private (`0600`); existing files keep their own mode.
+        let fd = openat(&dir, name, flags, Mode::from_raw_mode(0o600))?;
         let kind = FileType::from_raw_mode(fstat(&fd)?.st_mode);
         if kind != FileType::RegularFile {
             return Err(std::io::Error::other(format!(
@@ -413,20 +416,10 @@ fn write_exactly(
         let mut file = fs::File::from(fd);
         return file.write_all(bytes);
     }
-    // Atomic write via unique sibling temp file + renameat inside the opened dir fd.
-    let tmp_name = format!(
-        ".moonframe-write-{}-{}.tmp",
-        std::process::id(),
-        TMP_SEQ.fetch_add(1, Ordering::Relaxed)
-    );
-    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW;
-    let fd = openat(&dir, &tmp_name, flags, Mode::from_raw_mode(0o644))?;
-    let written = (|| -> std::io::Result<()> {
-        let mut file = fs::File::from(fd);
-        file.write_all(bytes)?;
-        file.sync_data()?;
-        // Ensure existing destination (if any) is not a directory or symlink.
-        if let Ok(existing) = rustix::fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+    // Check existing destination first: refuse non-regular files and remember
+    // its permission bits so replacing a private (e.g. `0600`) file never widens it.
+    let existing_mode = match statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(existing) => {
             let kind = FileType::from_raw_mode(existing.st_mode);
             if kind != FileType::RegularFile {
                 return Err(std::io::Error::other(format!(
@@ -434,6 +427,40 @@ fn write_exactly(
                     real.display()
                 )));
             }
+            Some(existing.st_mode & 0o777)
+        },
+        Err(rustix::io::Errno::NOENT) => None,
+        Err(err) => return Err(err.into()),
+    };
+    // Atomic write via private (`0600`) sibling temp file + renameat inside the opened dir fd.
+    let tmp_name = format!(
+        ".moonframe-write-{}-{}.tmp",
+        std::process::id(),
+        TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    let fd = openat(&dir, &tmp_name, flags, Mode::from_raw_mode(0o600))?;
+    let written = (|| -> std::io::Result<()> {
+        let mut file = fs::File::from(fd);
+        file.write_all(bytes)?;
+        file.sync_data()?;
+        // Re-check destination before rename and preserve its exact permission bits.
+        let final_mode = match statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(existing) => {
+                let kind = FileType::from_raw_mode(existing.st_mode);
+                if kind != FileType::RegularFile {
+                    return Err(std::io::Error::other(format!(
+                        "{} is not a regular file",
+                        real.display()
+                    )));
+                }
+                Some(existing.st_mode & 0o777)
+            },
+            Err(rustix::io::Errno::NOENT) => existing_mode,
+            Err(err) => return Err(err.into()),
+        };
+        if let Some(mode) = final_mode {
+            fchmod(&file, Mode::from_raw_mode(mode))?;
         }
         renameat(&dir, &tmp_name, &dir, name)?;
         Ok(())
@@ -722,6 +749,23 @@ mod tests {
             .is_err()
         );
         assert!(call(&mut files, "remove", json!({ "path": rw })).is_err());
+
+        // Overwriting an existing private (0600) file preserves its mode.
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let private = rw.join("token.txt");
+            fs::write(&private, "old").unwrap();
+            fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).unwrap();
+            call(
+                &mut files,
+                "write",
+                json!({ "path": private, "text": "new-secret" }),
+            )
+            .unwrap();
+            let mode = fs::metadata(&private).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "private file permissions must not widen");
+            assert_eq!(fs::read_to_string(&private).unwrap(), "new-secret");
+        }
 
         // Remove file and empty subdir
         assert_eq!(

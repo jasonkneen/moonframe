@@ -158,14 +158,18 @@ mod tests {
 
     #[test]
     fn manifest_accepts_commands_and_env() {
-        let manifest = load(
+        #[cfg(windows)]
+        let abs = "C:\\Windows\\System32\\cmd.exe";
+        #[cfg(not(windows))]
+        let abs = "/usr/bin/osascript";
+        let manifest = load(&format!(
             "kind = 'wasm'\ncapabilities = ['exec']\n\
-             [exec]\ncommands = ['signal-cli', '/usr/bin/osascript']\n\
-             env = ['SIGNAL_CLI_CONFIG']\n",
-        )
+             [exec]\ncommands = ['signal-cli', '{abs}']\n\
+             env = ['SIGNAL_CLI_CONFIG']\n"
+        ))
         .unwrap();
         let exec = manifest.exec.unwrap();
-        assert_eq!(exec.commands, ["signal-cli", "/usr/bin/osascript"]);
+        assert_eq!(exec.commands, ["signal-cli", abs]);
         assert_eq!(exec.env, ["SIGNAL_CLI_CONFIG"]);
         assert!(exec.allows_command("signal-cli"));
         assert!(!exec.allows_command("sh"));

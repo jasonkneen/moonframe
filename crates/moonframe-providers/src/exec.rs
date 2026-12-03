@@ -13,19 +13,29 @@
 //!   - `{ event = "exit", status }` once it exits, or `{ error }`.
 //! - `write { id, text? | base64?, eof? }` writes to a spawned child's stdin
 //!   (and optionally closes it).
-//! - `kill { id }` terminates a spawned child.
+//! - `kill { id }` terminates a spawned child and its process group.
 //!
-//! Every spawned child is killed and reaped when the provider stops or reloads.
+//! Every spawned child (and its process group on Unix) is killed and reaped
+//! when the provider stops or reloads.
+
+mod io;
+#[cfg(all(test, unix))]
+#[allow(clippy::unwrap_used)]
+mod tests;
 
 use {
     crate::{Data, ExecAccess, Message, exec_access::valid_env_name},
     base64::Engine as _,
+    io::{
+        forbidden_env, kill_process_group, pump_output, put_output, read_capped, reap_bounded,
+        recv_bounded, resolve_program, supervise,
+    },
     serde::Deserialize,
     serde_json::{Value, json},
     std::{
         collections::BTreeMap,
         env,
-        io::{Read, Write},
+        io::Write,
         path::{Path, PathBuf},
         process::{Child, Command, Stdio},
         sync::{
@@ -47,6 +57,8 @@ const MAX_OUTPUT: usize = 4 * 1024 * 1024;
 const MAX_WRITE: usize = 1024 * 1024;
 /// Most outgoing stdin bytes waiting on one spawned child.
 const MAX_OUTGOING: usize = 4 * 1024 * 1024;
+/// Most queued outgoing stdin messages waiting on one spawned child.
+const MAX_OUTGOING_MESSAGES: usize = 1024;
 /// Largest raw chunk delivered in binary `spawn` mode.
 const MAX_CHUNK: usize = 64 * 1024;
 /// Largest single line delivered in line `spawn` mode.
@@ -62,10 +74,14 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_TIMEOUT: Duration = Duration::from_secs(60);
 /// Poll interval for process exit, timeout, and backpressure waits.
 const POLL: Duration = Duration::from_millis(50);
+/// Grace window for draining pipes after a child exits cleanly.
+const EXIT_DRAIN: Duration = Duration::from_millis(500);
+/// Short grace window for draining pipes or reaping after SIGKILL.
+const KILL_GRACE: Duration = Duration::from_millis(150);
 /// Maximum length of a caller-supplied `tag`.
 const TAG_MOST: usize = 256;
 
-/// Safe baseline host environment variables forwarded to child processes.
+/// Environment variables forwarded from the host.
 const BASE_ENV: &[&str] = &[
     "HOME",
     "LANG",
@@ -92,32 +108,6 @@ const BASE_ENV: &[&str] = &[
     "TMP",
     #[cfg(windows)]
     "USERPROFILE",
-];
-
-/// Environment variable names (uppercase) that a wasm provider may never set
-/// via per-call `env` (loader injection, path hijacking, interpreter startup).
-const FORBIDDEN_ENV: &[&str] = &[
-    "BASH_ENV",
-    "CDPATH",
-    "CLASSPATH",
-    "ENV",
-    "GCONV_PATH",
-    "HOSTALIASES",
-    "IFS",
-    "JAVA_TOOL_OPTIONS",
-    "LOCPATH",
-    "NODE_OPTIONS",
-    "PATH",
-    "PERL5LIB",
-    "PERL5OPT",
-    "PS4",
-    "PYTHONHOME",
-    "PYTHONPATH",
-    "PYTHONSTARTUP",
-    "RUBYOPT",
-    "SHELLOPTS",
-    "SSLKEYLOGFILE",
-    "_JAVA_OPTIONS",
 ];
 
 /// One provider's command runner.
@@ -157,7 +147,7 @@ enum StdinMsg {
 }
 
 struct StdinOut {
-    sender: mpsc::Sender<StdinMsg>,
+    sender: mpsc::SyncSender<StdinMsg>,
     waiting: Arc<AtomicUsize>,
 }
 
@@ -422,6 +412,9 @@ impl Runner {
         built.stdin(Stdio::piped());
         built.stdout(Stdio::piped());
         built.stderr(Stdio::piped());
+        // Put the child in its own process group so timeout/stop kills descendants too.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut built, 0);
         Ok(built)
     }
 
@@ -469,15 +462,51 @@ impl Runner {
         let child_stdin = child.stdin.take();
         let child_stdout = child.stdout.take();
         let child_stderr = child.stderr.take();
-        let stdin_thread = child_stdin.map(|mut pipe| {
-            std::thread::spawn(move || {
-                if let Some(bytes) = input {
-                    let _ = pipe.write_all(&bytes);
-                }
-            })
-        });
-        let stdout_thread = child_stdout.map(|pipe| std::thread::spawn(move || read_capped(pipe)));
-        let stderr_thread = child_stderr.map(|pipe| std::thread::spawn(move || read_capped(pipe)));
+
+        let (out_tx, out_rx) = mpsc::sync_channel(1);
+        let (err_tx, err_rx) = mpsc::sync_channel(1);
+        let reader_stop = Arc::new(AtomicBool::new(false));
+        let spawn_helpers = (|| -> Result<(), String> {
+            if let Some(mut pipe) = child_stdin {
+                std::thread::Builder::new()
+                    .name("provider-exec-run-in".to_owned())
+                    .spawn(move || {
+                        if let Some(bytes) = input {
+                            let _ = pipe.write_all(&bytes);
+                        }
+                    })
+                    .map_err(|error| format!("cannot start stdin writer: {error}"))?;
+            }
+            if let Some(pipe) = child_stdout {
+                let stop = reader_stop.clone();
+                std::thread::Builder::new()
+                    .name("provider-exec-run-out".to_owned())
+                    .spawn(move || {
+                        let _ = out_tx.send(read_capped(pipe, &stop));
+                    })
+                    .map_err(|error| format!("cannot start stdout reader: {error}"))?;
+            } else {
+                let _ = out_tx.send((Vec::new(), false));
+            }
+            if let Some(pipe) = child_stderr {
+                let stop = reader_stop.clone();
+                std::thread::Builder::new()
+                    .name("provider-exec-run-err".to_owned())
+                    .spawn(move || {
+                        let _ = err_tx.send(read_capped(pipe, &stop));
+                    })
+                    .map_err(|error| format!("cannot start stderr reader: {error}"))?;
+            } else {
+                let _ = err_tx.send((Vec::new(), false));
+            }
+            Ok(())
+        })();
+        if let Err(error) = spawn_helpers {
+            reader_stop.store(true, Ordering::Relaxed);
+            kill_process_group(&mut child);
+            reap_bounded(&mut child, KILL_GRACE);
+            return Err(error);
+        }
 
         let deadline = Instant::now() + timeout;
         let mut timed_out = false;
@@ -485,33 +514,54 @@ impl Runner {
             match child.try_wait() {
                 Ok(Some(status)) => break Some(status.code()),
                 Ok(None) if self.stop.load(Ordering::Relaxed) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    reader_stop.store(true, Ordering::Relaxed);
+                    kill_process_group(&mut child);
+                    reap_bounded(&mut child, KILL_GRACE);
                     return Err("provider is stopping".to_owned());
                 },
                 Ok(None) if Instant::now() >= deadline => {
                     timed_out = true;
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    reader_stop.store(true, Ordering::Relaxed);
+                    kill_process_group(&mut child);
+                    reap_bounded(&mut child, KILL_GRACE);
                     break None;
                 },
                 Ok(None) => std::thread::sleep(POLL),
                 Err(error) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    reader_stop.store(true, Ordering::Relaxed);
+                    kill_process_group(&mut child);
+                    reap_bounded(&mut child, KILL_GRACE);
                     return Err(format!("waiting for `{command}`: {error}"));
                 },
             }
         };
-        if let Some(handle) = stdin_thread {
-            let _ = handle.join();
+
+        // Drain stdout/stderr strictly within the remaining timeout budget.
+        let mut drain_until = if timed_out {
+            Instant::now() + KILL_GRACE
+        } else {
+            deadline.min(Instant::now() + EXIT_DRAIN)
+        };
+        let mut out_opt = recv_bounded(&out_rx, drain_until, &self.stop);
+        let mut err_opt = recv_bounded(&err_rx, drain_until, &self.stop);
+        if (out_opt.is_none() || err_opt.is_none()) && !self.stop.load(Ordering::Relaxed) {
+            // A descendant may still hold the pipes open after the child exited:
+            // kill the process group and allow a brief final drain.
+            reader_stop.store(true, Ordering::Relaxed);
+            kill_process_group(&mut child);
+            drain_until = Instant::now() + KILL_GRACE;
+            if out_opt.is_none() {
+                out_opt = recv_bounded(&out_rx, drain_until, &self.stop);
+            }
+            if err_opt.is_none() {
+                err_opt = recv_bounded(&err_rx, drain_until, &self.stop);
+            }
         }
-        let (stdout, out_trunc) = stdout_thread
-            .and_then(|handle| handle.join().ok())
-            .unwrap_or_default();
-        let (stderr, err_trunc) = stderr_thread
-            .and_then(|handle| handle.join().ok())
-            .unwrap_or_default();
+        if self.stop.load(Ordering::Relaxed) {
+            return Err("provider is stopping".to_owned());
+        }
+        let (stdout, out_trunc) = out_opt.unwrap_or_default();
+        let (stderr, err_trunc) = err_opt.unwrap_or_default();
 
         let mut answer = json!({ "status": status.flatten() });
         put_output(&mut answer, "stdout", stdout, text);
@@ -546,7 +596,7 @@ impl Runner {
         let child_stdout = child.stdout.take();
         let child_stderr = child.stderr.take();
 
-        let (sender, incoming_stdin) = mpsc::channel();
+        let (sender, incoming_stdin) = mpsc::sync_channel(MAX_OUTGOING_MESSAGES);
         let waiting = Arc::new(AtomicUsize::new(0));
         self.next += 1;
         let id = self.next;
@@ -566,14 +616,33 @@ impl Runner {
             tag,
             inbox: self.inbox.clone(),
             stop: self.stop.clone(),
-            cancelled,
+            cancelled: cancelled.clone(),
             jobs: self.jobs.clone(),
             queued: self.queued.clone(),
         };
 
+        // Hold `child` in a shared slot until the supervisor thread takes it,
+        // so any helper-thread spawn error can still kill and reap the child.
+        let child_slot = Arc::new(Mutex::new(Some(child)));
+        let cleanup =
+            |child_slot: &Arc<Mutex<Option<Child>>>, jobs: &Jobs, cancelled: &Arc<AtomicBool>| {
+                cancelled.store(true, Ordering::Relaxed);
+                jobs.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&id);
+                if let Some(mut child) = child_slot
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take()
+                {
+                    kill_process_group(&mut child);
+                    reap_bounded(&mut child, KILL_GRACE);
+                }
+            };
+
         if let Some(mut pipe) = child_stdin {
             let waiting = waiting.clone();
-            let _ = std::thread::Builder::new()
+            if let Err(error) = std::thread::Builder::new()
                 .name("provider-exec-in".to_owned())
                 .spawn(move || {
                     while let Ok(msg) = incoming_stdin.recv() {
@@ -587,28 +656,64 @@ impl Runner {
                             StdinMsg::Eof => break,
                         }
                     }
-                });
+                })
+            {
+                cleanup(&child_slot, &self.jobs, &cancelled);
+                return Err(format!("cannot start stdin writer: {error}"));
+            }
         }
 
-        let stdout_handle = child_stdout.map(|pipe| {
+        let (out_done_tx, out_done_rx) = mpsc::sync_channel(1);
+        if let Some(pipe) = child_stdout {
             let reply = reply.clone();
-            std::thread::Builder::new()
+            if let Err(error) = std::thread::Builder::new()
                 .name("provider-exec-out".to_owned())
-                .spawn(move || pump_output(pipe, "stdout", lines, &reply))
-        });
-        let stderr_handle = child_stderr.map(|pipe| {
-            let reply = reply.clone();
-            std::thread::Builder::new()
-                .name("provider-exec-err".to_owned())
-                .spawn(move || pump_output(pipe, "stderr", lines, &reply))
-        });
+                .spawn(move || {
+                    pump_output(pipe, "stdout", lines, &reply);
+                    let _ = out_done_tx.send(());
+                })
+            {
+                cleanup(&child_slot, &self.jobs, &cancelled);
+                return Err(format!("cannot start stdout reader: {error}"));
+            }
+        } else {
+            let _ = out_done_tx.send(());
+        }
 
-        let _ = std::thread::Builder::new()
+        let (err_done_tx, err_done_rx) = mpsc::sync_channel(1);
+        if let Some(pipe) = child_stderr {
+            let reply = reply.clone();
+            if let Err(error) = std::thread::Builder::new()
+                .name("provider-exec-err".to_owned())
+                .spawn(move || {
+                    pump_output(pipe, "stderr", lines, &reply);
+                    let _ = err_done_tx.send(());
+                })
+            {
+                cleanup(&child_slot, &self.jobs, &cancelled);
+                return Err(format!("cannot start stderr reader: {error}"));
+            }
+        } else {
+            let _ = err_done_tx.send(());
+        }
+
+        let supervisor_child = child_slot.clone();
+        if let Err(error) = std::thread::Builder::new()
             .name("provider-exec-wait".to_owned())
             .spawn(move || {
-                supervise(child, stdout_handle, stderr_handle, &reply);
+                if let Some(child) = supervisor_child
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take()
+                {
+                    supervise(child, &out_done_rx, &err_done_rx, &reply);
+                }
                 drop(place);
-            });
+            })
+        {
+            cleanup(&child_slot, &self.jobs, &cancelled);
+            return Err(format!("cannot start process supervisor: {error}"));
+        }
 
         Ok(json!({ "id": id }).to_string())
     }
@@ -630,9 +735,15 @@ impl Runner {
             (None, None) if eof => None,
             _ => return Err("give `text`, `base64`, or `eof = true`".to_owned()),
         };
-        let size = bytes.as_ref().map_or(0, Vec::len);
-        if size > MAX_WRITE {
-            return Err(format!("a write is at most {MAX_WRITE} bytes"));
+        if let Some(ref payload) = bytes {
+            if payload.is_empty() {
+                return Err(
+                    "cannot write an empty payload; pass `eof = true` to close stdin".to_owned(),
+                );
+            }
+            if payload.len() > MAX_WRITE {
+                return Err(format!("a write is at most {MAX_WRITE} bytes"));
+            }
         }
         let jobs = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
         let stdin = jobs
@@ -640,6 +751,7 @@ impl Runner {
             .map(|job| &job.stdin)
             .ok_or_else(|| format!("no process {id} is running"))?;
         if let Some(bytes) = bytes {
+            let size = bytes.len();
             stdin
                 .waiting
                 .try_update(Ordering::AcqRel, Ordering::Acquire, |waiting| {
@@ -650,13 +762,29 @@ impl Runner {
                         "process {id} already has {MAX_OUTGOING} bytes waiting for stdin; write again once they have been read"
                     )
                 })?;
-            if stdin.sender.send(StdinMsg::Data(bytes)).is_err() {
-                stdin.waiting.fetch_sub(size, Ordering::AcqRel);
-                return Err(format!("process {id} has closed stdin"));
+            match stdin.sender.try_send(StdinMsg::Data(bytes)) {
+                Ok(()) => {},
+                Err(mpsc::TrySendError::Full(_)) => {
+                    stdin.waiting.fetch_sub(size, Ordering::AcqRel);
+                    return Err(format!(
+                        "process {id} already has {MAX_OUTGOING_MESSAGES} writes waiting for stdin"
+                    ));
+                },
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    stdin.waiting.fetch_sub(size, Ordering::AcqRel);
+                    return Err(format!("process {id} has closed stdin"));
+                },
             }
         }
         if eof {
-            let _ = stdin.sender.send(StdinMsg::Eof);
+            match stdin.sender.try_send(StdinMsg::Eof) {
+                Ok(()) | Err(mpsc::TrySendError::Disconnected(_)) => {},
+                Err(mpsc::TrySendError::Full(_)) => {
+                    return Err(format!(
+                        "process {id} already has {MAX_OUTGOING_MESSAGES} writes waiting for stdin"
+                    ));
+                },
+            }
         }
         Ok(json!({}).to_string())
     }
@@ -673,237 +801,5 @@ impl Runner {
             job.cancelled.store(true, Ordering::Relaxed);
         }
         Ok(json!({ "killed": job.is_some() }).to_string())
-    }
-}
-
-fn forbidden_env(name: &str) -> bool {
-    let upper = name.to_ascii_uppercase();
-    upper.starts_with("LD_")
-        || upper.starts_with("DYLD_")
-        || upper.starts_with("BASH_FUNC_")
-        || FORBIDDEN_ENV.contains(&upper.as_str())
-}
-
-fn resolve_program(command: &str) -> Result<PathBuf, String> {
-    let path = Path::new(command);
-    if path.is_absolute() {
-        return path
-            .is_file()
-            .then(|| path.to_owned())
-            .ok_or_else(|| format!("`{command}` does not exist"));
-    }
-    crate::program::find(command, &crate::program::default_search_path())
-        .ok_or_else(|| format!("cannot find `{command}` on PATH"))
-}
-
-fn read_capped<R: Read>(mut reader: R) -> (Vec<u8>, bool) {
-    let mut output = Vec::new();
-    let mut chunk = [0u8; 8192];
-    let mut truncated = false;
-    while let Ok(read) = reader.read(&mut chunk) {
-        if read == 0 {
-            break;
-        }
-        let room = MAX_OUTPUT.saturating_sub(output.len());
-        let take = read.min(room);
-        output.extend_from_slice(&chunk[..take]);
-        if take < read {
-            truncated = true;
-        }
-    }
-    (output, truncated)
-}
-
-fn put_output(answer: &mut Value, field: &str, bytes: Vec<u8>, text: bool) {
-    match (text, String::from_utf8(bytes)) {
-        (true, Ok(string)) => answer[field] = string.into(),
-        (_, Ok(string)) => {
-            answer[format!("{field}_base64")] = base64::engine::general_purpose::STANDARD
-                .encode(string)
-                .into();
-        },
-        (_, Err(err)) => {
-            answer[format!("{field}_base64")] = base64::engine::general_purpose::STANDARD
-                .encode(err.into_bytes())
-                .into();
-        },
-    }
-}
-
-fn pump_output<R: Read>(mut reader: R, stream: &str, lines: bool, reply: &Reply) {
-    let mut buffer = vec![0u8; MAX_CHUNK];
-    let mut line_buf: Vec<u8> = Vec::new();
-    loop {
-        if reply.over() {
-            return;
-        }
-        match reader.read(&mut buffer) {
-            Ok(0) => {
-                if lines && !line_buf.is_empty() {
-                    if line_buf.ends_with(b"\r") {
-                        line_buf.pop();
-                    }
-                    let line = String::from_utf8_lossy(&line_buf).into_owned();
-                    reply.send(json!({ "event": stream, "line": line }));
-                }
-                return;
-            },
-            Ok(read) if lines => {
-                for &byte in &buffer[..read] {
-                    if byte == b'\n' {
-                        if line_buf.ends_with(b"\r") {
-                            line_buf.pop();
-                        }
-                        let line = String::from_utf8_lossy(&line_buf).into_owned();
-                        line_buf.clear();
-                        if !reply.send(json!({ "event": stream, "line": line })) {
-                            return;
-                        }
-                    } else if line_buf.len() < MAX_LINE {
-                        line_buf.push(byte);
-                    }
-                }
-            },
-            Ok(read) => {
-                let encoded = base64::engine::general_purpose::STANDARD.encode(&buffer[..read]);
-                if !reply.send(json!({ "event": stream, "base64": encoded })) {
-                    return;
-                }
-            },
-            Err(_) => return,
-        }
-    }
-}
-
-fn supervise(
-    mut child: Child,
-    stdout: Option<std::io::Result<std::thread::JoinHandle<()>>>,
-    stderr: Option<std::io::Result<std::thread::JoinHandle<()>>>,
-    reply: &Reply,
-) {
-    let status = loop {
-        if reply.over() {
-            let _ = child.kill();
-            let _ = child.wait();
-            return;
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status.code()),
-            Ok(None) => std::thread::sleep(POLL),
-            Err(error) => break Err(error.to_string()),
-        }
-    };
-    // Join readers so stdout/stderr events reach `receive` before `exit`.
-    if let Some(Ok(handle)) = stdout {
-        let _ = handle.join();
-    }
-    if let Some(Ok(handle)) = stderr {
-        let _ = handle.join();
-    }
-    match status {
-        Ok(code) => {
-            reply.end(json!({ "event": "exit", "status": code }));
-        },
-        Err(error) => {
-            reply.end(json!({ "error": error }));
-        },
-    }
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used)]
-mod tests {
-    use super::*;
-
-    fn call(runner: &mut Runner, method: &str, args: Value) -> Result<Value, String> {
-        runner
-            .call(method, &args.to_string())
-            .map(|text| serde_json::from_str(&text).unwrap())
-    }
-
-    fn next(rx: &mpsc::Receiver<Message>, runner: &Runner) -> Value {
-        let message = rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        let text = crate::json::json(&message.data).to_string();
-        runner.taken(text.len());
-        serde_json::from_str(&text).unwrap()
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn run_and_spawn_work_and_refuse_unlisted_commands_and_env() {
-        let dir = tempfile::tempdir().unwrap();
-        let (tx, rx) = mpsc::channel();
-        let mut runner = Runner::new(
-            "test",
-            dir.path(),
-            ExecAccess {
-                commands: vec!["cat".to_owned(), "echo".to_owned(), "sleep".to_owned()],
-                env: Vec::new(),
-            },
-            tx,
-            Arc::default(),
-        );
-
-        // One-shot run
-        let out = call(
-            &mut runner,
-            "run",
-            json!({ "command": "echo", "args": ["hello", "world"] }),
-        )
-        .unwrap();
-        assert_eq!(out["status"], 0);
-        assert_eq!(out["stdout"], "hello world\n");
-
-        // Unlisted command refused
-        assert!(call(&mut runner, "run", json!({ "command": "sh" })).is_err());
-
-        // Forbidden env refused
-        assert!(
-            call(
-                &mut runner,
-                "run",
-                json!({ "command": "echo", "env": { "DYLD_INSERT_LIBRARIES": "/tmp/x.dylib" } })
-            )
-            .is_err()
-        );
-        assert!(
-            call(
-                &mut runner,
-                "run",
-                json!({ "command": "echo", "env": { "PATH": "/tmp" } })
-            )
-            .is_err()
-        );
-
-        // Interactive spawn with stdin/stdout lines + eof + exit
-        let spawned = call(
-            &mut runner,
-            "spawn",
-            json!({ "command": "cat", "tag": "rpc" }),
-        )
-        .unwrap();
-        let id = spawned["id"].as_u64().unwrap();
-        call(
-            &mut runner,
-            "write",
-            json!({ "id": id, "text": "{\"ok\":1}\n", "eof": true }),
-        )
-        .unwrap();
-        let line = next(&rx, &runner);
-        assert_eq!(line["exec"]["event"], "stdout");
-        assert_eq!(line["exec"]["line"], "{\"ok\":1}");
-        assert_eq!(line["exec"]["tag"], "rpc");
-        let exit = next(&rx, &runner);
-        assert_eq!(exit["exec"]["event"], "exit");
-        assert_eq!(exit["exec"]["status"], 0);
-
-        // Timeout kills long command
-        let timed = call(
-            &mut runner,
-            "run",
-            json!({ "command": "sleep", "args": ["10"], "timeout": 0.2 }),
-        )
-        .unwrap();
-        assert_eq!(timed["timed_out"], true);
     }
 }
