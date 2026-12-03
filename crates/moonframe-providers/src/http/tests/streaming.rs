@@ -283,10 +283,21 @@ fn answers_wait_while_the_provider_has_not_taken_enough() {
         messages.recv_timeout(Duration::from_millis(500)).is_err(),
         "the next waits until the first is taken"
     );
+    // The two waiting keep their places (the first, handed over, gave its
+    // back): no more can pile up behind them.
+    for _ in 2..MAX_IN_FLIGHT {
+        client.call("send", &args).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let error = client.call("send", &args).unwrap_err();
+    assert!(error.contains("already going"), "{error}");
     client.taken(crate::json::json(&first.data).to_string().len());
     let second = messages.recv_timeout(Duration::from_secs(5)).unwrap();
     client.taken(crate::json::json(&second.data).to_string().len());
     messages.recv_timeout(Duration::from_secs(5)).unwrap();
+    // The first's place is free again once it was handed over.
+    std::thread::sleep(Duration::from_millis(100));
+    client.call("send", &args).unwrap();
 }
 
 #[test]

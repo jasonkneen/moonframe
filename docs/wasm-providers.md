@@ -870,7 +870,9 @@ a refused host, a timeout or a body too large is an error.
 - `cancel { id }` stops a `send`, a `stream` or a websocket, and answers
   `{ cancelled }`: nothing more of it reaches the provider.
 
-A provider has at most 8 requests and websockets going at once. A mod's message to it
+A provider has at most 8 requests and websockets going at once, and at
+most 16 MiB of answers waiting for its `receive`: past that, what brings
+the next waits (holding its place) until the provider takes some. A mod's message to it
 with a top-level `http` key is dropped, so only the host answers as a
 server.
 

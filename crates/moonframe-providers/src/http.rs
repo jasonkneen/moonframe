@@ -393,11 +393,14 @@ impl Client {
             .name("provider-http".to_owned())
             .spawn(move || {
                 let answered = run(&agent, &provider, request, max);
-                drop(place);
+                // The place is held until the answer is handed over, which
+                // may wait for room: so at most [`MAX_IN_FLIGHT`] threads
+                // ever hold an answer the provider has not taken.
                 reply.end(match answered {
                     Ok(answer) => answer.json(),
                     Err(error) => json!({ "error": error }),
                 });
+                drop(place);
             })
             .map_err(|error| format!("cannot start a request: {error}"))?;
         Ok(json!({ "id": id }).to_string())
