@@ -57,6 +57,7 @@ mod paint;
 mod pointer;
 mod qr_code;
 mod revision_timeline;
+mod scratch;
 mod scroll_end;
 mod scroll_sync;
 mod scroll_to;

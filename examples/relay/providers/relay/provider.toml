@@ -1,0 +1,4 @@
+# Relay's 1-to-1 messaging state and scripted Demo Mode engine, shared as
+# `app.relay`. Demo state lives in ~/.local/share/moonframe/relay/state.json.
+command = ["python3", "-B", "relay.py"]
+kind    = "process"

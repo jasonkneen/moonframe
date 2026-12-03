@@ -144,6 +144,17 @@ impl IndexWriter {
         self.state.generation.load(Ordering::Acquire)
     }
 
+    /// Number of queued `(high, low)` writes waiting to run.
+    #[doc(hidden)]
+    pub fn pending(&self) -> (usize, usize) {
+        let queues = self
+            .state
+            .queues
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        (queues.high.len(), queues.low.len())
+    }
+
     /// Drains queued high-priority writes, checkpoints the WAL, and stops the
     /// worker thread.
     pub fn shutdown(mut self) {

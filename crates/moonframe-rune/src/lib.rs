@@ -326,6 +326,13 @@ impl Ui {
                 self.show_mod_window(from, &name, place);
                 true
             },
+            Request::Window(WindowRequest::Scratch(_)) => {
+                self.workspace_mut().refuse(
+                    from,
+                    Error::new("`app:window`: a folder in a scratch window opens on GPUI only"),
+                );
+                false
+            },
             Request::Window(WindowRequest::Close(name)) => {
                 self.close_mod_window(&name);
                 true
