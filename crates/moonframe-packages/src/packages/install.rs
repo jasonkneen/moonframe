@@ -51,7 +51,7 @@ pub fn install(user: &Path, source: &str, approve: Approve) -> Result<(String, C
             checkout(&incoming, Some(reference))?;
         }
         let mut contents = Contents::read(&incoming, source.name())?;
-        contents.fresh = true;
+        contents.asking = super::contents::Asking::Fresh;
         approve(&contents)?;
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
@@ -82,25 +82,25 @@ pub fn install(user: &Path, source: &str, approve: Approve) -> Result<(String, C
 
 /// Uses `folder` in place as a package, so edits show as they are made.
 pub fn link(user: &Path, folder: &str, approve: Approve) -> Result<(String, Contents), String> {
-    link_as(user, folder, approve, true)
+    link_as(user, folder, approve, super::contents::Asking::Fresh)
 }
 
 /// Links a package an app ships beside it, which was approved with the
 /// app: its providers' capabilities are asked about only where the app's
-/// approval did not answer them.
+/// approval, in this same command, did not answer them.
 pub fn link_shipped(
     user: &Path,
     folder: &str,
     approve: Approve,
 ) -> Result<(String, Contents), String> {
-    link_as(user, folder, approve, false)
+    link_as(user, folder, approve, super::contents::Asking::Shipped)
 }
 
 fn link_as(
     user: &Path,
     folder: &str,
     approve: Approve,
-    fresh: bool,
+    asking: super::contents::Asking,
 ) -> Result<(String, Contents), String> {
     let folder = expand_home(folder);
     let folder = folder
@@ -124,7 +124,7 @@ fn link_as(
         id = format!("local/{name}-{n}");
     }
     let mut contents = Contents::read(&folder, name)?;
-    contents.fresh = fresh;
+    contents.asking = asking;
     approve(&contents)?;
     list.package.insert(id.clone(), Entry {
         url,

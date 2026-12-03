@@ -21,17 +21,30 @@ pub struct Contents {
     /// Each wasm provider's capabilities the user is asked about, with
     /// what each lets it do.
     pub(super) asks: Vec<(String, Vec<(String, String)>)>,
-    /// Whether this is a package newly installed or linked, not a new
-    /// version of one: then each capability is asked about afresh, so a
-    /// provider of the same name as one answered before never inherits its
-    /// answer.
-    pub(super) fresh: bool,
+    /// Which answers already given stand for it (see [`Asking`]).
+    pub(super) asking: Asking,
     components: Vec<String>,
     style: bool,
     /// What an app ships beside it and requires (`./shared`), by the
     /// requirement: approved with the app, since a new version of the app
     /// brings a new version of them.
     beside: Vec<(String, Contents)>,
+}
+
+/// Which answers already given about its providers' capabilities stand
+/// for a package, so it is not asked again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Asking {
+    /// A new version of a package installed before: an answer about the
+    /// same reach stands.
+    #[default]
+    Update,
+    /// A package newly installed or linked: none does, so a provider of the
+    /// same name as one answered before never inherits its answer.
+    Fresh,
+    /// A package an app ships beside it, linked once the app was approved:
+    /// only what that approval answered, in this same command, stands.
+    Shipped,
 }
 
 /// How a provider in a package would run.

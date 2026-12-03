@@ -8,13 +8,18 @@
 //! allowed: `http` with other hosts is asked about again.
 
 use {
-    super::Contents,
+    super::{Contents, contents::Asking},
     moonframe_providers::Choices,
     std::{
         io::{self, BufRead as _, IsTerminal as _, Write as _},
         path::Path,
+        sync::{Mutex, PoisonError},
     },
 };
+
+/// The answers given in this command, by provider, capability and what it
+/// was asked to allow: what stands for a package an app ships beside it.
+static ANSWERED: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
 
 /// Asks `ask(provider, capability, what it does)` about each capability of
 /// `contents` not answered yet in `user`'s file, or answered about other
@@ -30,15 +35,29 @@ pub(super) fn choose(
     for (_, part) in contents.parts() {
         for (provider, asks) in &part.asks {
             for (capability, what) in asks {
-                if !contents.fresh
-                    && choices
-                        .get(provider, capability)
-                        .is_some_and(|answer| answer.what == *what)
-                {
+                let same = choices
+                    .get(provider, capability)
+                    .is_some_and(|answer| answer.what == *what);
+                let key = (provider.clone(), capability.clone(), what.clone());
+                let stands = match contents.asking {
+                    Asking::Update => same,
+                    Asking::Fresh => false,
+                    Asking::Shipped => {
+                        same && ANSWERED
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .contains(&key)
+                    },
+                };
+                if stands {
                     continue;
                 }
                 let on = yes || ask(provider, capability, what)?;
                 choices.set(provider, capability, on, what);
+                ANSWERED
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(key);
                 changed = true;
             }
         }
@@ -180,7 +199,7 @@ mod tests {
         .unwrap();
         // Another package's provider of the same name, reaching the same.
         let mut other = package(&dir.path().join("other"), "'http'");
-        other.fresh = true;
+        other.asking = Asking::Fresh;
         let mut asked = 0;
         choose(&other, &user, false, &mut |_, _, _| {
             asked += 1;
@@ -199,10 +218,33 @@ mod tests {
         // The app's approval asked about it.
         choose(&shipped, &user, false, &mut |_, _, _| Ok(true)).unwrap();
         let linked = super::super::link_shipped(&user, source.to_str().unwrap(), &|contents| {
-            assert!(!contents.fresh, "shipped with an approved app");
+            assert_eq!(contents.asking, Asking::Shipped);
             choose(contents, &user, false, &mut |_, _, _| panic!("asked again"))
         });
         assert!(linked.is_ok(), "{linked:?}");
+    }
+
+    #[test]
+    fn a_shipped_package_is_asked_what_no_approval_in_this_command_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        let (source, user) = (dir.path().join("shared"), dir.path().join("profile"));
+        // A hosts line no other test uses: answered for another package of
+        // the same provider name, in an earlier command.
+        let shipped = write(&source, "'http'", "['only-shipped.example.com']");
+        let (_, asks) = &shipped.asks[0];
+        let mut earlier = Choices::default();
+        earlier.set("chat", "http", true, &asks[0].1);
+        earlier.write(&user).unwrap();
+        let asked = std::cell::Cell::new(0);
+        super::super::link_shipped(&user, source.to_str().unwrap(), &|contents| {
+            choose(contents, &user, false, &mut |_, _, _| {
+                asked.set(asked.get() + 1);
+                Ok(false)
+            })
+        })
+        .unwrap();
+        assert_eq!(asked.get(), 1);
+        assert_eq!(Choices::read(&user).unwrap().refused("chat"), ["http"]);
     }
 
     #[test]
