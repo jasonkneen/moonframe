@@ -12,7 +12,7 @@ import json
 import os
 import re
 
-from irc_backend import IrcBackend, parse_server
+from irc_backend import IrcBackend, parse_server, split_channels
 
 
 def network_id(host, port):
@@ -118,6 +118,8 @@ class IrcNetworks:
         """Point the dialog at `settings` (a failed attempt, or a saved network
         that needs its password), keeping the open network untouched."""
         self.retry = dict(settings)
+        # Saved settings keep channels as a list; a form attempt may carry "#a, #b".
+        self.retry["channels"] = split_channels(self.retry.get("channels", []))
         self.blank.error = error
 
     def close_form(self):

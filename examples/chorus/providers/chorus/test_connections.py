@@ -154,6 +154,35 @@ class TestConnections(unittest.TestCase):
         self.assertTrue(pump(self.rt, lambda: "127.0.0.1:1" in (self.rt.snapshot()["irc_form"]["error"] or "")))
         self.assertEqual(list(self.rt.ircs.nets), [self.libera_id])
 
+    def test_a_rejected_attempt_keeps_its_channel_list(self):
+        self.rt.handle_message({"cmd": "open_modal", "modal": "irc", "fresh": True})
+        self.rt.handle_message({"cmd": "connect_irc", "server": "irc.example.org:6667", "tls": False, "nick": "fabien",
+                                "channels": "#chorus, #moonframe", "account": "fabien", "password": "pw"})
+        form = self.rt.snapshot()["irc_form"]
+        self.assertIn("needs TLS", form["error"])
+        self.assertEqual(form["channels"], "#chorus, #moonframe")
+
+    def test_the_configured_server_opens_even_when_a_restored_network_is_on_screen(self):
+        os.makedirs(os.path.join(self.tmp.name, "irc"), exist_ok=True)
+        with open(os.path.join(self.tmp.name, "irc", self.ircnet_id + ".json"), "w", encoding="utf-8") as fh:
+            json.dump({"host": "localhost", "port": self.ircnet.port, "tls": False, "nick": "fabien", "channels": ["#linux.fr"]}, fh)
+        with open(os.path.join(self.tmp.name, "state.json"), "w", encoding="utf-8") as fh:
+            json.dump({**self.rt.demo_store, "demo_mode": False}, fh)
+        self.rt.close()
+        env = {"CHORUS_IRC_SERVER": f"127.0.0.1:{self.libera.port}", "CHORUS_IRC_TLS": "0", "CHORUS_IRC_NICK": "fabien", "CHORUS_IRC_CHANNELS": "#moonframe"}
+        old = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
+        try:
+            self.rt = self.runtime()
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        self.assertEqual(set(self.rt.ircs.nets), {self.ircnet_id, self.libera_id})
+        self.assertEqual(self.rt.ircs.active_id, self.libera_id, "the configured server is the one shown")
+
     def test_hidden_campfire_still_marks_its_last_room_unread(self):
         cf = CampfireBackend(os.path.join(self.tmp.name, "cf.json"))
         cf.store["channels"] = {"5": {"id": "5", "name": "All Talk", "unread": False}}

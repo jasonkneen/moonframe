@@ -159,7 +159,9 @@ class Runtime:
             self.connect_irc({**saved, "server": server}, quiet=True, show=not self.demo_store.get("demo_mode", True))
 
         irc_server = os.environ.get("CHORUS_IRC_SERVER", "").strip()
-        if irc_server and self.active_backend == "demo":
+        if irc_server:
+            # The configured server always opens, whatever was restored; it takes the
+            # screen unless Campfire was configured too.
             self.connect_irc({
                 "server": irc_server,
                 "port": os.environ.get("CHORUS_IRC_PORT", "").strip() or None,
@@ -169,7 +171,7 @@ class Runtime:
                 "account": os.environ.get("CHORUS_IRC_ACCOUNT", "").strip(),
                 "password": os.environ.get("CHORUS_IRC_PASSWORD", ""),
                 "channels": os.environ.get("CHORUS_IRC_CHANNELS", ""),
-            })
+            }, show=self.active_backend != "campfire")
 
     def connect_irc(self, msg, quiet=False, show=True):
         """Open an IRC network beside the other connections. Fields the form left
