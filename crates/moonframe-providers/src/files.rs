@@ -28,6 +28,7 @@ use {
 };
 
 const MAX_READ: u64 = 4 * 1024 * 1024;
+#[cfg(unix)]
 const MAX_ENTRIES: usize = 1000;
 
 /// One provider's reading.
