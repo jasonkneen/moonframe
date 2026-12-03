@@ -5,3 +5,8 @@
 # ~/.local/share/moonframe/chorus/zulip/account.json (mode 0600).
 command = ["python3", "-B", "zulip.py"]
 kind    = "process"
+
+[settings]
+# The mod that speaks for Chorus to its backends (mods/backends): only it is
+# obeyed. Naming it here makes Moonframe ask before a package replaces it.
+writers = ["backends"]

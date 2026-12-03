@@ -7,3 +7,8 @@
 command    = ["python3", "-B", "launch.py"]
 kind       = "process"
 stop-grace = 3.0
+
+[settings]
+# The mod that speaks for Chorus to its backends (mods/backends): only it is
+# obeyed. Naming it here makes Moonframe ask before a package replaces it.
+writers = ["backends"]

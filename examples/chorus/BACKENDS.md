@@ -51,8 +51,16 @@ backend provider ◀──{op: ...}───────── mods/backends ◀
 backend provider ◀──{op: "login"}───── mods/backends (the sign-in dialog)
 ```
 
-Providers can't message each other, so the `backends` mod relays. Commands
-arrive on stdin as Moonframe wraps them:
+Providers can't message each other, so the `backends` mod relays. Name it
+in your `provider.toml`, so Moonframe asks before a package replaces that
+mod (it gates privileged mod names the same way for git's writers):
+
+```toml
+[settings]
+writers = ["backends"]
+```
+
+Commands arrive on stdin as Moonframe wraps them:
 `{"from": "backends", "message": {"op": "open", "room_id": "..."}}`.
 **Only obey `from == "backends"`.** Any mod can send to a provider, and only
 that mod speaks for Chorus. Lines from `""` are the app's own news; ignore
