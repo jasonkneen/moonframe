@@ -236,6 +236,32 @@ class TestReloading(unittest.TestCase):
         self.assertEqual(backend.cache["s:4"][1]["content"], "edited on the server")
 
 
+class TestOverlappingLoads(unittest.TestCase):
+    def test_two_loads_of_a_room_each_keep_what_changed_meanwhile(self):
+        backend = Backend("/nonexistent", lambda ev, **f: None)
+        backend.self_id = ME
+        calls = []
+
+        class Client:
+            server = "https://x"
+
+            def messages(self, narrow):
+                calls.append(1)
+                if len(calls) == 1:
+                    # A second load (queue recovery) starts and ends during the first.
+                    backend.open("s:4")
+                    backend._event({"type": "message", "message": msg(9, "", ts=900, content="live")})
+                return [msg(1, "", ts=100, content="old")]
+
+            def mark_read(self, ids):
+                pass
+
+        backend.client = Client()
+        backend.open("s:4")
+        self.assertEqual(sorted(backend.cache["s:4"]), [1, 9])
+        self.assertEqual(backend._fetching, {})
+
+
 class Redirecting(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(302)

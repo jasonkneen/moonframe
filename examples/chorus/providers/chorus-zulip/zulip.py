@@ -85,7 +85,8 @@ class Backend:
         self.send_topic = ""
         self.typing = {}
         self._to_read = []
-        # Rooms whose history is loading: what the queue changes meanwhile.
+        # Rooms whose history is loading: for each load, what the queue
+        # changes meanwhile.
         self._fetching = {}
 
     # ----- the account -------------------------------------------------
@@ -301,8 +302,9 @@ class Backend:
                 self._touch(zm.room_of(m, self.self_id), m["id"])
         elif kind == "delete_message":
             for mid in e.get("message_ids") or [e.get("message_id")]:
-                for during in self._fetching.values():
-                    during["deleted"].add(mid)
+                for loads in self._fetching.values():
+                    for during in loads:
+                        during["deleted"].add(mid)
                 for rid, msgs in self.cache.items():
                     if msgs.pop(mid, None) is not None:
                         self.emit_timeline(rid)
@@ -356,8 +358,16 @@ class Backend:
 
     def _touch(self, rid, mid):
         """Notes a change to a message of a room whose history is loading."""
-        if rid in self._fetching:
-            self._fetching[rid]["touched"].add(mid)
+        for during in self._fetching.get(rid, []):
+            during["touched"].add(mid)
+
+    def _forget_load(self, rid, during):
+        # By identity: two loads' records are equal while both are empty.
+        loads = [d for d in self._fetching.get(rid, []) if d is not during]
+        if loads:
+            self._fetching[rid] = loads
+        else:
+            self._fetching.pop(rid, None)
 
     def _find(self, message_id):
         for msgs in self.cache.values():
@@ -393,13 +403,19 @@ class Backend:
             # kept, and note what the queue changes during the fetch.
             self.active = rid
             self.cache.setdefault(rid, {})
-            self._fetching[rid] = {"touched": set(), "deleted": set()}
+            # This load's own record: a second load of the room at once (a
+            # queue recovery) keeps its own.
+            during = {"touched": set(), "deleted": set()}
+            self._fetching.setdefault(rid, []).append(during)
         try:
             messages = self._client().messages(narrow)
-        finally:
+        except BaseException:
             with self.lock:
-                during = self._fetching.pop(rid, {"touched": set(), "deleted": set()})
+                self._forget_load(rid, during)
+            raise
         with self.lock:
+            # Dropped under the same lock that merges, so no change slips by.
+            self._forget_load(rid, during)
             # The server's history, with only what changed during the fetch
             # (new messages, edits, reactions, deletions) taken over it.
             current = self.cache.get(rid, {})
