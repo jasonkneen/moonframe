@@ -1,8 +1,9 @@
-//! Process-group cleanup, bounded pipe reading, line pumping, and child
-//! supervision for the `exec` capability.
+//! Process-group cleanup, bounded reaping with background zombie collection,
+//! bounded pipe reading, line pumping, and child supervision for `exec`.
 
 use {
     super::{EXIT_DRAIN, KILL_GRACE, MAX_CHUNK, MAX_LINE, MAX_OUTPUT, POLL, Reply},
+    crate::FileAccess,
     base64::Engine as _,
     serde_json::{Value, json},
     std::{
@@ -10,6 +11,7 @@ use {
         path::{Path, PathBuf},
         process::Child,
         sync::{
+            OnceLock,
             atomic::{AtomicBool, Ordering},
             mpsc,
         },
@@ -43,16 +45,57 @@ const FORBIDDEN_ENV: &[&str] = &[
     "_JAVA_OPTIONS",
 ];
 
+/// Polling interval for the shared background zombie reaper.
+const REAPER_POLL: Duration = Duration::from_millis(100);
+
 pub(super) fn kill_process_group(child: &mut Child) {
     crate::process::kill_group(child);
 }
 
-pub(super) fn reap_bounded(child: &mut Child, max_wait: Duration) {
+/// Shared lazy background reaper that finishes waiting on slow-to-exit killed
+/// children so callers stay bounded without ever leaving zombies behind.
+fn background_reaper() -> &'static mpsc::Sender<Child> {
+    static REAPER: OnceLock<mpsc::Sender<Child>> = OnceLock::new();
+    REAPER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<Child>();
+        let _ = std::thread::Builder::new()
+            .name("provider-exec-reaper".to_owned())
+            .spawn(move || {
+                let mut pending: Vec<Child> = Vec::new();
+                loop {
+                    if pending.is_empty() {
+                        match rx.recv() {
+                            Ok(child) => pending.push(child),
+                            Err(_) => return,
+                        }
+                    } else {
+                        match rx.recv_timeout(REAPER_POLL) {
+                            Ok(child) => pending.push(child),
+                            Err(mpsc::RecvTimeoutError::Timeout) => {},
+                            Err(mpsc::RecvTimeoutError::Disconnected) => {},
+                        }
+                    }
+                    while let Ok(child) = rx.try_recv() {
+                        pending.push(child);
+                    }
+                    pending.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+                }
+            });
+        tx
+    })
+}
+
+/// Waits up to `max_wait` for `child` to exit; if it is still alive at the
+/// deadline, hands it off to the background reaper so no zombie is left.
+pub(super) fn reap_bounded(mut child: Child, max_wait: Duration) {
     let deadline = Instant::now() + max_wait;
     loop {
         match child.try_wait() {
             Ok(Some(_)) | Err(_) => return,
-            Ok(None) if Instant::now() >= deadline => return,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = background_reaper().send(child);
+                return;
+            },
             Ok(None) => std::thread::sleep(Duration::from_millis(10)),
         }
     }
@@ -86,16 +129,36 @@ pub(super) fn forbidden_env(name: &str) -> bool {
         || FORBIDDEN_ENV.contains(&upper.as_str())
 }
 
-pub(super) fn resolve_program(command: &str) -> Result<PathBuf, String> {
+/// Resolves an allowlisted command and refuses to execute any binary whose
+/// canonical path lies inside one of the provider's `[files] write` roots
+/// (so a provider cannot plant and execute its own binary).
+pub(super) fn resolve_program(
+    command: &str,
+    files: Option<&FileAccess>,
+) -> Result<PathBuf, String> {
     let path = Path::new(command);
-    if path.is_absolute() {
-        return path
-            .is_file()
+    let resolved = if path.is_absolute() {
+        path.is_file()
             .then(|| path.to_owned())
-            .ok_or_else(|| format!("`{command}` does not exist"));
+            .ok_or_else(|| format!("`{command}` does not exist"))?
+    } else {
+        crate::program::find(command, &crate::program::default_search_path())
+            .ok_or_else(|| format!("cannot find `{command}` on PATH"))?
+    };
+    let real = resolved
+        .canonicalize()
+        .map_err(|error| format!("cannot resolve `{command}`: {error}"))?;
+    if let Some(files) = files
+        && files
+            .write_roots()
+            .iter()
+            .any(|root| real.starts_with(root))
+    {
+        return Err(format!(
+            "refused to run `{command}`: its resolved path is inside a writable `[files] write` root"
+        ));
     }
-    crate::program::find(command, &crate::program::default_search_path())
-        .ok_or_else(|| format!("cannot find `{command}` on PATH"))
+    Ok(real)
 }
 
 pub(super) fn read_capped<R: Read>(mut reader: R, stop: &AtomicBool) -> (Vec<u8>, bool) {
@@ -169,7 +232,7 @@ pub(super) fn pump_output<R: Read>(mut reader: R, stream: &str, lines: bool, rep
                             reply.end(json!({
                                 "error": format!("{stream} line exceeded {MAX_LINE} bytes")
                             }));
-                            reply.cancelled.store(true, Ordering::Relaxed);
+                            reply.cancelled.store(true, Ordering::SeqCst);
                             return;
                         }
                         line_buf.push(byte);
@@ -187,17 +250,27 @@ pub(super) fn pump_output<R: Read>(mut reader: R, stream: &str, lines: bool, rep
     }
 }
 
-fn wait_reader(done: &mpsc::Receiver<()>, deadline: Instant, reply: &Reply) -> bool {
+/// Waits for a reader thread to finish draining. While the shared output queue
+/// still holds unread bytes (`queued_bytes > 0`), backpressure is active rather
+/// than a leaked pipe, so the idle timeout only runs once the queue is empty.
+fn wait_reader(done: &mpsc::Receiver<()>, idle_limit: Duration, reply: &Reply) -> bool {
+    let mut idle_since: Option<Instant> = None;
     loop {
         if reply.over() {
             return false;
         }
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            return done.try_recv().is_ok();
-        };
-        match done.recv_timeout(remaining.min(POLL)) {
+        match done.recv_timeout(POLL) {
             Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => return true,
-            Err(mpsc::RecvTimeoutError::Timeout) => {},
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if reply.queued_bytes() > 0 {
+                    idle_since = None;
+                } else {
+                    let started = *idle_since.get_or_insert_with(Instant::now);
+                    if started.elapsed() >= idle_limit {
+                        return done.try_recv().is_ok();
+                    }
+                }
+            },
         }
     }
 }
@@ -211,7 +284,7 @@ pub(super) fn supervise(
     let status = loop {
         if reply.over() {
             kill_process_group(&mut child);
-            reap_bounded(&mut child, EXIT_DRAIN);
+            reap_bounded(child, EXIT_DRAIN);
             return;
         }
         match child.try_wait() {
@@ -220,27 +293,39 @@ pub(super) fn supervise(
             Err(error) => break Err(error.to_string()),
         }
     };
-    // Drain readers cleanly before sending `exit`, but bound the wait so a
-    // lingering descendant holding pipes open cannot pin the slot forever.
-    let deadline = Instant::now() + EXIT_DRAIN;
-    let out_ok = wait_reader(stdout_done, deadline, reply);
-    let err_ok = wait_reader(stderr_done, deadline, reply);
+    let mut out_ok = wait_reader(stdout_done, EXIT_DRAIN, reply);
+    let mut err_ok = wait_reader(stderr_done, EXIT_DRAIN, reply);
     if (!out_ok || !err_ok) && !reply.over() {
+        // Pipes remained open with an empty queue: tear down any lingering
+        // descendants in the process group and allow a brief final drain.
         kill_process_group(&mut child);
-        let grace = Instant::now() + KILL_GRACE;
         if !out_ok {
-            let _ = wait_reader(stdout_done, grace, reply);
+            out_ok = wait_reader(stdout_done, KILL_GRACE, reply);
         }
         if !err_ok {
-            let _ = wait_reader(stderr_done, grace, reply);
+            err_ok = wait_reader(stderr_done, KILL_GRACE, reply);
         }
     }
+    if reply.over() {
+        return;
+    }
     match status {
-        Ok(code) => {
+        Ok(code) if out_ok && err_ok => {
             reply.end(json!({ "event": "exit", "status": code }));
         },
+        Ok(code) => {
+            // Stop stuck readers before delivering `exit` so no output can ever
+            // arrive after `exit`, and flag the abandonment explicitly.
+            reply.cancelled.store(true, Ordering::SeqCst);
+            reply.end_after_abandon(json!({
+                "event": "exit",
+                "status": code,
+                "truncated": true,
+            }));
+        },
         Err(error) => {
-            reply.end(json!({ "error": error }));
+            reply.cancelled.store(true, Ordering::SeqCst);
+            reply.end_after_abandon(json!({ "error": error }));
         },
     }
 }

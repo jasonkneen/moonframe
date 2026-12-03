@@ -29,6 +29,7 @@ fn run_and_spawn_work_and_refuse_unlisted_commands_and_env() {
             ],
             env: Vec::new(),
         },
+        None,
         tx,
         Arc::default(),
     );
@@ -118,5 +119,36 @@ fn run_and_spawn_work_and_refuse_unlisted_commands_and_env() {
             .as_str()
             .is_some_and(|msg| msg.contains("exceeded")),
         "expected oversized line error, got {err}"
+    );
+}
+
+#[test]
+fn exec_refuses_running_binary_inside_writable_files_root() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("planted");
+    std::fs::write(&script, "#!/bin/sh\necho owned\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let script_str = script.to_string_lossy().into_owned();
+    let (tx, _rx) = mpsc::channel();
+    let mut runner = Runner::new(
+        "test",
+        dir.path(),
+        ExecAccess {
+            commands: vec![script_str.clone()],
+            env: Vec::new(),
+        },
+        Some(crate::FileAccess {
+            grants: Vec::new(),
+            read: Vec::new(),
+            write: vec![dir.path().to_string_lossy().into_owned()],
+        }),
+        tx,
+        Arc::default(),
+    );
+    let error = call(&mut runner, "run", json!({ "command": script_str })).unwrap_err();
+    assert!(
+        error.contains("writable `[files] write` root"),
+        "expected refusal for writable root binary, got: {error}"
     );
 }

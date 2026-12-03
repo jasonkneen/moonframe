@@ -88,7 +88,7 @@ impl FileAccess {
     }
 
     /// Declared roots that allow writing (`write` only), resolved.
-    #[cfg_attr(not(feature = "files"), allow(dead_code))]
+    #[cfg_attr(not(any(feature = "files", feature = "exec")), allow(dead_code))]
     pub(crate) fn write_roots(&self) -> Vec<PathBuf> {
         self.write
             .iter()
@@ -141,7 +141,7 @@ fn validate_declared(field: &str, paths: &[String]) -> Result<(), String> {
 
 /// Expands a leading `~/` against the user's home directory, refusing extra
 /// leading separators (`~//...`) that would discard the home prefix.
-#[cfg_attr(not(feature = "files"), allow(dead_code))]
+#[cfg_attr(not(any(feature = "files", feature = "exec")), allow(dead_code))]
 pub(crate) fn expand_home(raw: &Path) -> Option<PathBuf> {
     let text = raw.to_str()?;
     if let Some(rest) = text.strip_prefix("~/") {
@@ -159,7 +159,7 @@ pub(crate) fn expand_home(raw: &Path) -> Option<PathBuf> {
 
 /// Canonicalizes an existing root, or canonicalizes its nearest existing
 /// ancestor and appends the remaining normal components.
-#[cfg_attr(not(feature = "files"), allow(dead_code))]
+#[cfg_attr(not(any(feature = "files", feature = "exec")), allow(dead_code))]
 fn resolve_root(raw: &str) -> Option<PathBuf> {
     let expanded = expand_home(Path::new(raw))?;
     if let Ok(real) = expanded.canonicalize() {

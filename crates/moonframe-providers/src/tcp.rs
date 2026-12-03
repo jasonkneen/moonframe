@@ -34,6 +34,8 @@ use {
 
 /// Open TCP connections one provider may hold at once.
 pub(crate) const MAX_IN_FLIGHT: usize = 8;
+/// Concurrent DNS lookup threads one provider may have running at once.
+const MAX_LOOKUPS: usize = MAX_IN_FLIGHT;
 /// Bytes of incoming answers that may wait for a provider to take them.
 pub(crate) const MAX_QUEUED: usize = 16 * 1024 * 1024;
 /// Largest single `send` payload.
@@ -71,8 +73,17 @@ struct Reach {
     provider: String,
     access: TcpAccess,
     public: fn(IpAddr) -> bool,
+    lookups: Arc<AtomicUsize>,
     #[cfg(test)]
     names: BTreeMap<String, Vec<IpAddr>>,
+}
+
+struct LookupSlot(Arc<AtomicUsize>);
+
+impl Drop for LookupSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl Reach {
@@ -107,11 +118,19 @@ impl Reach {
                 .map(|ip| SocketAddr::new(*ip, port))
                 .collect());
         }
+        self.lookups
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < MAX_LOOKUPS).then_some(n + 1)
+            })
+            .map_err(|_| format!("{MAX_LOOKUPS} DNS lookups are already in progress"))?;
+        let slot = LookupSlot(self.lookups.clone());
         let (found, find) = mpsc::channel();
         let target = (name.to_owned(), port);
         std::thread::Builder::new()
             .name("provider-tcp-lookup".to_owned())
             .spawn(move || {
+                // Keep the slot until DNS resolution finishes, even if the caller cancels.
+                let _slot = slot;
                 let addresses = std::net::ToSocketAddrs::to_socket_addrs(&target)
                     .map(Iterator::collect::<Vec<_>>);
                 let _ = found.send(addresses);
@@ -327,6 +346,7 @@ impl Client {
                 provider: provider.to_owned(),
                 access,
                 public: moonframe_core::public_address,
+                lookups: Arc::default(),
                 #[cfg(test)]
                 names: BTreeMap::new(),
             },
@@ -902,6 +922,7 @@ mod tests {
                     plaintext: false,
                 },
                 public: moonframe_core::public_address,
+                lookups: Arc::default(),
                 names: BTreeMap::from([("pub.example.org".to_owned(), vec![IpAddr::from([
                     93, 184, 216, 34,
                 ])])]),

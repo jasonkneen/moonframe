@@ -115,6 +115,7 @@ pub(crate) struct Runner {
     provider: String,
     folder: PathBuf,
     access: ExecAccess,
+    files: Option<crate::FileAccess>,
     inbox: mpsc::Sender<Message>,
     in_flight: Arc<AtomicUsize>,
     next: u64,
@@ -141,9 +142,9 @@ impl Queued {
 
 type Jobs = Arc<Mutex<BTreeMap<u64, Job>>>;
 
-enum StdinMsg {
-    Data(Vec<u8>),
-    Eof,
+struct StdinMsg {
+    data: Vec<u8>,
+    eof: bool,
 }
 
 struct StdinOut {
@@ -169,11 +170,23 @@ struct Reply {
 
 impl Reply {
     fn over(&self) -> bool {
-        self.stop.load(Ordering::Relaxed) || self.cancelled.load(Ordering::Relaxed)
+        self.stop.load(Ordering::SeqCst) || self.cancelled.load(Ordering::SeqCst)
     }
 
-    fn send(&self, mut answer: Value) -> bool {
-        if self.over() {
+    fn queued_bytes(&self) -> usize {
+        *self
+            .queued
+            .bytes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn deliver(&self, mut answer: Value, ignore_cancelled: bool) -> bool {
+        let stopped = || {
+            self.stop.load(Ordering::SeqCst)
+                || (!ignore_cancelled && self.cancelled.load(Ordering::SeqCst))
+        };
+        if stopped() {
             return false;
         }
         answer["id"] = self.id.into();
@@ -196,7 +209,7 @@ impl Reply {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         while *bytes > 0 && bytes.saturating_add(size) > self.queued.most {
-            if self.over() {
+            if stopped() {
                 return false;
             }
             bytes = self
@@ -217,12 +230,27 @@ impl Reply {
             .is_ok()
     }
 
+    fn send(&self, answer: Value) -> bool {
+        self.deliver(answer, false)
+    }
+
     fn end(&self, answer: Value) -> bool {
         self.jobs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&self.id);
-        self.send(answer)
+        self.deliver(answer, false)
+    }
+
+    /// Used only after `cancelled` has been set to silence stuck reader
+    /// threads, so a final `exit` with `truncated = true` still reaches the
+    /// provider and no output can arrive after it.
+    fn end_after_abandon(&self, answer: Value) -> bool {
+        self.jobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.id);
+        self.deliver(answer, true)
     }
 }
 
@@ -231,7 +259,7 @@ impl Drop for Runner {
         for (_, job) in
             std::mem::take(&mut *self.jobs.lock().unwrap_or_else(PoisonError::into_inner))
         {
-            job.cancelled.store(true, Ordering::Relaxed);
+            job.cancelled.store(true, Ordering::SeqCst);
         }
     }
 }
@@ -303,6 +331,7 @@ impl Runner {
         provider: &str,
         folder: &Path,
         access: ExecAccess,
+        files: Option<crate::FileAccess>,
         inbox: mpsc::Sender<Message>,
         stop: Arc<AtomicBool>,
     ) -> Self {
@@ -310,6 +339,7 @@ impl Runner {
             provider: provider.to_owned(),
             folder: folder.to_owned(),
             access,
+            files,
             inbox,
             in_flight: Arc::default(),
             next: 0,
@@ -385,7 +415,7 @@ impl Runner {
                 return Err(format!("`env`: `{key}` may not contain NUL bytes"));
             }
         }
-        let program = resolve_program(command)?;
+        let program = resolve_program(command, self.files.as_ref())?;
         let mut built = Command::new(&program);
         built.env_clear();
         let search_path = crate::program::default_search_path();
@@ -504,33 +534,43 @@ impl Runner {
         if let Err(error) = spawn_helpers {
             reader_stop.store(true, Ordering::Relaxed);
             kill_process_group(&mut child);
-            reap_bounded(&mut child, KILL_GRACE);
+            reap_bounded(child, KILL_GRACE);
             return Err(error);
         }
 
         let deadline = Instant::now() + timeout;
         let mut timed_out = false;
+        let mut child_opt = Some(child);
         let status = loop {
-            match child.try_wait() {
+            let Some(running) = child_opt.as_mut() else {
+                break None;
+            };
+            match running.try_wait() {
                 Ok(Some(status)) => break Some(status.code()),
                 Ok(None) if self.stop.load(Ordering::Relaxed) => {
                     reader_stop.store(true, Ordering::Relaxed);
-                    kill_process_group(&mut child);
-                    reap_bounded(&mut child, KILL_GRACE);
+                    if let Some(mut c) = child_opt.take() {
+                        kill_process_group(&mut c);
+                        reap_bounded(c, KILL_GRACE);
+                    }
                     return Err("provider is stopping".to_owned());
                 },
                 Ok(None) if Instant::now() >= deadline => {
                     timed_out = true;
                     reader_stop.store(true, Ordering::Relaxed);
-                    kill_process_group(&mut child);
-                    reap_bounded(&mut child, KILL_GRACE);
+                    if let Some(mut c) = child_opt.take() {
+                        kill_process_group(&mut c);
+                        reap_bounded(c, KILL_GRACE);
+                    }
                     break None;
                 },
                 Ok(None) => std::thread::sleep(POLL),
                 Err(error) => {
                     reader_stop.store(true, Ordering::Relaxed);
-                    kill_process_group(&mut child);
-                    reap_bounded(&mut child, KILL_GRACE);
+                    if let Some(mut c) = child_opt.take() {
+                        kill_process_group(&mut c);
+                        reap_bounded(c, KILL_GRACE);
+                    }
                     return Err(format!("waiting for `{command}`: {error}"));
                 },
             }
@@ -548,7 +588,9 @@ impl Runner {
             // A descendant may still hold the pipes open after the child exited:
             // kill the process group and allow a brief final drain.
             reader_stop.store(true, Ordering::Relaxed);
-            kill_process_group(&mut child);
+            if let Some(c) = child_opt.as_mut() {
+                kill_process_group(c);
+            }
             drain_until = Instant::now() + KILL_GRACE;
             if out_opt.is_none() {
                 out_opt = recv_bounded(&out_rx, drain_until, &self.stop);
@@ -626,7 +668,7 @@ impl Runner {
         let child_slot = Arc::new(Mutex::new(Some(child)));
         let cleanup =
             |child_slot: &Arc<Mutex<Option<Child>>>, jobs: &Jobs, cancelled: &Arc<AtomicBool>| {
-                cancelled.store(true, Ordering::Relaxed);
+                cancelled.store(true, Ordering::SeqCst);
                 jobs.lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .remove(&id);
@@ -636,7 +678,7 @@ impl Runner {
                     .take()
                 {
                     kill_process_group(&mut child);
-                    reap_bounded(&mut child, KILL_GRACE);
+                    reap_bounded(child, KILL_GRACE);
                 }
             };
 
@@ -646,14 +688,14 @@ impl Runner {
                 .name("provider-exec-in".to_owned())
                 .spawn(move || {
                     while let Ok(msg) = incoming_stdin.recv() {
-                        match msg {
-                            StdinMsg::Data(bytes) => {
-                                waiting.fetch_sub(bytes.len(), Ordering::AcqRel);
-                                if pipe.write_all(&bytes).is_err() || pipe.flush().is_err() {
-                                    break;
-                                }
-                            },
-                            StdinMsg::Eof => break,
+                        if !msg.data.is_empty() {
+                            waiting.fetch_sub(msg.data.len(), Ordering::AcqRel);
+                            if pipe.write_all(&msg.data).is_err() || pipe.flush().is_err() {
+                                break;
+                            }
+                        }
+                        if msg.eof {
+                            break;
                         }
                     }
                 })
@@ -750,8 +792,9 @@ impl Runner {
             .get(&id)
             .map(|job| &job.stdin)
             .ok_or_else(|| format!("no process {id} is running"))?;
-        if let Some(bytes) = bytes {
-            let size = bytes.len();
+        let data = bytes.unwrap_or_default();
+        let size = data.len();
+        if size > 0 {
             stdin
                 .waiting
                 .try_update(Ordering::AcqRel, Ordering::Acquire, |waiting| {
@@ -762,31 +805,26 @@ impl Runner {
                         "process {id} already has {MAX_OUTGOING} bytes waiting for stdin; write again once they have been read"
                     )
                 })?;
-            match stdin.sender.try_send(StdinMsg::Data(bytes)) {
-                Ok(()) => {},
-                Err(mpsc::TrySendError::Full(_)) => {
-                    stdin.waiting.fetch_sub(size, Ordering::AcqRel);
-                    return Err(format!(
-                        "process {id} already has {MAX_OUTGOING_MESSAGES} writes waiting for stdin"
-                    ));
-                },
-                Err(mpsc::TrySendError::Disconnected(_)) => {
-                    stdin.waiting.fetch_sub(size, Ordering::AcqRel);
-                    return Err(format!("process {id} has closed stdin"));
-                },
-            }
         }
-        if eof {
-            match stdin.sender.try_send(StdinMsg::Eof) {
-                Ok(()) | Err(mpsc::TrySendError::Disconnected(_)) => {},
-                Err(mpsc::TrySendError::Full(_)) => {
-                    return Err(format!(
-                        "process {id} already has {MAX_OUTGOING_MESSAGES} writes waiting for stdin"
-                    ));
-                },
-            }
+        // Enqueue data and `eof` atomically in one channel slot so a full queue
+        // can never accept the payload while rejecting the EOF marker.
+        match stdin.sender.try_send(StdinMsg { data, eof }) {
+            Ok(()) => Ok(json!({}).to_string()),
+            Err(mpsc::TrySendError::Full(_)) => {
+                if size > 0 {
+                    stdin.waiting.fetch_sub(size, Ordering::AcqRel);
+                }
+                Err(format!(
+                    "process {id} already has {MAX_OUTGOING_MESSAGES} writes waiting for stdin"
+                ))
+            },
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                if size > 0 {
+                    stdin.waiting.fetch_sub(size, Ordering::AcqRel);
+                }
+                Err(format!("process {id} has closed stdin"))
+            },
         }
-        Ok(json!({}).to_string())
     }
 
     fn kill(&mut self, args: &str) -> Result<String, String> {
@@ -798,7 +836,7 @@ impl Runner {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&id);
         if let Some(job) = job.as_ref() {
-            job.cancelled.store(true, Ordering::Relaxed);
+            job.cancelled.store(true, Ordering::SeqCst);
         }
         Ok(json!({ "killed": job.is_some() }).to_string())
     }

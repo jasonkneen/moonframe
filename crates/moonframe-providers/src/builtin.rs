@@ -180,6 +180,7 @@ impl Builtins {
                         &context.name,
                         &context.dir,
                         access,
+                        context.manifest.files.clone(),
                         inbox.clone(),
                         context.stop.clone(),
                     )
