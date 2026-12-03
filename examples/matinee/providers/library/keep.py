@@ -23,6 +23,19 @@ def art_folder():
     return os.path.join(base, "moonframe", "images", "matinee")
 
 
+def make_private():
+    """Folders and files an earlier version made readable by others
+    become this user's alone (0700 and 0600)."""
+    for folder in (state_folder(), art_folder()):
+        if not os.path.isdir(folder):
+            continue
+        os.chmod(folder, 0o700)
+        for name in os.listdir(folder):
+            path = os.path.join(folder, name)
+            if os.path.isfile(path):
+                os.chmod(path, 0o600)
+
+
 def _path():
     return os.path.join(state_folder(), "servers.json")
 

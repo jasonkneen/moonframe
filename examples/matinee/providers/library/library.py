@@ -680,6 +680,7 @@ def obey(message):
         forget(list(servers))
     elif message == "cancel":
         pending_sign_in.clear()
+        draft.clear()
         attempts["current"] += 1
         with lock:
             state["sign_in"] = None
@@ -692,8 +693,10 @@ def obey(message):
             # Kept in memory only, never published: a sign-in the user then
             # agrees to send over plain HTTP doesn't ask for it again.
             pending_sign_in.update(address=c.get("address", ""), user=c.get("user", ""), password=draft.get("password", ""))
-            draft.clear()
             sign_in(pending_sign_in["address"], pending_sign_in["user"], pending_sign_in["password"])
+            # Kept until it worked: a retry after a wrong user name or a
+            # network error sends what the field still shows.
+            draft.clear()
             pending_sign_in.clear()
             refresh_home()
         elif message.get("allow_http") and (state["sign_in"] or {}).get("via") == "connect" and pending_sign_in:
@@ -702,6 +705,7 @@ def obey(message):
             publish()
             try:
                 sign_in(pending_sign_in["address"], pending_sign_in["user"], pending_sign_in["password"], allow_http=True)
+                draft.clear()
             finally:
                 pending_sign_in.clear()
             refresh_home()
@@ -781,6 +785,10 @@ def work(messages):
 
 
 def main():
+    # What the library writes (its log, the servers, the last home, the
+    # artwork) is this user's alone: it tells what they watch.
+    os.umask(0o077)
+    keep.make_private()
     log.line(f"library starting, python {sys.version.split()[0]} at {sys.executable}, log in {log.path()}")
     load_servers()
     log.line(f"{len(servers)} of {len(kept['servers'])} kept servers have a token")

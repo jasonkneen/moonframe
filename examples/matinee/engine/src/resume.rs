@@ -83,14 +83,31 @@ impl Places {
         self.save();
     }
 
+    /// Saves the places, this user's alone (what they watched): the
+    /// folder 0700, the file 0600.
     fn save(&self) {
+        use std::{
+            io::Write,
+            os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+        };
         if let Some(folder) = self.path.parent() {
-            let _ = fs::create_dir_all(folder);
+            let _ = fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(folder);
+            let _ = fs::set_permissions(folder, fs::Permissions::from_mode(0o700));
         }
         let text = Value::Object(self.places.clone()).to_string();
         // Written beside, then moved: a crash never leaves half a file.
         let partial = self.path.with_extension("json.partial");
-        if fs::write(&partial, text).is_ok() {
+        let written = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&partial)
+            .and_then(|mut file| file.write_all(text.as_bytes()));
+        if written.is_ok() {
             let _ = fs::rename(&partial, &self.path);
         }
     }
@@ -110,7 +127,12 @@ mod tests {
         assert_eq!(Places::at(path.clone()).start("/a.mkv"), Some(600.));
         assert_eq!(Places::at(path.clone()).start("/b.mkv"), None);
         places.keep("/a.mkv", 3590., 3600.);
-        assert_eq!(Places::at(path).start("/a.mkv"), None);
+        assert_eq!(Places::at(path.clone()).start("/a.mkv"), None);
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
         let _ = fs::remove_dir_all(folder);
     }
 }
