@@ -48,7 +48,9 @@ fn a_refused_operation_says_why_once() {
 fn saves_only_json_and_keeps_saving_once_it_has_a_path() {
     let dir = tempfile::tempdir().unwrap();
     let mut edits = fresh();
-    edits.handle(&json!({ "save": "/etc/hosts" }), "app");
+    // A full path on every system, Windows too, that isn't .json.
+    let hosts = dir.path().join("hosts");
+    edits.handle(&json!({ "save": hosts.to_str().unwrap() }), "app");
     assert!(
         edits.published()["error"]
             .as_str()

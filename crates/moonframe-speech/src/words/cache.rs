@@ -14,11 +14,12 @@ use {
 };
 
 /// What a media file was when it was heard.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Stamp {
     pub(crate) size: u64,
-    /// Seconds since 1970.
-    pub(crate) modified: f64,
+    /// Nanoseconds since 1970: a whole number, which JSON keeps exactly
+    /// where a fraction of a second may come back a hair off.
+    pub(crate) modified: u64,
 }
 
 impl Stamp {
@@ -32,7 +33,7 @@ impl Stamp {
             .modified()
             .ok()
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .map_or(0.0, |since| since.as_secs_f64());
+            .map_or(0, |since| u64::try_from(since.as_nanos()).unwrap_or(u64::MAX));
         Ok(Self {
             size: metadata.len(),
             modified,
