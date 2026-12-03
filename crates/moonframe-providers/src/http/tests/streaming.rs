@@ -342,7 +342,12 @@ fn cancelling_a_quiet_stream_frees_its_place_at_once() {
     client
         .call("cancel", &json!({ "id": id }).to_string())
         .unwrap();
-    std::thread::sleep(Duration::from_millis(300));
+    // Cut short well before the server's next piece, 20 seconds away;
+    // how soon depends on the system's sockets.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while client.in_flight.load(Ordering::Acquire) > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
     assert_eq!(
         client.in_flight.load(Ordering::Acquire),
         0,
@@ -385,7 +390,9 @@ fn a_websocket_refuses_more_than_it_can_hold_to_send() {
             break;
         }
     }
-    let (sent, error) = refused.expect("ws_send is refused once its budget is full");
+    let Some((sent, error)) = refused else {
+        panic!("ws_send is refused once its budget is full");
+    };
     assert!(error.contains("waiting to go out"), "{error}");
     assert!(sent <= 16, "refused after {sent} messages");
 }
@@ -399,4 +406,14 @@ fn a_response_head_too_large_is_an_error() {
     let (mut client, _) = client(&["api.test"]);
     let args = json!({ "url": format!("http://api.test:{port}/") });
     assert!(client.call("fetch", &args.to_string()).is_err());
+}
+
+#[test]
+fn threads_still_ending_are_capped_too() {
+    let (client, _) = client(&["api.test"]);
+    let runners: Vec<Place> = (0..MAX_RUNNING).map(|_| client.runner().unwrap()).collect();
+    let error = client.runner().err().unwrap_or_default();
+    assert!(error.contains("still ending"), "{error}");
+    drop(runners);
+    assert!(client.runner().is_ok());
 }

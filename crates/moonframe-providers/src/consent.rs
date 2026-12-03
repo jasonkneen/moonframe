@@ -551,6 +551,8 @@ mod tests {
         );
     }
 
+    /// Unix paths, as written: Windows writes its own separators.
+    #[cfg(unix)]
     #[test]
     fn a_place_inside_the_users_folder_is_named_from_it() {
         let user = Path::new("/home/me/.config/moonframe/profiles/app");
