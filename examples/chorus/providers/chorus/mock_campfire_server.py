@@ -113,6 +113,7 @@ class MockCampfireState:
         self.disable_at_message = False
         self.fail_sidebar = False
         self.fail_searches = False
+        self.edit_signed_out = False
 
     def drop_ws_clients(self):
         with self.lock:
@@ -468,13 +469,18 @@ def make_handler(state):
             if m:
                 rid, mid = int(m.group(1)), int(m.group(2))
                 body = (form.get("message[body]") or [""])[0]
+                # A lapsed session redirects to sign-in without saving.
+                if state.edit_signed_out:
+                    self._send(302, "", headers={"Location": "/session/new"})
+                    return
                 with state.lock:
                     for rec in state.messages.get(rid, []):
                         if rec["id"] == mid:
                             rec["body"] = f"<p>{body}</p>"
                             rec["updated_ms"] = rec["ts_ms"] + 5000
-                # Like MessagesController#update: redirect to the message.
-                self._send(302, "", headers={"Location": f"/rooms/{rid}/@{mid}"})
+                # Like MessagesController#update: redirect to the message (room_message_url).
+                host = self.headers.get("Host", "")
+                self._send(302, "", headers={"Location": f"http://{host}/rooms/{rid}/messages/{mid}"})
                 return
             m_inv = re.match(r"^/rooms/(\d+)/involvement$", path)
             if m_inv:

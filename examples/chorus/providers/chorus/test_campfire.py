@@ -282,6 +282,16 @@ class TestCampfireEndToEnd(unittest.TestCase):
         self.assertEqual(edited["body"], "Edited message!")
         self.assertTrue(edited["edited"])
 
+        # A redirect to sign-in is not a saved edit: keep the text, say why.
+        self.state.edit_signed_out = True
+        self.rt.handle_message({"cmd": "edit_message", "channel_id": "1", "message_id": sent_id, "text": "Never saved"})
+        kept = [m for m in self.rt.snapshot()["messages"] if m["id"] == sent_id][0]
+        self.assertEqual(kept["body"], "Edited message!")
+        self.assertIn("Signed out", self.rt.snapshot()["toast"]["text"])
+        stored = [r for r in self.state.messages[1] if str(r["id"]) == sent_id][0]
+        self.assertEqual(stored["body"], "<p>Edited message!</p>")
+        self.state.edit_signed_out = False
+
         self.rt.handle_message({"cmd": "toggle_reaction", "channel_id": "1", "message_id": sent_id, "emoji": "🚀"})
         reacted = [m for m in self.rt.snapshot()["messages"] if m["id"] == sent_id][0]
         self.assertEqual(reacted["reactions"][0]["emoji"], "🚀")
