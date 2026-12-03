@@ -28,7 +28,7 @@ fn a_manifest_names_the_hosts_it_may_reach() {
     let folder = provider(
         dir.path(),
         "chat",
-        "capabilities = ['http']\n[http]\nhosts = ['API.Example.com', '*.example.org', 'bücher.de']\ngrants = true\n",
+        "capabilities = ['http']\n[http]\nhosts = ['API.Example.com', '*.example.org', 'bücher.de']\ngrants = ['signin']\n",
     );
     let manifest = Manifest::load("chat", &folder).unwrap();
     assert_eq!(manifest.capabilities, [Capability::Http]);
@@ -39,7 +39,7 @@ fn a_manifest_names_the_hosts_it_may_reach() {
             "*.example.org".to_owned(),
             "xn--bcher-kva.de".to_owned(),
         ],
-        grants: true,
+        grants: vec!["signin".to_owned()],
         local: false,
     });
     assert!(access.covers("api.example.com"));
@@ -63,6 +63,16 @@ fn a_wrong_http_table_is_the_manifests_problem() {
             "b",
             "capabilities = ['http']\n[http]\nhosts = []",
             "needs `[http]`",
+        ),
+        (
+            "b2",
+            "capabilities = ['http']\n[http]\ngrants = true",
+            "invalid type",
+        ),
+        (
+            "b3",
+            "capabilities = ['http']\n[http]\ngrants = ['sign in']",
+            "`sign in` is not one",
         ),
         ("c", "[http]\nhosts = ['example.org']", "is for a provider"),
         (
@@ -104,7 +114,7 @@ fn a_wrong_http_table_is_the_manifests_problem() {
     let folder = provider(
         dir.path(),
         "j",
-        "capabilities = ['http']\n[http]\ngrants = true",
+        "capabilities = ['http']\n[http]\ngrants = ['signin']",
     );
     assert!(Manifest::load_declared("j", &folder, &[]).is_ok());
 }
@@ -135,41 +145,59 @@ fn a_host_is_named_as_requests_name_it() {
 }
 
 #[test]
-fn grants_are_kept_per_provider_across_launches() {
+fn grants_are_kept_per_provider_and_folder_across_launches() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("state/http-grants.json");
+    let (here, elsewhere) = (
+        Path::new("/packages/a/providers/chat"),
+        Path::new("/packages/b/providers/chat"),
+    );
     let grants = HttpGrants::open(file.clone());
-    grants.set("chat", "chat.example.org", true).unwrap();
-    grants.set("chat", "other.example.org", true).unwrap();
-    grants.set("mail", "mail.example.org", true).unwrap();
-    assert!(grants.allows("chat", "chat.example.org"));
+    grants.set("chat", here, "chat.example.org", true).unwrap();
+    grants.set("chat", here, "other.example.org", true).unwrap();
+    grants.set("mail", here, "mail.example.org", true).unwrap();
+    assert!(grants.allows("chat", here, "chat.example.org"));
     assert!(
-        !grants.allows("mail", "chat.example.org"),
+        !grants.allows("mail", here, "chat.example.org"),
         "another provider's"
     );
-    grants.set("chat", "other.example.org", false).unwrap();
+    assert!(
+        !grants.allows("chat", elsewhere, "chat.example.org"),
+        "a provider of the same name from another package"
+    );
+    grants
+        .set("chat", here, "other.example.org", false)
+        .unwrap();
     let again = HttpGrants::open(file.clone());
-    assert_eq!(again.hosts("chat"), ["chat.example.org"]);
-    assert_eq!(again.hosts("mail"), ["mail.example.org"]);
-    again.set("mail", "mail.example.org", false).unwrap();
+    assert_eq!(again.hosts("chat", here), ["chat.example.org"]);
+    assert_eq!(again.hosts("mail", here), ["mail.example.org"]);
+    again.set("mail", here, "mail.example.org", false).unwrap();
     let text = fs::read_to_string(&file).unwrap();
     assert!(!text.contains("mail"), "{text}");
+    // A grant to the same name elsewhere starts over.
+    again
+        .set("chat", elsewhere, "new.example.org", true)
+        .unwrap();
+    assert!(again.hosts("chat", here).is_empty());
+    assert_eq!(again.hosts("chat", elsewhere), ["new.example.org"]);
     // An unreadable file starts empty, and is written afresh.
     fs::write(&file, "not json").unwrap();
     let broken = HttpGrants::open(file.clone());
-    assert!(broken.hosts("chat").is_empty());
-    broken.set("chat", "x.example.org", true).unwrap();
-    assert_eq!(HttpGrants::open(file).hosts("chat"), ["x.example.org"]);
+    assert!(broken.hosts("chat", here).is_empty());
+    broken.set("chat", here, "x.example.org", true).unwrap();
+    assert_eq!(HttpGrants::open(file).hosts("chat", here), [
+        "x.example.org"
+    ]);
 }
 
 #[test]
-fn only_a_provider_that_takes_grants_is_granted_and_by_its_own_mods() {
+fn only_the_mods_a_provider_names_grant_it_hosts() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    provider(
+    let folder = provider(
         root,
         "chat",
-        "capabilities = ['http']\n[http]\ngrants = true",
+        "capabilities = ['http']\n[http]\ngrants = ['signin']",
     );
     provider(
         root,
@@ -190,26 +218,39 @@ fn only_a_provider_that_takes_grants_is_granted_and_by_its_own_mods() {
     );
     assert_eq!(
         providers
-            .allow_http("signin", "chat", "https://Chat.Example.org/", true)
+            .allow_http(
+                "signin/form#main",
+                "chat",
+                "https://Chat.Example.org/",
+                true
+            )
             .unwrap(),
         "chat.example.org"
     );
-    assert!(grants.allows("chat", "chat.example.org"));
+    assert!(grants.allows("chat", &folder, "chat.example.org"));
     providers
         .allow_http("signin", "chat", "chat.example.org", false)
         .unwrap();
-    assert!(!grants.allows("chat", "chat.example.org"));
-    for (provider, host, problem) in [
-        ("fixed", "chat.example.org", "takes no granted hosts"),
-        ("gone", "chat.example.org", "no provider `gone`"),
-        ("chat", "ftp://chat.example.org", "not an http"),
+    assert!(!grants.allows("chat", &folder, "chat.example.org"));
+    for (from, provider, host, problem) in [
+        (
+            "signin",
+            "fixed",
+            "chat.example.org",
+            "takes no granted hosts",
+        ),
+        ("signin", "gone", "chat.example.org", "no provider `gone`"),
+        ("signin", "chat", "ftp://chat.example.org", "not an http"),
+        ("rogue", "chat", "evil.example.net", "not `rogue`"),
+        ("signin#2", "chat", "evil.example.net", "not `signin#2`"),
     ] {
         let error = providers
-            .allow_http("signin", provider, host, true)
+            .allow_http(from, provider, host, true)
             .unwrap_err()
             .to_string();
-        assert!(error.contains(problem), "{provider}: {error}");
+        assert!(error.contains(problem), "{from} {provider}: {error}");
     }
+    assert!(grants.hosts("chat", &folder).is_empty());
 }
 
 #[test]

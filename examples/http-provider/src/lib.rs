@@ -4,7 +4,8 @@
 //! - Every tick it `fetch`es GitHub's status, a host its provider.toml
 //!   names, and publishes it as `github`.
 //! - `{ watch = "https://status.example.org/api/v2/status.json" }` from a mod
-//!   `send`s a request to that page, whose host the mod first granted with
+//!   `send`s a request to that page, whose host the mod `status` first
+//!   granted (provider.toml's `[http] grants`) with
 //!   `{ to = "app:allow-http", msg = { provider = "http-example", host = ... } }`.
 //!   The answer comes to `receive` as `{ http = { id, tag, status, body } }`,
 //!   and is published as `watched`.

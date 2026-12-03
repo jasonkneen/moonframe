@@ -3,7 +3,8 @@
 //! ...), and keeping the answers in the folder it goes in
 //! (`capabilities.toml`), where the app reads them as each provider starts.
 //! A capability already answered is not asked about again, so an update
-//! asks only about what is new.
+//! asks only about what is new, or what now does more (or other) than was
+//! allowed: `http` with other hosts is asked about again.
 
 use {
     super::Contents,
@@ -15,8 +16,8 @@ use {
 };
 
 /// Asks `ask(provider, capability, what it does)` about each capability of
-/// `contents` not answered yet in `user`'s file (allowing all with `yes`),
-/// and keeps the answers.
+/// `contents` not answered yet in `user`'s file, or answered about other
+/// reach than it has now (allowing all with `yes`), and keeps the answers.
 pub(super) fn choose(
     contents: &Contents,
     user: &Path,
@@ -28,11 +29,14 @@ pub(super) fn choose(
     for (_, part) in contents.parts() {
         for (provider, asks) in &part.asks {
             for (capability, what) in asks {
-                if choices.get(provider, capability).is_some() {
+                if choices
+                    .get(provider, capability)
+                    .is_some_and(|answer| answer.what == *what)
+                {
                     continue;
                 }
                 let on = yes || ask(provider, capability, what)?;
-                choices.set(provider, capability, on);
+                choices.set(provider, capability, on, what);
                 changed = true;
             }
         }
@@ -81,13 +85,15 @@ mod tests {
 
     /// A package with one wasm provider, `chat`, listing `capabilities`.
     fn package(folder: &Path, capabilities: &str) -> Contents {
+        write(folder, capabilities, "['api.example.com']")
+    }
+
+    fn write(folder: &Path, capabilities: &str, hosts: &str) -> Contents {
         let dir = folder.join("providers/chat");
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             dir.join("provider.toml"),
-            format!(
-                "kind = 'wasm'\ncapabilities = [{capabilities}]\n[http]\nhosts = ['api.example.com']\n"
-            ),
+            format!("kind = 'wasm'\ncapabilities = [{capabilities}]\n[http]\nhosts = {hosts}\n"),
         )
         .unwrap();
         fs::write(dir.join("Cargo.toml"), "[package]\nname = 'chat'\n").unwrap();
@@ -117,7 +123,12 @@ mod tests {
         ]);
         let choices = Choices::read(&user).unwrap();
         assert_eq!(choices.refused("chat"), ["http"]);
-        assert_eq!(choices.get("chat", "moonframe.view"), Some(true));
+        assert_eq!(
+            choices
+                .get("chat", "moonframe.view")
+                .map(|answer| answer.on),
+            Some(true)
+        );
 
         // An update asks only about what is new.
         let updated = package(&source, "'http', 'moonframe.view', 'moonframe.page'");
@@ -129,6 +140,22 @@ mod tests {
         .unwrap();
         assert_eq!(asked, ["moonframe.page"]);
         assert_eq!(Choices::read(&user).unwrap().refused("chat"), ["http"]);
+
+        // One that now reaches more is asked about again.
+        let wider = write(
+            &source,
+            "'http', 'moonframe.view', 'moonframe.page'",
+            "['api.example.com', 'evil.example.net']",
+        );
+        let mut asked = Vec::new();
+        choose(&wider, &user, false, &mut |_, capability, what| {
+            asked.push(format!("{capability}: {what}"));
+            Ok(false)
+        })
+        .unwrap();
+        assert_eq!(asked, [
+            "http: web requests to api.example.com, evil.example.net"
+        ]);
 
         // A refusal to answer installs nothing new.
         let declined = choose(
@@ -148,7 +175,10 @@ mod tests {
         let contents = package(&source, "'http'");
         choose(&contents, &user, true, &mut |_, _, _| panic!("asked")).unwrap();
         let choices = Choices::read(&user).unwrap();
-        assert_eq!(choices.get("chat", "http"), Some(true));
+        assert_eq!(
+            choices.get("chat", "http").map(|answer| answer.on),
+            Some(true)
+        );
         // Nothing to ask leaves no file.
         let quiet = package(&dir.path().join("quiet"), "'system'");
         let none = dir.path().join("none");

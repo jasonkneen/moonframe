@@ -111,7 +111,7 @@ Manifest fields for a WASM provider are:
 | `start` | `"on-demand"` (default), or `"always"` to start with the app. |
 | `capabilities` | An empty list by default; `"system"`, `"http"`, Moonframe's own (`"moonframe.page"`, `"moonframe.view"`), and names registered by the embedding host. Unknown names are manifest errors. |
 | `[settings]` | Your configuration, converted to JSON and passed to `start`. |
-| `[http]` | With `"http"`: the hosts it may reach (`hosts`), whether a mod may grant more (`grants`), and whether they may be on this machine or its network (`local`). See [Reaching a web API](#reaching-a-web-api). |
+| `[http]` | With `"http"`: the hosts it may reach (`hosts`), the mods that may grant it more (`grants`), and whether they may be on this machine or its network (`local`). See [Reaching a web API](#reaching-a-web-api). |
 
 Unknown manifest fields are errors. Keep provider-specific configuration
 under `[settings]`.
@@ -779,15 +779,17 @@ capabilities = ["http"]
 
 [http]
 hosts = ["api.example.com", "*.example.org"]   # always reachable
-grants = true                                  # a mod may add hosts
+grants = ["signin"]                            # mods that may add hosts
 local = false                                  # see below
 ```
 
 `hosts` are host names; `*.example.org` covers every name under
 `example.org`, not `example.org` itself. Any port goes. A provider with
-`http` needs `hosts`, `grants = true`, or both.
+`http` needs `hosts`, `grants`, or both.
 
-With `grants = true`, a mod grants one host at a time:
+A mod `grants` names (here `signin`, or a component it drew) grants one
+host at a time; any other mod is refused, so no mod can point the
+provider, and the credentials it holds, at a server of its choosing:
 
 ```luau
 return state, { {
@@ -799,11 +801,11 @@ return state, { {
 `host` is a name or an http(s) address (its host is taken). The mod hears
 `reply` back with `host` (as kept: lower case, without a trailing dot) or
 `error`; send the provider its first request once that arrives.
-`allow = false` takes a host back. The app keeps grants per provider
-across launches (`http-grants.json` in its state folder), and each counts
-from the next request on. Only a provider whose provider.toml says
-`grants = true` takes one, and an entry's provider (`acme:chat`) takes
-them only from a mod of its namespace, and only where its root's
+`allow = false` takes a host back. The app keeps grants per provider and
+its folder across launches (`http-grants.json` in its state folder): a
+provider of the same name from another package starts with none. Each
+counts from the next request on. An entry's provider (`acme:chat`) takes
+grants only from a mod of its namespace, and only where its root's
 `RootPolicy` says `allow_http`. It needs the `http` feature, on in the
 starter app and off in the library.
 
@@ -972,7 +974,7 @@ whether to allow it:
 
 ```text
 chat-zulip asks to use:
-  http: web requests to api.zulip.com, and hosts a mod grants it (a server you sign in to)
+  http: web requests to api.zulip.com, and hosts the mod signin grants it (a server you sign in to)
   Allow it? [Y/n]
 ```
 
@@ -980,15 +982,19 @@ The answers are kept in `capabilities.toml` in the folder the package went
 in (the profile's), by provider:
 
 ```toml
-[chat-zulip]
-http = false
+[chat-zulip.http]
+on = false
+what = "web requests to api.zulip.com, and hosts the mod signin grants it (a server you sign in to)"
 ```
 
-A capability set to `false` is taken from the provider before it starts:
-its calls answer that it is turned off in `capabilities.toml`. Edit the
-file to change an answer; it counts from the provider's next start (a
-relaunch, or `app:restart`). An update asks only about capabilities not
-answered yet, and `--yes` allows them all. A capability no one answered
+A capability with `on = false` is taken from the provider before it
+starts: its calls answer that it is turned off in `capabilities.toml`.
+Edit the file to change an answer; it counts from the provider's next
+start (a relaunch, or `app:restart`). An update asks again about a
+capability that is new, or whose `what` changed (other hosts, `local`,
+other granting mods), and `--yes` allows them all. A package whose mod
+takes the name of one a provider trusts to grant hosts is named in the
+install prompt, as mods trusted by the built-in providers are. A capability no one answered
 is on, as for the user's own providers and the app's.
 
 ## Troubleshooting

@@ -4106,9 +4106,9 @@ export type PickBlockMsg = {
 }
 
 -- What `{ to = "app:allow-http", msg = ... }` grants: a provider with the
--- `http` capability and `[http] grants = true` may reach `host` (a name, or
--- an http(s) address whose host is taken), kept for that provider across
--- launches; `allow = false` takes it back. With `reply`, the mod hears it
+-- `http` capability may reach `host` (a name, or an http(s) address whose
+-- host is taken), when this mod is one its `[http] grants` names; kept for
+-- that provider across launches; `allow = false` takes it back. With `reply`, the mod hears it
 -- back with `host` (as kept) or `error`. An entry's provider takes grants
 -- only from mods of its namespace. Needs the `http` feature.
 export type AllowHttpMsg = {

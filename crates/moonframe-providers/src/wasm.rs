@@ -584,6 +584,7 @@ impl State {
                 .map(|((inbox, grants), access)| {
                     crate::http::Client::new(
                         &context.name,
+                        &context.dir,
                         access,
                         grants.clone(),
                         inbox.clone(),

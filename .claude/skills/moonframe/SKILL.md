@@ -1246,8 +1246,9 @@ end,
   `false` to clear it: the Dock icon, on macOS.
 - `app:allow-http`, `msg` `{ provider = "chat-zulip", host = "chat.example.org",
   allow = true, reply = <msg>? }`: lets a provider with the `http`
-  capability and `[http] grants = true` reach that host (a name, or an
-  address whose host is taken), kept per provider across launches;
+  capability reach that host (a name, or an address whose host is taken),
+  only from a mod its `[http] grants = ["signin"]` names; kept per provider
+  and folder across launches;
   `allow = false` takes it back. `reply` comes back with `host` (as kept)
   or `error`: send the provider its first request after that. An entry's
   provider takes grants only from mods of its namespace. `http` feature.
@@ -2457,8 +2458,8 @@ terminal log. There are four kinds:
     element's own messages; a miniapp's provider reaches only its own
     namespace's mods), `"http"` (web APIs, only at hosts it was given:
     `[http] hosts = ["api.example.com", "*.example.org"]` in provider.toml,
-    and with `grants = true` hosts a mod grants with `app:allow-http`, such
-    as a server the user typed at sign-in. `fetch { method?, url, headers?,
+    and hosts the mods `grants = ["signin"]` names grant with
+    `app:allow-http`, such as a server the user typed at sign-in. `fetch { method?, url, headers?,
     body? | body_base64?, timeout? }` answers `{ status, url, headers, body |
     body_base64 }` within 30 s; `send` (same, plus `tag`, up to 5 min for a
     long poll) answers `{ id }` at once and the response arrives at
@@ -2468,8 +2469,8 @@ terminal log. There are four kinds:
     which also allows plain http to them; 8 requests at once, 1 MiB
     bodies out, 4 MiB in; no cookie jar; `http` feature, on in the
     starter; see docs/wasm-providers.md). Installing a package asks the
-    user about each capability but `system`, and a `false` in the
-    profile's `capabilities.toml` takes it away: its calls answer that it
+    user about each capability but `system` (again when its reach changes),
+    and `on = false` in the profile's `capabilities.toml` takes it away: its calls answer that it
     is turned off and namespaced APIs the embedding host
     registers with `Moonframe::capability` (or `capability_async`, on `.tokio`).
     Both WIT worlds import `host-call(capability, method, args)`; use the serde

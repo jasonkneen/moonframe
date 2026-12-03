@@ -1,9 +1,8 @@
 //! `app:allow-http`: lets a provider with the `http` capability reach a
 //! host the user gave, as a sign-in form does:
 //! `{ provider = "chat-zulip", host = "chat.example.org", reply = { ... } }`.
-//! `allow = false` takes it back. Only a provider whose provider.toml says
-//! `[http] grants = true` takes one; the app keeps it for that provider
-//! across launches. With `reply`, the mod hears the `host` as kept, or
+//! `allow = false` takes it back. Only a mod the provider's `[http] grants`
+//! names may; the app keeps it for that provider across launches. With `reply`, the mod hears the `host` as kept, or
 //! `error`.
 
 use {

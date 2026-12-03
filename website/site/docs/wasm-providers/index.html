@@ -177,7 +177,7 @@ Manifest fields for a WASM provider are:</p>
 </tr>
 <tr>
 <td><code>[http]</code></td>
-<td>With <code>"http"</code>: the hosts it may reach (<code>hosts</code>), whether a mod may grant more (<code>grants</code>), and whether they may be on this machine or its network (<code>local</code>). See <a href="#reaching-a-web-api">Reaching a web API</a>.</td>
+<td>With <code>"http"</code>: the hosts it may reach (<code>hosts</code>), the mods that may grant it more (<code>grants</code>), and whether they may be on this machine or its network (<code>local</code>). See <a href="#reaching-a-web-api">Reaching a web API</a>.</td>
 </tr>
 </tbody>
 </table>
@@ -855,13 +855,15 @@ A provider never picks a destination of its own.</p>
 
 [http]
 hosts = [&quot;api.example.com&quot;, &quot;*.example.org&quot;]   # always reachable
-grants = true                                  # a mod may add hosts
+grants = [&quot;signin&quot;]                            # mods that may add hosts
 local = false                                  # see below
 </code></pre>
 <p><code>hosts</code> are host names; <code>*.example.org</code> covers every name under
 <code>example.org</code>, not <code>example.org</code> itself. Any port goes. A provider with
-<code>http</code> needs <code>hosts</code>, <code>grants = true</code>, or both.</p>
-<p>With <code>grants = true</code>, a mod grants one host at a time:</p>
+<code>http</code> needs <code>hosts</code>, <code>grants</code>, or both.</p>
+<p>A mod <code>grants</code> names (here <code>signin</code>, or a component it drew) grants one
+host at a time; any other mod is refused, so no mod can point the
+provider, and the credentials it holds, at a server of its choosing:</p>
 <pre><code class="language-luau">return state, { {
     to = &quot;app:allow-http&quot;,
     msg = { provider = &quot;chat-zulip&quot;, host = state.server, reply = { granted = true } },
@@ -870,11 +872,11 @@ local = false                                  # see below
 <p><code>host</code> is a name or an http(s) address (its host is taken). The mod hears
 <code>reply</code> back with <code>host</code> (as kept: lower case, without a trailing dot) or
 <code>error</code>; send the provider its first request once that arrives.
-<code>allow = false</code> takes a host back. The app keeps grants per provider
-across launches (<code>http-grants.json</code> in its state folder), and each counts
-from the next request on. Only a provider whose provider.toml says
-<code>grants = true</code> takes one, and an entry's provider (<code>acme:chat</code>) takes
-them only from a mod of its namespace, and only where its root's
+<code>allow = false</code> takes a host back. The app keeps grants per provider and
+its folder across launches (<code>http-grants.json</code> in its state folder): a
+provider of the same name from another package starts with none. Each
+counts from the next request on. An entry's provider (<code>acme:chat</code>) takes
+grants only from a mod of its namespace, and only where its root's
 <code>RootPolicy</code> says <code>allow_http</code>. It needs the <code>http</code> feature, on in the
 starter app and off in the library.</p>
 <p>A new build of a provider hears no answers to the requests its
@@ -1017,19 +1019,23 @@ compiled components in a source package.</p>
 providers list, except <code>system</code>, with what it lets them do, and asks
 whether to allow it:</p>
 <pre><code class="language-text">chat-zulip asks to use:
-  http: web requests to api.zulip.com, and hosts a mod grants it (a server you sign in to)
+  http: web requests to api.zulip.com, and hosts the mod signin grants it (a server you sign in to)
   Allow it? [Y/n]
 </code></pre>
 <p>The answers are kept in <code>capabilities.toml</code> in the folder the package went
 in (the profile's), by provider:</p>
-<pre><code class="language-toml">[chat-zulip]
-http = false
+<pre><code class="language-toml">[chat-zulip.http]
+on = false
+what = &quot;web requests to api.zulip.com, and hosts the mod signin grants it (a server you sign in to)&quot;
 </code></pre>
-<p>A capability set to <code>false</code> is taken from the provider before it starts:
-its calls answer that it is turned off in <code>capabilities.toml</code>. Edit the
-file to change an answer; it counts from the provider's next start (a
-relaunch, or <code>app:restart</code>). An update asks only about capabilities not
-answered yet, and <code>--yes</code> allows them all. A capability no one answered
+<p>A capability with <code>on = false</code> is taken from the provider before it
+starts: its calls answer that it is turned off in <code>capabilities.toml</code>.
+Edit the file to change an answer; it counts from the provider's next
+start (a relaunch, or <code>app:restart</code>). An update asks again about a
+capability that is new, or whose <code>what</code> changed (other hosts, <code>local</code>,
+other granting mods), and <code>--yes</code> allows them all. A package whose mod
+takes the name of one a provider trusts to grant hosts is named in the
+install prompt, as mods trusted by the built-in providers are. A capability no one answered
 is on, as for the user's own providers and the app's.</p>
 <h2 id="troubleshooting">Troubleshooting</h2>
 <table>

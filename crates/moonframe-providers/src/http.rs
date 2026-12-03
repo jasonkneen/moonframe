@@ -61,6 +61,7 @@ pub(crate) struct Client {
 impl Client {
     pub(crate) fn new(
         provider: &str,
+        folder: &std::path::Path,
         access: crate::HttpAccess,
         grants: crate::HttpGrants,
         inbox: mpsc::Sender<Message>,
@@ -69,6 +70,7 @@ impl Client {
         Self::with_reach(
             Reach {
                 provider: provider.to_owned(),
+                folder: folder.to_owned(),
                 access,
                 grants,
                 public: moonframe_core::public_address,
@@ -310,6 +312,7 @@ impl Client {
         let mut client = Self::with_reach(
             Reach {
                 provider: "test".to_owned(),
+                folder: "/test".into(),
                 access,
                 grants: crate::HttpGrants::default(),
                 public: |ip| ip.is_loopback() || moonframe_core::public_address(ip),

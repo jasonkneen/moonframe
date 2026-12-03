@@ -158,7 +158,7 @@ fn a_capability_turned_off_at_install_reaches_nothing() {
     let (port, asked) = server();
     let user = tempfile::tempdir().unwrap();
     let mut choices = crate::Choices::default();
-    choices.set("pinger", "http", false);
+    choices.set("pinger", "http", false, "web requests");
     choices.write(user.path()).unwrap();
     let (_root, mut providers, events) = pinger(port, crate::ProviderOptions {
         capability_choices: crate::CapabilityChoices::in_folder(user.path()),

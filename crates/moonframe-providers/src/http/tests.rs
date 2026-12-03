@@ -9,6 +9,7 @@ use {
     std::{
         io::{Read, Write},
         net::{IpAddr, TcpListener},
+        path::Path,
         time::Instant,
     },
 };
@@ -94,7 +95,7 @@ fn client_with(hosts: &[&str], max_response: usize) -> (Client, mpsc::Receiver<M
     .collect();
     let access = HttpAccess {
         hosts: hosts.iter().map(|host| (*host).to_owned()).collect(),
-        grants: true,
+        grants: vec!["signin".to_owned()],
         local: false,
     };
     let (inbox, messages) = mpsc::channel();
@@ -334,9 +335,15 @@ fn a_granted_host_is_reached_from_the_next_request_on() {
             .unwrap_err()
             .contains("not among")
     );
-    client.grants().set("test", "granted.test", true).unwrap();
+    client
+        .grants()
+        .set("test", Path::new("/test"), "granted.test", true)
+        .unwrap();
     assert_eq!(json(&client.call("fetch", &args).unwrap())["body"], "hi");
-    client.grants().set("test", "granted.test", false).unwrap();
+    client
+        .grants()
+        .set("test", Path::new("/test"), "granted.test", false)
+        .unwrap();
     assert!(
         client
             .call("fetch", &args)
@@ -349,9 +356,10 @@ fn a_granted_host_is_reached_from_the_next_request_on() {
 fn this_machine_and_its_network_need_local() {
     let reach = |local| Reach {
         provider: "p".to_owned(),
+        folder: "/p".into(),
         access: HttpAccess {
             hosts: vec!["nas.home".to_owned()],
-            grants: false,
+            grants: Vec::new(),
             local,
         },
         grants: crate::HttpGrants::default(),

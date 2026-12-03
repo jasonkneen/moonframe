@@ -23,6 +23,8 @@ use {
 /// What one provider may reach.
 pub(super) struct Reach {
     pub(super) provider: String,
+    /// Its folder: grants count for a provider of its name there alone.
+    pub(super) folder: std::path::PathBuf,
     pub(super) access: HttpAccess,
     pub(super) grants: HttpGrants,
     /// Whether an address is on the public internet; tests count this
@@ -49,7 +51,7 @@ impl Reach {
     /// Whether the provider may reach `host`, a name as
     /// [`crate::host_name`] gives it.
     pub(super) fn allows_host(&self, host: &str) -> bool {
-        self.access.covers(host) || self.grants.allows(&self.provider, host)
+        self.access.covers(host) || self.grants.allows(&self.provider, &self.folder, host)
     }
 
     /// Why `host` may not be reached at `ip`, if it may not: off the

@@ -216,7 +216,7 @@ fn trust(contents: &Contents, writers: &[String], yes: bool) -> Result<(), Strin
     }
     if !writing.is_empty() {
         println!(
-            "This package replaces mods that built-in providers trust (to start coding agents, commit and push, save files, read Keychain sign-ins, or connect over SSH):"
+            "This package replaces mods that providers trust (to start coding agents, commit and push, save files, read Keychain sign-ins, connect over SSH, or grant web hosts):"
         );
         for name in &writing {
             println!("  {name}");

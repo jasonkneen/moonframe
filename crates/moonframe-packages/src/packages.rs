@@ -340,8 +340,8 @@ const GATED: &[(&str, &str, &[&str])] = &[
 
 /// Every mod a built-in or profile provider here may trust with a privileged
 /// message: the names under each [`GATED`] provider's keys, plus any
-/// [`GATE_KEYS`] found in the user's or installed packages' `providers/*`
-/// manifests, enabled or not (one can be enabled without asking). Which layer
+/// [`GATE_KEYS`] (and `[http] grants`) found in the user's or installed
+/// packages' `providers/*` manifests, enabled or not (one can be enabled without asking). Which layer
 /// wins depends on what is installed, so all of them count.
 pub fn writers(user: &Path) -> Vec<String> {
     let mut manifests: Vec<(String, &[&str])> = GATED
@@ -371,10 +371,20 @@ pub fn writers(user: &Path) -> Vec<String> {
         .iter()
         .filter_map(|(text, keys)| {
             let manifest = text.parse::<toml::Table>().ok()?;
-            let settings = manifest.get("settings")?.as_table()?.clone();
+            let settings = manifest
+                .get("settings")
+                .and_then(toml::Value::as_table)
+                .cloned()
+                .unwrap_or_default();
+            // The mods that may grant its `http` hosts (`app:allow-http`).
+            let grants = manifest
+                .get("http")
+                .and_then(|http| http.get("grants"))
+                .cloned();
             Some(
                 keys.iter()
-                    .filter_map(move |key| settings.get(*key).cloned()),
+                    .filter_map(move |key| settings.get(*key).cloned())
+                    .chain(grants),
             )
         })
         .flatten()

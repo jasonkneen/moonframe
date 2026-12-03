@@ -345,10 +345,7 @@ impl Manifest {
                 ));
             },
             None if declares_http => {
-                return Err(problem(
-                    "`http` needs `[http]` with `hosts`, or `grants = true` for hosts a mod grants"
-                        .to_owned(),
-                ));
+                return Err(problem(crate::http_access::NEEDS_HOSTS.to_owned()));
             },
             None => None,
         };
