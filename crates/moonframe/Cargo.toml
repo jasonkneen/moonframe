@@ -127,6 +127,13 @@ guard = []
 # `app:hotkey`: system-wide shortcuts for mods (macOS). Off by default; the
 # starter turns it on.
 hotkey = []
+# The `files` capability: wasm providers read files the user picked, once a
+# mod hands them over with `app:allow-files`. Off by default.
+files = ["moonframe-providers/files"]
+# The `http` capability: wasm providers reach the hosts their provider.toml
+# names, or a mod grants them with `app:allow-http`, over https. Off by
+# default; without it each of their requests is refused.
+http = ["moonframe-providers/http"]
 # State kept by herdr-core (`hc`) when installed; with `terminal`, it also
 # keeps shells across launches. tmux and local PTYs only need `terminal`.
 herdr-core = ["dep:moonframe-mux", "moonframe-mux/herdr-core"]
@@ -170,6 +177,9 @@ prose    = []
 # `app:restart`, and `restart = "on-failure"` for process providers. Off by
 # default; the starter turns it on.
 restart = ["moonframe-providers/restart"]
+# The `secrets` capability: a wasm provider's own sign-in secrets, in the
+# system's keyring. Off by default.
+secrets = ["moonframe-providers/secrets"]
 # The messaging components (`conversation-list`, `message-thread`,
 # `contact-header`, `safety-number`, `invite-card` and `qr-code`): without
 # it they are left out of `use` and the gallery. Off by default; the
@@ -188,6 +198,9 @@ terminals = ["dep:moonframe-terminals"]
 # Socket providers (`kind = "socket"`): a program that runs on its own. Off
 # by default; the starter turns it on.
 socket = ["moonframe-providers/socket"]
+# The `storage` capability: a wasm provider's own data, kept across
+# launches. Off by default.
+storage = ["moonframe-providers/storage"]
 # Developer Mode: development commands, the component gallery and the
 # Developer tools, whose code editor colors Luau with the Lua grammar alone
 # (`syntax` brings every language).

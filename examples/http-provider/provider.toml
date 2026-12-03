@@ -1,0 +1,10 @@
+capabilities = ["http", "storage"]
+interval     = 60
+kind         = "wasm"
+
+# GitHub's status page is always reachable; any other status page only once
+# the mod `status` grants its host (`app:allow-http`), as a sign-in form
+# would. No other mod may.
+[http]
+grants = ["status"]
+hosts  = ["www.githubstatus.com"]

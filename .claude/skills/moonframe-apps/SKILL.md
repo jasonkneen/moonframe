@@ -81,8 +81,14 @@ moonframe --profile my-app mod install …  # add a package to this app only
 ```
 
 Options: `--as NAME` names the profile on `install`/`link`; `--yes` allows
-providers that run as the user without asking (agents must not pass it
-without the user's say-so); `--user DIR` uses another user folder (use a
+providers that run as the user, and every capability a wasm provider lists
+(`http`, `moonframe.view`, ...), without asking (agents must not pass it
+without the user's say-so; without it each capability is asked about once,
+and again when its reach changes, the answers kept by provider and
+folder in the profile's `capabilities.toml`, where `on = false` turns one
+off from the provider's next start; a linked folder whose provider.toml
+reaches further than was allowed loses that capability until `moonframe
+mod update` asks again); `--user DIR` uses another user folder (use a
 temporary one to try things without touching the user's).
 
 ## Building one
