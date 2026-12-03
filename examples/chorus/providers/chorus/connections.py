@@ -7,8 +7,16 @@ from workspaces import INBOX_ID
 
 
 def _show_demo(rt):
+    leave_plugin(rt)
     rt.active_backend = "demo"
     rt.demo_store["demo_mode"] = True
+
+
+def leave_plugin(rt):
+    """Plug-ins run one at a time and only while on screen (plugins.py): moving
+    the screen to another connection stops the plug-in shown, keeping its session."""
+    if rt.plugins.known(rt.active_backend) is not None:
+        rt.plugins.leave(rt)
 
 
 def mark_shown_read(rt):
@@ -49,11 +57,16 @@ def handle(rt, msg):
         wid = str(msg.get("workspace_id") or "")
         rt.sidebar_mode = "workspace"
         rt.ircs.fresh = False
+        if rt.plugins.known(wid) is not None:
+            rt.plugins.handle(rt, {"cmd": "switch_backend", "backend": wid})
+            return True
         if wid == "campfire" and rt.campfire.connected:
+            leave_plugin(rt)
             rt.active_backend = "campfire"
             mark_shown_read(rt)
             return True
         if wid in rt.ircs.nets:
+            leave_plugin(rt)
             rt.active_backend = "irc"
             rt.ircs.active_id = wid
             mark_shown_read(rt)
@@ -77,8 +90,10 @@ def handle(rt, msg):
         conn = str(msg.get("connection") or "")
         cid = msg.get("channel_id")
         if conn == "campfire" and rt.campfire.connected:
+            leave_plugin(rt)
             rt.active_backend = "campfire"
         elif conn in rt.ircs.nets:
+            leave_plugin(rt)
             rt.active_backend = "irc"
             rt.ircs.active_id = conn
         elif conn == "demo":
@@ -111,6 +126,7 @@ def handle(rt, msg):
             return True
         if target == "irc":
             if rt.ircs.nets:
+                leave_plugin(rt)
                 rt.active_backend = "irc"
                 rt.ircs.active_id = rt.ircs.active_id or next(iter(rt.ircs.nets))
                 mark_shown_read(rt)

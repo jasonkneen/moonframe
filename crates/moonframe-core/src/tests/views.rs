@@ -454,9 +454,12 @@ return mod {
         "{:?}",
         workspace.problems()
     );
+    // Generous for an unoptimized build on a busy CI runner (60 ms has been
+    // seen on macOS-15): converting all 50k rows instead of the 20 shown
+    // takes far longer than this.
     assert!(
-        publish_elapsed < Duration::from_millis(50),
-        "initial 50k-row publish+render took {publish_elapsed:?} (expected < 50ms)"
+        publish_elapsed < Duration::from_millis(250),
+        "initial 50k-row publish+render took {publish_elapsed:?} (expected < 250ms)"
     );
 
     let list_of = |workspace: &Workspace| -> crate::List {

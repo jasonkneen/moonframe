@@ -32,6 +32,8 @@ return mod<<State>> {
 				return state, { { to = "provider:chorus", msg = { cmd = "open_inbox" } } }
 			elseif msg.toggle_folder then
 				return state, { { to = "provider:chorus", msg = { cmd = "toggle_folder", folder_id = msg.toggle_folder } } }
+			elseif msg.choose_backend then
+				return state, { { to = "backends", msg = { choose = true } } }
 			elseif msg.cmd then
 				return state, { { to = "provider:chorus", msg = msg } }
 			end
@@ -44,7 +46,9 @@ return mod<<State>> {
 		local is_irc = chorus ~= nil and chorus.backend == "irc"
 		local rail = if chorus then chorus.rail else nil
 		local live = rail ~= nil and rail.inbox ~= nil
-		local active = chorus ~= nil and (chorus.demo_mode ~= false or is_campfire or is_irc or live)
+		-- A backend plugged in (BACKENDS.md): any other real server.
+		local is_plugin = chorus ~= nil and chorus.backend ~= "demo" and not is_campfire and not is_irc
+		local active = chorus ~= nil and (chorus.demo_mode ~= false or is_campfire or is_irc or is_plugin or live)
 		if not active or not chorus then
 			return ui.row { width = 0 }
 		end
@@ -128,8 +132,12 @@ return mod<<State>> {
 					else nil,
 				event = "select_workspace",
 				folder_event = "toggle_folder",
-				add = if live or is_irc or is_campfire then { cmd = "open_modal", modal = "irc", fresh = true } else { cmd = "add_workspace" },
-				add_tooltip = if live or is_irc or is_campfire then "Add an IRC network" else "Create a demo workspace",
+				add = if is_plugin then { choose_backend = true }
+					elseif live or is_irc or is_campfire then { cmd = "open_modal", modal = "irc", fresh = true }
+					else { cmd = "add_workspace" },
+				add_tooltip = if is_plugin then "Connect another chat server"
+					elseif live or is_irc or is_campfire then "Add an IRC network"
+					else "Create a demo workspace",
 				fill = true,
 				bottom = bottom_items,
 			},

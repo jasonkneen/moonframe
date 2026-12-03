@@ -664,6 +664,16 @@ fn a_mod_that_shadows_a_git_writer_is_named() {
     )]);
     install(&user, widening.to_str().unwrap(), &yes).unwrap();
     assert!(writers(&user).contains(&"later".to_owned()));
+
+    // So do the mods a provider lets grant it web hosts.
+    let chat = user.join("providers/chat");
+    fs::create_dir_all(&chat).unwrap();
+    fs::write(
+        chat.join("provider.toml"),
+        "kind = \"wasm\"\ncapabilities = [\"http\"]\n[http]\ngrants = [\"signin\"]\n",
+    )
+    .unwrap();
+    assert!(writers(&user).contains(&"signin".to_owned()));
 }
 
 /// The same holds for every built-in provider that trusts mods by name: a

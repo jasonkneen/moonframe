@@ -8,6 +8,7 @@ and mentions from all of them, each row tagged with its network.
 IRC_COLOR = "#0d9488"
 CAMPFIRE_COLOR = "#ea580c"
 OFFLINE_COLOR = "#9ca3af"
+PLUGIN_COLOR = "#6366f1"
 INBOX_LIMIT = 40
 INBOX_ID = "inbox"
 _MARKDOWN = str.maketrans("", "", "*`~")
@@ -38,7 +39,14 @@ def connections(rt):
         out.append((nid, be.network, "irc", be.store))
     if rt.campfire.connected:
         out.append(("campfire", rt.campfire._server_name(), "campfire", rt.campfire.store))
+    for pid, plugin in _plugins(rt):
+        out.append((pid, plugin.title, pid, plugin.store))
     return out
+
+
+def _plugins(rt):
+    """Plugged-in backends that are signed in (only one at a time: plugins.py)."""
+    return [(pid, be) for pid, be in rt.plugins.backends.items() if be.connected]
 
 
 def active_connection_id(rt):
@@ -97,7 +105,25 @@ def build_rail(rt, inbox):
                 "tooltip": f"{name} · ONCE Campfire",
             }],
         })
-    live = bool(rt.ircs.nets) or rt.campfire.connected
+    for pid, plugin in _plugins(rt):
+        unread, mentions = _counts(plugin.store)
+        name = plugin._server_name()
+        items.append({
+            "id": f"folder-{pid}",
+            "name": plugin.title,
+            "color": PLUGIN_COLOR,
+            "collapsed": f"folder-{pid}" in rt.collapsed,
+            "items": [{
+                "id": pid,
+                "name": name,
+                "initial": _initials(name),
+                "color": PLUGIN_COLOR,
+                "unread": unread,
+                "mentions": mentions,
+                "tooltip": f"{name} · {plugin.title}",
+            }],
+        })
+    live = bool(rt.ircs.nets) or rt.campfire.connected or bool(_plugins(rt))
     in_inbox = rt.sidebar_mode == INBOX_ID
     if rt.active_backend == "demo":
         selected = rt.demo_store.get("workspace_id")

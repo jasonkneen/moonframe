@@ -240,7 +240,7 @@ class TestConnections(unittest.TestCase):
         self.assertEqual(self.rt.ircs.nets, {})
 
     def test_a_command_that_raises_leaves_the_provider_running(self):
-        def boom(_msg):
+        def boom(*_args):
             raise RuntimeError("bug")
         real, self.rt.handle_message = self.rt.handle_message, boom
         try:
@@ -248,6 +248,29 @@ class TestConnections(unittest.TestCase):
         finally:
             self.rt.handle_message = real
         self.assertIn("could not do that", self.rt.snapshot()["toast"]["text"])
+
+    def test_a_plugin_signs_in_beside_irc_and_stops_when_left(self):
+        from test_plugins import HELLO, ME, ROOMS
+        self.connect(f"127.0.0.1:{self.libera.port}", "#moonframe")
+        self.assertTrue(pump(self.rt, lambda: self.rt.irc.status == "online"))
+
+        def event(ev):
+            self.rt.handle_message({"cmd": "backend_event", "backend": "acme", "event": ev}, "backends")
+        event(dict(HELLO))
+        self.rt.handle_message({"cmd": "backend_signing_in", "backend": "acme"}, "backends")
+        event({"ev": "status", "state": "live", "user_id": ME, "server": "https://example.org"})
+        event({"ev": "rooms", "rooms": ROOMS})
+        self.rt.step()
+        self.assertEqual(self.rt.active_backend, "acme")
+        self.assertEqual(self.rt.ircs.nets[self.libera_id].status, "online", "a plug-in signing in keeps IRC open")
+        ids = [t["id"] for f in self.rt.snapshot()["rail"]["items"] for t in f.get("items", [])]
+        self.assertIn("acme", ids)
+        self.assertIn(self.libera_id, ids)
+
+        # Plug-ins run only while on screen: going back to IRC stops it, session kept.
+        self.rt.handle_message({"cmd": "select_workspace", "workspace_id": self.libera_id})
+        self.assertEqual(self.rt.active_backend, "irc")
+        self.assertFalse(self.rt.plugins.known("acme").connected)
 
     def test_inbox_badge_counts_beyond_the_rows_shown(self):
         self.both()

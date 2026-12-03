@@ -5,7 +5,8 @@ Reads JSON-line commands (`{"from": ..., "message": ...}`) from stdin and
 publishes the full normalized workspace snapshot to stdout whenever state
 changes. Ships with an instant scripted Demo Mode (`seed.py`), a live adapter
 for stock `basecamp/once-campfire` servers (`campfire_backend.py`), and an IRC
-client for any IRC network (`irc_backend.py`).
+client for any IRC network (`irc_backend.py`); other servers (Matrix,
+Zulip...) plug in as `chorus-<id>` providers (`plugins.py`, ../../BACKENDS.md).
 """
 
 import fcntl
@@ -21,6 +22,7 @@ import connections
 from commands import handle, next_id, now_label
 from irc_backend import parse_server
 from irc_networks import IrcNetworks
+from plugins import Plugins
 from seed import make_seed
 from snapshot import find_message, member_of, out
 from workspaces import build_inbox, build_rail
@@ -32,6 +34,7 @@ DATA = (_xdg if _xdg.startswith("/") else HOME + "/.local/share") + "/moonframe/
 FILE = DATA + "/state.json"
 CAMPFIRE_FILE = DATA + "/campfire.json"
 IRC_FILE = DATA + "/irc.json"  # before several networks; moved into irc/ on load
+RESUME_FILE = DATA + "/backend.json"
 
 SCRIPTED_REPLIES = [
     ("maya", "Love that direction! Just updated the Figma frame to match."),
@@ -63,7 +66,7 @@ def _make_wake_pipe():
 
 
 class Runtime:
-    def __init__(self, state_file=FILE, campfire_file=CAMPFIRE_FILE, irc_file=IRC_FILE):
+    def __init__(self, state_file=FILE, campfire_file=CAMPFIRE_FILE, irc_file=IRC_FILE, resume_file=RESUME_FILE):
         self.state_file = state_file
         self.campfire_file = campfire_file
         self.wake_r, self.wake_w = _make_wake_pipe()
@@ -74,6 +77,7 @@ class Runtime:
         self.ircs = IrcNetworks(os.path.join(os.path.dirname(irc_file), "irc"), legacy_file=irc_file, on_wake=self.wake)
         self.sidebar_mode = "workspace"
         self.collapsed = set()
+        self.plugins = Plugins(resume_file)
         self.pending_replies = []
         self.toast_until = 0.0
         self.last_tick = time.time()
@@ -92,6 +96,9 @@ class Runtime:
             return self.campfire.store
         if self.active_backend == "irc":
             return self.irc.store
+        plugin = self.plugins.known(self.active_backend)
+        if plugin is not None:
+            return plugin.store
         return self.demo_store
 
     def wake(self):
@@ -149,6 +156,7 @@ class Runtime:
                 self.set_toast(f"Connected to ONCE Campfire ({self.campfire._server_name()})")
             elif err:
                 self.set_toast(f"Campfire auto-connect failed: {err}", "muted")
+            return
 
         # Networks used last time come back on their own, except those that sign in:
         # their password is never saved, so they wait for the dialog.
@@ -208,6 +216,7 @@ class Runtime:
         be.quiet = quiet
         self.active_modal = None if not quiet else self.active_modal
         if show:
+            self.plugins.leave(self)  # one plug-in at a time, and only while on screen
             self.active_backend = "irc"
             self.sidebar_mode = "workspace"
             self.set_toast(f"Connecting to {be.config.host}…")
@@ -295,6 +304,8 @@ class Runtime:
             return True
         if self.ircs.live():
             return True
+        if self.plugins.pending() or self.plugins.known(self.active_backend) is not None:
+            return True
         h = self.demo_store.get("huddle")
         return isinstance(h, dict) and bool(h.get("connected")) and bool(self.demo_store.get("demo_mode"))
 
@@ -316,7 +327,10 @@ class Runtime:
             if self._step_irc():
                 changed = True
 
-        if self.active_backend in ("campfire", "irc"):
+        if self.plugins.step(self):
+            changed = True
+
+        if self.active_backend != "demo":
             if self.has_typing():
                 self.typing_phase = (self.typing_phase % 3) + 1
                 changed = True
@@ -397,7 +411,8 @@ class Runtime:
 
         return changed
 
-    def handle_message(self, msg):
+    def handle_message(self, msg, sender=""):
+        """`sender` is the mod that sent it, as Moonframe names it."""
         if not isinstance(msg, dict):
             return
         cmd = msg.get("cmd")
@@ -413,6 +428,22 @@ class Runtime:
                     self.ircs.fresh = bool(msg.get("fresh"))
                     self.ircs.form_backend().error = None
             return
+
+        if self.plugins.handle(self, msg, sender):
+            return
+
+        if cmd == "member_query":
+            # What the people picker or an @mention searches, and the people
+            # picked so far: listed first, before the snapshot's member cap.
+            self.store["member_query"] = str(msg.get("query") or "")[:64]
+            if "keep" in msg:
+                keep = msg.get("keep") if isinstance(msg.get("keep"), list) else []
+                self.store["member_keep"] = [str(k) for k in keep[:50]]
+            return
+
+        if cmd in ("close_picker", "confirm_picker"):
+            self.store["member_query"] = ""
+            self.store["member_keep"] = []
 
         if cmd == "close_modal":
             self.active_modal = None
@@ -433,6 +464,7 @@ class Runtime:
             )
             if ok:
                 self.clear_pending_replies()
+                self.plugins.leave(self)
                 self.active_backend = "campfire"
                 self.sidebar_mode = "workspace"
                 self.active_modal = None
@@ -458,6 +490,7 @@ class Runtime:
         if cmd == "switch_backend":
             target = msg.get("backend")
             if target == "campfire":
+                self.plugins.leave(self)
                 if self.campfire.connected:
                     self.active_backend = "campfire"
                     connections.mark_shown_read(self)
@@ -472,6 +505,7 @@ class Runtime:
                 return
 
         if cmd == "set_demo_mode" and msg.get("enabled"):
+            self.plugins.leave(self)
             self.active_backend = "demo"
             self.sidebar_mode = "workspace"
 
@@ -482,6 +516,10 @@ class Runtime:
             self.campfire.handle_command(msg, self)
         elif self.active_backend == "irc":
             self.irc.handle_command(msg, self)
+        elif self.plugins.known(self.active_backend) is not None:
+            if cmd == "create_channel":
+                self.active_modal = None
+            self.plugins.known(self.active_backend).handle_command(msg, self)
         else:
             handle(self.demo_store, msg, self)
 
@@ -494,13 +532,19 @@ class Runtime:
         msg = value.get("message") if isinstance(value, dict) else None
         if isinstance(msg, dict):
             try:
-                self.handle_message(msg)
+                self.handle_message(msg, str(value.get("from") or ""))
             except Exception as exc:  # one bad command must never close every connection
                 print(f"chorus: {msg.get('cmd')!r} failed: {type(exc).__name__}: {exc}", file=sys.stderr)
                 self.set_toast("Chorus could not do that", "muted")
 
     def snapshot(self):
-        snap = out(self.store, self.typing_phase, campfire_status=self.campfire.status_dict())
+        snap = out(
+            self.store,
+            self.typing_phase,
+            campfire_status=self.campfire.status_dict(),
+            backends=self.plugins.statuses(),
+            outbox=self.plugins.outbox(),
+        )
         snap["modal"] = self.active_modal
         form = self.ircs.form_backend()
         if form is self.ircs.blank:
@@ -540,6 +584,7 @@ def main():
                     or rt.has_typing()
                     or rt.campfire.has_pending_work()
                     or rt.ircs.has_pending_work()
+                    or rt.plugins.pending()
                 )
                 else (1.0 if rt.has_active_timer() else 30.0)
             )

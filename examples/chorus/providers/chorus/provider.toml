@@ -1,6 +1,13 @@
 # Chorus's team chat state, scripted Demo Mode engine, and ONCE Campfire and
-# IRC backend adapters, shared as `app.chorus`. Demo state lives in
-# ~/.local/share/moonframe/chorus/state.json, saved Campfire sessions in
-# campfire.json and each IRC network in irc/<network>.json there (mode 0600).
+# IRC backend adapters, shared as `app.chorus`. Other servers plug in as
+# `chorus-<id>` providers (../../BACKENDS.md), relayed by the `backends` mod.
+# Demo state lives in ~/.local/share/moonframe/chorus/state.json, saved
+# Campfire sessions in campfire.json and each IRC network in irc/<network>.json
+# there (mode 0600), and the backend to sign in to again in backend.json.
 command = ["python3", "-B", "chorus.py"]
 kind    = "process"
+
+[settings]
+# The mod that speaks for Chorus to its backends (mods/backends): only it is
+# obeyed. Naming it here makes Moonframe ask before a package replaces it.
+writers = ["backends"]
