@@ -503,6 +503,20 @@ impl Provider {
             );
             return;
         };
+        // Sign-ins shut for minutes after a few wrong guesses, not hours (a
+        // lockout shuts them for every app): only a long password makes
+        // guessing hopeless at that pace.
+        if password.chars().count() < webapi::PASSWORD_LENGTH {
+            self.notify(
+                "error",
+                "The Web API did not start".to_owned(),
+                format!(
+                    "Its password must be at least {} characters",
+                    webapi::PASSWORD_LENGTH
+                ),
+            );
+            return;
+        }
         match webapi::serve(port) {
             Ok(server) => {
                 let port = server.port;

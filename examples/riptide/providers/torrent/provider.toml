@@ -16,9 +16,10 @@
 # private trackers must list it first. With it, `api_port = 8090` serves
 # qBittorrent's Web API on 127.0.0.1 for Sonarr, Radarr, Prowlarr, autobrr
 # and cross-seed (point them at it as at a qBittorrent). It needs a password
-# (RIPTIDE_API_PASSWORD, or `api_password`) and does not start without one;
-# it answers only requests addressed to 127.0.0.1 from no other site, and
-# cannot change network settings or save paths.
+# of at least 16 characters (RIPTIDE_API_PASSWORD, or `api_password`) and
+# does not start without one; it answers only requests addressed to
+# 127.0.0.1 from no other site, and cannot change network settings or save
+# paths.
 interval = 1
 kind     = "native"
 

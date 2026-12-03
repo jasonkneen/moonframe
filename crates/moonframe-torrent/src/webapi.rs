@@ -1,7 +1,8 @@
 //! qBittorrent's Web API, served by Riptide's own engine, so Sonarr,
 //! Radarr, Prowlarr, autobrr and cross-seed talk to Riptide as they talk to
 //! qBittorrent. It listens on loopback only (`api_port` in provider.toml) and
-//! needs a sign-in with `api_password`; it does not start without one.
+//! needs a sign-in with `api_password`, of at least 16 characters; it does
+//! not start without one.
 //!
 //! A web page in a browser can reach a loopback port too, so a request whose
 //! `Host` is not this loopback address and port is refused (DNS rebinding),
@@ -32,6 +33,9 @@ const BODY: usize = 32 * 1024 * 1024;
 const HEAD: u64 = 64 * 1024;
 /// The most requests read at once; more are turned away.
 const CONNECTIONS: usize = 16;
+/// The shortest password the API starts with: five guesses every few
+/// minutes get nowhere near one this long.
+pub(crate) const PASSWORD_LENGTH: usize = 16;
 /// Failed sign-ins allowed before the API stops taking any for a while.
 const GUESSES: u32 = 5;
 /// How long sign-ins stay shut after too many failed: doubled each time,
