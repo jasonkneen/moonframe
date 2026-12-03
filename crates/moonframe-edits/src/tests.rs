@@ -118,3 +118,39 @@ fn an_agent_edits_through_the_mailbox_with_what_a_click_may() {
     let text = answer["result"]["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("V1 (video, Camera)"), "{text}");
 }
+
+#[test]
+fn never_overwrites_a_json_that_is_no_edit_or_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("settings.json");
+    std::fs::write(&settings, r#"{ "theme": "dark" }"#).unwrap();
+    let mut edits = fresh();
+    edits.handle(&json!({ "save": settings.to_str().unwrap() }), "app");
+    assert!(
+        edits.published()["error"]
+            .as_str()
+            .unwrap()
+            .contains("not an edit")
+    );
+    assert_eq!(
+        std::fs::read_to_string(&settings).unwrap(),
+        r#"{ "theme": "dark" }"#
+    );
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("link.json");
+        std::os::unix::fs::symlink(&settings, &link).unwrap();
+        edits.handle(&json!({ "save": link.to_str().unwrap() }), "app");
+        assert!(
+            edits.published()["error"]
+                .as_str()
+                .unwrap()
+                .contains("not a plain file")
+        );
+    }
+    // An edit already there is saved over.
+    let cut = dir.path().join("cut.json");
+    edits.handle(&json!({ "save": cut.to_str().unwrap() }), "app");
+    edits.handle(&json!({ "save": true }), "app");
+    assert_eq!(edits.published()["dirty"], false);
+}
