@@ -35,19 +35,7 @@ pub struct LoginFields {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Command {
-    /// Says what this backend is (`hello`) and where it stands.
-    Hello,
-    /// Signs in with a password, replacing any saved session.
-    Login {
-        fields: LoginFields,
-    },
-    /// Signs in again with the saved session, if there is one.
-    Restore,
-    /// Stops syncing; `forget` also signs the device out and drops its keys.
-    Logout {
-        #[serde(default)]
-        forget: bool,
-    },
+    // keep-sorted start
     /// One of the actions `hello` lists: `recover` unlocks message history
     /// with the account's recovery key.
     Action {
@@ -55,28 +43,46 @@ pub enum Command {
         #[serde(default)]
         fields: HashMap<String, String>,
     },
-    /// Shows a room: its history, its members, and marks it read.
-    Open {
-        room_id: String,
-    },
-    /// Loads a page of older messages for a room.
-    Older {
-        room_id: String,
-    },
-    Send {
-        room_id: String,
-        text: String,
+    /// Starts a direct chat; `request` comes back on its `opened`.
+    CreateDm {
+        user_ids: Vec<String>,
         #[serde(default)]
-        thread_root: Option<String>,
+        request: Option<String>,
+    },
+    CreateRoom {
+        name: String,
+        #[serde(default)]
+        private: bool,
     },
     Edit {
         room_id: String,
         event_id: String,
         text: String,
     },
-    Redact {
+    /// Says what this backend is (`hello`) and where it stands.
+    Hello,
+    Join {
         room_id: String,
-        event_id: String,
+    },
+    Leave {
+        room_id: String,
+    },
+    /// Signs in with a password, replacing any saved session.
+    Login {
+        fields: LoginFields,
+    },
+    /// Stops syncing; `forget` also signs the device out and drops its keys.
+    Logout {
+        #[serde(default)]
+        forget: bool,
+    },
+    /// Loads a page of older messages for a room.
+    Older {
+        room_id: String,
+    },
+    /// Shows a room: its history, its members, and marks it read.
+    Open {
+        room_id: String,
     },
     /// Adds `key` to a message, or takes it back when it is already there.
     React {
@@ -84,31 +90,27 @@ pub enum Command {
         event_id: String,
         key: String,
     },
-    Typing {
+    Redact {
         room_id: String,
-        typing: bool,
+        event_id: String,
     },
-    CreateRoom {
-        name: String,
+    /// Signs in again with the saved session, if there is one.
+    Restore,
+    Send {
+        room_id: String,
+        text: String,
         #[serde(default)]
-        private: bool,
-    },
-    /// Starts a direct chat; `request` comes back on its `opened`.
-    CreateDm {
-        user_ids: Vec<String>,
-        #[serde(default)]
-        request: Option<String>,
-    },
-    Join {
-        room_id: String,
-    },
-    Leave {
-        room_id: String,
+        thread_root: Option<String>,
     },
     SetTopic {
         room_id: String,
         topic: String,
     },
+    Typing {
+        room_id: String,
+        typing: bool,
+    },
+    // keep-sorted end
 }
 
 /// Reads one input line: a bare command, or one Moonframe wraps. `None`
