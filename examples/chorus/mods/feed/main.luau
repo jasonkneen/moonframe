@@ -79,13 +79,22 @@ type State = {
 	lightbox_pic: number?,
 }
 
--- Element ids allow only letters, digits, `-` and `_`; IRC channel ids such as
--- `#moonframe` carry other characters, so escape them as `_xx` hex.
+-- Element ids allow 1..64 of letters, digits, `-` and `_`; `chat-composer`
+-- appends `-emoji-search` (13 chars), so cap the prefix at 51.
 local function composer_id(cid: string): string
 	local safe = string.gsub(cid, "[^%w%-]", function(c: string): string
 		return string.format("_%02x", string.byte(c))
 	end)
-	return string.sub(`chorus-composer-{safe}`, 1, 64)
+	local full = `chorus-composer-{safe}`
+	if #full <= 51 then
+		return full
+	end
+	local hash = 5381
+	for i = 1, #cid do
+		hash = (hash * 33 + string.byte(cid, i)) % 4294967296
+	end
+	local tag = string.format("-%08x", hash)
+	return string.sub(full, 1, 51 - #tag) .. tag
 end
 
 local function send_provider(payload: any): { { to: string, msg: any } }

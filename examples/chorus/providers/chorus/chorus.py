@@ -162,7 +162,9 @@ class Runtime:
             return fallback if value is None else value
 
         saved_server = f"{saved['host']}:{saved.get('port', 6697)}" if saved.get("host") else ""
-        account = "" if msg.get("use_account") is False else pick("account", saved.get("account", ""))
+        use_account = msg.get("use_account")
+        account = "" if use_account is False else pick("account", saved.get("account", ""))
+        password = "" if use_account is False else (msg.get("password") or "")
         ok, err = self.irc.connect(
             server=pick("server", saved_server),
             port=msg.get("port") or None,
@@ -170,7 +172,7 @@ class Runtime:
             nick=pick("nick", saved.get("nick", "")),
             realname=pick("realname", saved.get("realname", "")),
             account=account,
-            password=msg.get("password") or "",
+            password=password,
             channels=pick("channels", saved.get("channels", [])),
         )
         if not ok:
@@ -393,6 +395,7 @@ class Runtime:
             )
             if ok:
                 self.clear_pending_replies()
+                self.irc.disconnect()
                 self.active_backend = "campfire"
                 self.active_modal = None
                 self.set_toast(f"Connected to ONCE Campfire ({self.campfire._server_name()})")
@@ -423,6 +426,8 @@ class Runtime:
             target = msg.get("backend")
             if target == "irc":
                 if self.irc.connected or self.irc.status == "reconnecting":
+                    if self.campfire.connected:
+                        self.campfire.disconnect(clear_saved=False)
                     self.active_backend = "irc"
                 elif self.irc.saved.get("account"):
                     # Passwords are never saved: ask for it again.
@@ -440,11 +445,13 @@ class Runtime:
                 return
             if target == "campfire":
                 if self.campfire.connected:
+                    self.irc.disconnect()
                     self.active_backend = "campfire"
                     self.set_toast(f"Switched to ONCE Campfire ({self.campfire._server_name()})")
                 elif self.campfire.status_dict().get("has_saved_session"):
                     ok, err = self.campfire.reconnect_saved()
                     if ok:
+                        self.irc.disconnect()
                         self.active_backend = "campfire"
                         self.set_toast(f"Reconnected to ONCE Campfire ({self.campfire._server_name()})")
                     else:

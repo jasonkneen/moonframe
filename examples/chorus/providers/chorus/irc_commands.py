@@ -11,6 +11,7 @@ LIST_REFRESH_SECONDS = 300
 
 # UI-only commands whose demo handlers work on any store shape.
 _SHARED = {
+    # keep-sorted start
     "activity_dismiss",
     "activity_jump",
     "activity_read",
@@ -29,6 +30,7 @@ _SHARED = {
     "set_drawer",
     "set_notifications",
     "toggle_star",
+    # keep-sorted end
 }
 
 SLASH_HELP = (
@@ -223,14 +225,19 @@ def run_slash(be, cid, text, rt):
     elif verb in ("msg", "query", "q") and args:
         body = rest[len(args[0]):].strip()
         if be.is_channel(args[0]):
-            send_text(be, ensure_channel(be.store, args[0], be.mapping)["id"], body, rt)
+            if body:
+                ch = ensure_channel(be.store, args[0], be.mapping, joined=False)
+                send_text(be, ch["id"], body, rt)
         elif verb == "msg" and body:
             ch = ensure_dm(be.store, args[0], be.mapping)
             send_text(be, ch["id"], body, rt)
         else:
             _open_dm(be, args[0], rt, body)
     elif verb == "notice" and len(args) >= 2:
-        target_cid = casefold(args[0], be.mapping) if be.is_channel(args[0]) else ensure_dm(be.store, args[0], be.mapping)["id"]
+        if be.is_channel(args[0]):
+            target_cid = ensure_channel(be.store, args[0], be.mapping, joined=False)["id"]
+        else:
+            target_cid = ensure_dm(be.store, args[0], be.mapping)["id"]
         send_text(be, target_cid, rest[len(args[0]):].strip(), rt, notice=True)
     elif verb == "nick" and args and _require_online(be, rt):
         be.conn.send("NICK", args[0])
@@ -259,6 +266,7 @@ def run_slash(be, cid, text, rt):
 
 
 _COMMANDS = {
+    # keep-sorted start
     "close_dm": _close_dm,
     "confirm_picker": _picker,
     "create_channel": _create_channel,
@@ -273,4 +281,5 @@ _COMMANDS = {
     "set_view": _set_view,
     "toggle_reaction": _toggle_reaction,
     "update_topic": _update_topic,
+    # keep-sorted end
 }

@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import irc_backend
 from chorus import Runtime
 from irc_backend import parse_server, split_channels
+from irc_client import MAX_RX_LINE_BYTES
 from irc_protocol import (
     MAX_LINE_BYTES,
     apply_isupport,
@@ -384,6 +385,86 @@ class TestIrcRuntime(IrcHarness, unittest.TestCase):
         self.rt.handle_message({"cmd": "connect_irc", "server": "127.0.0.1:1", "tls": False, "nick": "fabien"})
         self.assertTrue(pump(self.rt, lambda: self.rt.active_backend == "demo" and self.rt.active_modal == "irc"))
         self.assertIn("127.0.0.1:1", self.snap()["irc"]["error"])
+
+    def test_disabled_account_sign_in_drops_password(self):
+        self.connect(use_account=False, account="chorus", password="hunter2")
+        self.assertTrue(pump(self.rt, lambda: self.rt.irc.status == "online"), self.server_log())
+        self.assertIsNone(self.rt.irc.config.password)
+        self.assertIsNone(self.rt.irc.config.sasl_password)
+        self.assertFalse(any("PASS" in ln or "hunter2" in ln for ln in self.state.lines_from_clients))
+
+    def test_oversized_line_without_newline_closes_connection(self):
+        self.connect_and_join()
+        for c in self.state.real_clients():
+            with c.lock:
+                c.wfile.write(b"A" * (MAX_RX_LINE_BYTES + 1024))
+                c.wfile.flush()
+        self.assertTrue(pump(self.rt, lambda: "oversized line" in self.server_log()))
+
+    def test_nick_change_onto_existing_dm_preserves_both_histories(self):
+        self.connect_and_join()
+        self.state.bot_line("maya", "PRIVMSG fabien :first from maya")
+        self.assertTrue(pump(self.rt, lambda: "first from maya" in self.bodies("@maya")))
+        self.state.add_bot("kenji", ["#chorus"])
+        self.state.bot_line("kenji", "PRIVMSG fabien :hello from kenji")
+        self.assertTrue(pump(self.rt, lambda: "hello from kenji" in self.bodies("@kenji")))
+        self.state.quit(self.state.bot("maya"), "bye")
+        self.assertTrue(pump(self.rt, lambda: "maya" not in self.channel_members()))
+        self.state.bot_line("kenji", "NICK maya")
+        self.assertTrue(pump(self.rt, lambda: "@kenji" not in self.rt.irc.store["channels"]))
+        self.assertIn("first from maya", self.bodies("@maya"))
+        self.assertIn("hello from kenji", self.bodies("@maya"))
+
+    def test_channel_browser_recovers_after_drop_mid_list(self):
+        self.state.add_bot("kenji", ["#rust"])
+        self.connect_and_join()
+        self.rt.irc.listing = True
+        self.state.drop_clients()
+        self.assertTrue(pump(self.rt, lambda: self.rt.irc.status != "online"))
+        self.assertFalse(self.rt.irc.listing)
+        self.assertTrue(pump(self.rt, lambda: self.rt.irc.status == "online", timeout=8))
+        self.rt.handle_message({"cmd": "set_view", "view": "browser"})
+        self.assertTrue(pump(self.rt, lambda: "rust" in {c["name"] for c in self.snap()["browser_channels"]}))
+
+    def test_parting_last_channel_does_not_rejoin_or_resave_it(self):
+        self.connect_and_join()
+        self.rt.handle_message({"cmd": "send_message", "text": "/part"})
+        self.assertTrue(pump(self.rt, lambda: not self.rt.irc.store["channels"]["#chorus"]["joined"]))
+        with open(os.path.join(self.tmp.name, "irc.json"), encoding="utf-8") as fh:
+            saved = json.load(fh)
+        self.assertEqual(saved["channels"], [])
+        self.state.drop_clients()
+        self.assertTrue(pump(self.rt, lambda: self.rt.irc.status != "online"))
+        self.assertTrue(pump(self.rt, lambda: self.rt.irc.status == "online", timeout=8))
+        time.sleep(0.2)
+        self.rt.step()
+        self.assertFalse(self.rt.irc.store["channels"]["#chorus"]["joined"])
+
+    def test_msg_to_unjoined_channel_still_allows_join(self):
+        self.state.add_bot("kenji", ["#other"])
+        self.connect_and_join()
+        self.rt.handle_message({"cmd": "send_message", "text": "/msg #other hi outside"})
+        self.assertTrue(pump(self.rt, self.bot_saw("kenji", "PRIVMSG #other :hi outside")))
+        self.assertFalse(self.rt.irc.store["channels"]["#other"]["joined"])
+        self.assertNotIn("#other", [c["id"] for c in self.snap()["channels"]])
+        self.rt.handle_message({"cmd": "send_message", "text": "/join #other"})
+        self.assertTrue(pump(self.rt, lambda: self.snap()["channel_id"] == "#other" and "kenji" in self.channel_members()))
+
+    def test_switching_to_campfire_disconnects_irc(self):
+        self.connect_and_join()
+        self.rt.campfire.connect = lambda **kw: (setattr(self.rt.campfire, "connected", True) or True, None)
+        self.rt.campfire._server_name = lambda: "test"
+        self.rt.handle_message({"cmd": "connect_campfire", "url": "https://campfire.example"})
+        self.assertEqual(self.rt.active_backend, "campfire")
+        self.assertFalse(self.rt.irc.connected)
+        self.assertEqual(self.rt.irc.status, "offline")
+
+        self.connect_and_join()
+        self.rt.campfire.connected = True
+        self.rt.handle_message({"cmd": "switch_backend", "backend": "campfire"})
+        self.assertEqual(self.rt.active_backend, "campfire")
+        self.assertFalse(self.rt.irc.connected)
+        self.assertEqual(self.rt.irc.status, "offline")
 
 
 for _name in PROFILES:

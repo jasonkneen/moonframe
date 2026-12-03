@@ -154,7 +154,7 @@ def channel_display(name):
     return name[1:] if name.startswith("#") and len(name) > 1 else name
 
 
-def ensure_channel(store, name, mapping):
+def ensure_channel(store, name, mapping, joined=True):
     cid = casefold(name, mapping)
     ch = store["channels"].get(cid)
     if ch is None:
@@ -165,7 +165,7 @@ def ensure_channel(store, name, mapping):
             "kind": "public",
             "topic": "",
             "description": "",
-            "joined": True,
+            "joined": bool(joined),
             "is_dm": False,
             "starred": False,
             "unread": False,
@@ -214,6 +214,12 @@ def ensure_dm(store, nick, mapping):
     return ch
 
 
+def _entry_order(entry):
+    eid = str(entry.get("id") or "")
+    seq = int(eid[1:]) if len(eid) > 1 and eid[1:].isdigit() else 0
+    return (int(entry.get("ts") or 0), seq)
+
+
 def rename_dm(store, old_nick, new_nick, mapping):
     old_id, new_id = dm_id(old_nick, mapping), dm_id(new_nick, mapping)
     ch = store["channels"].get(old_id)
@@ -222,12 +228,32 @@ def rename_dm(store, old_nick, new_nick, mapping):
             ch["name"] = ch["_target"] = new_nick
         return
     store["channels"].pop(old_id)
-    ch.update({"id": new_id, "name": new_nick, "_target": new_nick, "member_id": casefold(new_nick, mapping)})
-    ch["topic"] = f"Private conversation with {new_nick}"
-    store["channels"][new_id] = ch
-    store["messages"][new_id] = store["messages"].pop(old_id, [])
+    old_msgs = store["messages"].pop(old_id, [])
+    existing = store["channels"].get(new_id)
+    if existing is not None:
+        existing["name"] = existing["_target"] = new_nick
+        existing["member_id"] = casefold(new_nick, mapping)
+        existing["topic"] = f"Private conversation with {new_nick}"
+        existing["unread"] = bool(existing.get("unread") or ch.get("unread"))
+        existing["mentions"] = int(existing.get("mentions", 0)) + int(ch.get("mentions", 0))
+        existing["starred"] = bool(existing.get("starred") or ch.get("starred"))
+        merged = sorted(store["messages"].get(new_id, []) + old_msgs, key=_entry_order)
+        if len(merged) > HISTORY_LIMIT:
+            del merged[: len(merged) - HISTORY_LIMIT]
+        store["messages"][new_id] = merged
+    else:
+        ch.update({"id": new_id, "name": new_nick, "_target": new_nick, "member_id": casefold(new_nick, mapping)})
+        ch["topic"] = f"Private conversation with {new_nick}"
+        store["channels"][new_id] = ch
+        store["messages"][new_id] = old_msgs
+    for item in store.get("activity") or []:
+        if item.get("channel_id") == old_id:
+            item["channel_id"] = new_id
     if store.get("channel_id") == old_id:
         store["channel_id"] = new_id
+    if store.get("channel_id") == new_id:
+        store["channels"][new_id]["unread"] = False
+        store["channels"][new_id]["mentions"] = 0
 
 
 def target_of(store, cid):
@@ -269,8 +295,8 @@ def add_message(store, cid, author_id, body, tags=None, mentioned=False, notice=
 
 
 def add_system(store, cid, kind, parts, tags=None):
-    _date, time_label, _ts = stamp((tags or {}).get("time"))
-    return _append(store, cid, {"id": next_id(store, "s"), "entry": "system", "kind": kind, "time": time_label, "parts": parts})
+    _date, time_label, ts = stamp((tags or {}).get("time"))
+    return _append(store, cid, {"id": next_id(store, "s"), "entry": "system", "kind": kind, "ts": ts, "time": time_label, "parts": parts})
 
 
 def mark_activity(store, cid, active):

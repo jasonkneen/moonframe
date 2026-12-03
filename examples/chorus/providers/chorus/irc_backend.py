@@ -120,7 +120,7 @@ class IrcBackend:
             "nick": self.nick or saved.get("nick", ""),
             "realname": cfg.realname if cfg else saved.get("realname", ""),
             "account": (cfg.sasl_account if cfg else saved.get("account")) or "",
-            "channels": ", ".join(self.autojoin or saved.get("channels", [])),
+            "channels": ", ".join(self.autojoin if cfg else saved.get("channels", [])),
             "sasl": bool(self.conn and self.conn.sasl_ok),
             "caps": sorted(self.conn.caps) if self.conn else [],
             "has_saved_session": bool(saved.get("host") and saved.get("nick")),
@@ -159,7 +159,7 @@ class IrcBackend:
             "nick": cfg.nick,
             "realname": cfg.realname,
             "account": cfg.sasl_account or "",
-            "channels": self.joined_channel_names() or self.autojoin,
+            "channels": list(self.autojoin),
         }
         try:
             os.makedirs(os.path.dirname(self.config_path), exist_ok=True)
@@ -186,6 +186,17 @@ class IrcBackend:
             if ch.get("joined") and not ch.get("is_dm") and ch.get("_target") and not ch.get("_listed")
         ]
 
+    def remember_channel(self, name):
+        folded = casefold(name, self.mapping)
+        for i, existing in enumerate(self.autojoin):
+            if casefold(existing, self.mapping) == folded:
+                self.autojoin[i] = name
+                return
+        self.autojoin.append(name)
+
+    def forget_channel(self, cid):
+        self.autojoin = [name for name in self.autojoin if casefold(name, self.mapping) != cid]
+
     # -- lifecycle ----------------------------------------------------------------------------------
 
     def connect(self, server, nick, port=None, tls=True, realname="", account="", password="", channels=""):
@@ -197,7 +208,7 @@ class IrcBackend:
             return False, "Enter a nickname without spaces that starts with a letter"
         if account and not password:
             return False, "Enter the password for your account, or leave the account empty"
-        if password and not tls and host not in LOOPBACK_HOSTS:
+        if password and not tls and host.lower() not in LOOPBACK_HOSTS:
             return False, "Signing in needs TLS: turn TLS on (usually port 6697), or leave the account and password empty"
         self.disconnect()
         self.config = IrcConfig(
@@ -249,6 +260,10 @@ class IrcBackend:
         self.connected = False
         self.status = "offline"
         self._reconnect_at = 0.0
+        self.listing = False
+        self.list_fetched_at = 0.0
+        self.names_pending = {}
+        self.pending_focus = None
         self.typing_expires = {}
         self.store["typing"] = {}
         if forget:
@@ -270,7 +285,7 @@ class IrcBackend:
             warning = f"{self.network} does not offer SASL, so Chorus did not send your password"
             add_system(self.store, SERVER_BUFFER, "info", [{"text": warning, "strong": True}])
             rt.set_toast(warning, "muted", seconds=8.0)
-        wanted = self.joined_channel_names() or self.autojoin
+        wanted = list(self.autojoin)
         for i in range(0, len(wanted), 4):
             self.conn.send("JOIN", ",".join(wanted[i:i + 4]))
         if wanted and self.store.get("channel_id") == SERVER_BUFFER:
@@ -283,6 +298,10 @@ class IrcBackend:
         self.save()
 
     def on_lost(self, reason, rt):
+        self.listing = False
+        self.list_fetched_at = 0.0
+        self.names_pending = {}
+        self.pending_focus = None
         for ch in self.store["channels"].values():
             ch["_members"] = {}
             ch["member_count"] = 0

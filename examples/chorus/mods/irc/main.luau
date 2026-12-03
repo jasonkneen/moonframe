@@ -64,7 +64,7 @@ end
 
 -- Fields left nil were never edited: the provider fills them from the saved network.
 local function submit(state: State): (State, { { to: string, msg: any } }?)
-	local password = state.password
+	local password = if state.use_account == false then "" else state.password
 	state.password = ""
 	return state,
 		send_provider({
@@ -179,8 +179,6 @@ return mod<<State>> {
 		if msg == "close" then
 			state.password = ""
 			return state, send_provider({ cmd = "close_modal" })
-		elseif msg == "toggle-tls" then
-			state.tls = not (if state.tls ~= nil then state.tls else true)
 		elseif msg == "submit" then
 			return submit(state)
 		elseif type(msg) == "table" then
@@ -191,8 +189,13 @@ return mod<<State>> {
 						state.tls = p.tls
 					end
 				end
+			elseif msg.toggle_tls ~= nil then
+				state.tls = msg.toggle_tls == true
 			elseif msg.toggle_account ~= nil then
 				state.use_account = msg.toggle_account == true
+				if not state.use_account then
+					state.password = ""
+				end
 			elseif type(msg.msg) == "string" then
 				-- Inputs send `{ msg = change, value }`; Enter sends `submit:<change>`.
 				local name = msg.msg
@@ -258,7 +261,7 @@ return mod<<State>> {
 						align = "center",
 						gap = "small",
 						ui.text { "TLS", size = "small", tone = "muted" },
-						switch { on = f.tls, msg = "toggle-tls" },
+						switch { on = f.tls, msg = { toggle_tls = not f.tls } },
 					},
 				},
 				ui.row {
@@ -272,7 +275,7 @@ return mod<<State>> {
 					ui.column {
 						gap = "none",
 						ui.text { "Sign in to an account", size = "small", weight = "medium" },
-						ui.text { "With SASL; the password is never sent otherwise", size = "small", tone = "muted" },
+						ui.text { "With SASL over TLS; the password is never sent otherwise", size = "small", tone = "muted" },
 					},
 					switch { on = f.use_account, msg = { toggle_account = not f.use_account } },
 				},

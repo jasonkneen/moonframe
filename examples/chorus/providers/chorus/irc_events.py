@@ -98,6 +98,7 @@ def _join(be, msg, rt):
         add_system(be.store, cid, "join", [{"text": "You joined", "muted": True}, {"tag": name, "tone": "accent"}], msg.tags)
         if be.pending_focus == cid or be.store.get("channel_id") == SERVER_BUFFER:
             _focus(be, cid)
+        be.remember_channel(name)
         be.save()
         return
     member = _who(be, msg)
@@ -128,6 +129,7 @@ def _leave_channel(be, cid):
     if be.store.get("channel_id") == cid:
         fallback = next((c["id"] for c in be.store["channels"].values() if c.get("joined") and c["id"] != cid), SERVER_BUFFER)
         be.store["channel_id"] = fallback
+    be.forget_channel(cid)
     be.save()
 
 
@@ -233,9 +235,7 @@ def _privmsg(be, msg, rt):
         body = f"_{body.strip()}_"
     from_self = _is_self(be, msg.nick)
     if be.is_channel(target):
-        cid = casefold(target, be.mapping)
-        if cid not in be.store["channels"]:
-            ensure_channel(be.store, target, be.mapping)["joined"] = False
+        cid = ensure_channel(be.store, target, be.mapping, joined=False)["id"]
         label = target
     else:
         peer = target if from_self else msg.nick
@@ -400,6 +400,8 @@ def _numeric(be, msg, rt):
         be.listing = False
         be.list_fetched_at = time.time()
         return
+    if code == "263" and be.listing:
+        be.listing = False
     if code in ("372", "375"):
         _server_line(be, strip_formatting(msg.trailing), mono=True)
         return
@@ -451,6 +453,7 @@ def _list_entry(be, args):
 
 
 _HANDLERS = {
+    # keep-sorted start
     "AWAY": _away,
     "CHGHOST": _chghost,
     "INVITE": _invite,
@@ -464,4 +467,5 @@ _HANDLERS = {
     "QUIT": _quit,
     "TAGMSG": _tagmsg,
     "TOPIC": _topic,
+    # keep-sorted end
 }

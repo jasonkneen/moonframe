@@ -28,6 +28,7 @@ from irc_protocol import (
 
 # Capabilities Chorus understands; requested only when the server offers them.
 WANTED_CAPS = (
+    # keep-sorted start
     "away-notify",
     "chghost",
     "echo-message",
@@ -36,13 +37,18 @@ WANTED_CAPS = (
     "multi-prefix",
     "server-time",
     "userhost-in-names",
+    # keep-sorted end
 )
 VERSION_REPLY = "Chorus (Moonframe) IRC backend"
+# IRC lines are <= 512 bytes plus up to 8 KiB of IRCv3 tags; close on anything bigger.
+MAX_RX_LINE_BYTES = 16384
 
 _FATAL_BEFORE_WELCOME = {
+    # keep-sorted start
     "432": "Nickname {} is not allowed on this server",
     "464": "The server rejected the password",
     "465": "You are banned from this server",
+    # keep-sorted end
 }
 _NICK_TAKEN = {"433", "436", "437"}
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -86,7 +92,7 @@ class IrcConfig:
     @property
     def private_link(self):
         """TLS, or a server on this machine (a local bouncer): safe for credentials."""
-        return self.tls or self.host in LOOPBACK_HOSTS
+        return self.tls or self.host.lower() in LOOPBACK_HOSTS
 
     @property
     def wants_sasl(self):
@@ -250,14 +256,26 @@ class IrcConnection:
                 if self.registered:
                     self._flush_queue()
                 try:
-                    chunk = self._sock.recv(65536)
+                    chunk = self._sock.recv(MAX_RX_LINE_BYTES)
                     if not chunk:
                         break
                     buf += chunk
+                except (socket.timeout, ssl.SSLWantReadError):
+                    pass
+                oversized = False
+                while b"\n" in buf:
+                    raw, buf = buf.split(b"\n", 1)
+                    if len(raw) > MAX_RX_LINE_BYTES:
+                        oversized = True
+                        break
                     last_rx = time.time()
                     pinged = False
-                except (socket.timeout, ssl.SSLWantReadError):
-                    chunk = None
+                    msg = parse_line(decode_line(raw.rstrip(b"\r")))
+                    if msg is not None and self._handle(msg) is False:
+                        return
+                if oversized or len(buf) > MAX_RX_LINE_BYTES:
+                    reason = "Server sent an oversized line"
+                    break
                 now = time.time()
                 if not self.registered and now - started > self.register_timeout:
                     self._emit("failed", "Timed out waiting for the server to accept the connection")
@@ -268,11 +286,6 @@ class IrcConnection:
                 if self.registered and now - last_rx > self.ping_timeout:
                     reason = "Ping timeout"
                     break
-                while b"\n" in buf:
-                    raw, buf = buf.split(b"\n", 1)
-                    msg = parse_line(decode_line(raw.rstrip(b"\r")))
-                    if msg is not None and self._handle(msg) is False:
-                        return
             else:
                 reason = None
         except (OSError, ssl.SSLError) as exc:
