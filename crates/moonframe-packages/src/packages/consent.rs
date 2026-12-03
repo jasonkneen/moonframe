@@ -77,7 +77,13 @@ pub(super) fn choose(
     Ok(())
 }
 
-/// Asks in the terminal, a provider at a time; Enter allows.
+/// Whether a typed answer allows: `y` or `yes`, nothing else.
+fn allows(answer: &str) -> bool {
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+/// Asks in the terminal, a provider at a time; only `y` allows, so Enter
+/// alone declines, as the question about a package's code does.
 pub(super) fn ask_in_terminal() -> impl FnMut(&str, &str, &str) -> Result<bool, String> {
     let mut last = String::new();
     move |provider, capability, what| {
@@ -94,17 +100,14 @@ pub(super) fn ask_in_terminal() -> impl FnMut(&str, &str, &str) -> Result<bool, 
             super::printable(capability),
             super::printable(what)
         );
-        print!("  Allow it? [Y/n] ");
+        print!("  Allow it? [y/N] ");
         let _ = io::stdout().flush();
         let mut answer = String::new();
         io::stdin()
             .lock()
             .read_line(&mut answer)
             .map_err(|error| error.to_string())?;
-        Ok(!matches!(
-            answer.trim().to_ascii_lowercase().as_str(),
-            "n" | "no"
-        ))
+        Ok(allows(&answer))
     }
 }
 
@@ -328,6 +331,20 @@ mod tests {
             "acme.entities".to_owned(),
             "calls the app's `acme.entities`".to_owned()
         )])]);
+    }
+
+    #[test]
+    fn only_yes_allows_and_enter_declines() {
+        for (typed, allowed) in [
+            ("y\n", true),
+            ("Yes\n", true),
+            ("\n", false),
+            ("", false),
+            ("n\n", false),
+            ("sure\n", false),
+        ] {
+            assert_eq!(allows(typed), allowed, "{typed:?}");
+        }
     }
 
     #[test]

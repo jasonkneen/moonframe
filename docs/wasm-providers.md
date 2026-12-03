@@ -1067,7 +1067,7 @@ it:
 ```text
 chat-zulip asks to use:
   http: web requests to api.zulip.com, and hosts the mod signin grants it (a server you sign in to)
-  Allow it? [Y/n]
+  Allow it? [y/N]
 ```
 
 The answers are kept in `capabilities.toml` in the folder the package went
