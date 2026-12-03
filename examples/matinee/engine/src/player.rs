@@ -315,29 +315,37 @@ struct Routes {
     subtitles: Option<usize>,
 }
 
-impl Routes {
-    fn decoders(&self) -> impl Iterator<Item = &SyncSender<Item>> {
-        std::iter::once(&self.video.1).chain(self.audio.as_ref().map(|(_, sender)| sender))
-    }
-}
-
 /// Hands `item` to a decoder, waiting while it is full, but never past a
 /// stop, nor (for a packet, which a seek makes stale) past a seek.
-fn send(sender: &SyncSender<Item>, mut item: Item, shared: &Shared) {
+/// Whether the decoder has it.
+fn send(sender: &SyncSender<Item>, mut item: Item, shared: &Shared) -> bool {
     let packet = matches!(item, Item::Packet(..));
     loop {
         match sender.try_send(item) {
-            Ok(()) | Err(mpsc::TrySendError::Disconnected(_)) => return,
+            Ok(()) => return true,
+            Err(mpsc::TrySendError::Disconnected(_)) => return false,
             Err(mpsc::TrySendError::Full(back)) => {
                 if shared.stop.load(Ordering::Acquire)
                     || (packet && shared.seek_pending.load(Ordering::Acquire))
                 {
-                    return;
+                    return false;
                 }
                 item = back;
                 thread::sleep(Duration::from_millis(2));
             },
         }
+    }
+}
+
+/// `send` to the sound decoder, counting what is on its way to it: only
+/// what it will receive, so a packet a seek drops is never counted.
+fn send_audio(sender: &SyncSender<Item>, item: Item, shared: &Shared) {
+    let flush = matches!(item, Item::Flush { .. });
+    if !flush {
+        shared.audio_waiting.fetch_add(1, Ordering::AcqRel);
+    }
+    if !send(sender, item, shared) && !flush {
+        shared.audio_waiting.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -361,8 +369,9 @@ fn read(
             shared.clock.jump(at);
             ended = false;
             audio_done = false;
-            for sender in routes.decoders() {
-                send(sender, Item::Flush { generation, at }, shared);
+            send(&routes.video.1, Item::Flush { generation, at }, shared);
+            if let Some((_, sender)) = &routes.audio {
+                send_audio(sender, Item::Flush { generation, at }, shared);
             }
         }
         if ended {
@@ -392,8 +401,7 @@ fn read(
                             && !shared.clock.is_paused()
                         {
                             audio_done = true;
-                            shared.audio_waiting.fetch_add(1, Ordering::AcqRel);
-                            send(sender, Item::End(generation), shared);
+                            send_audio(sender, Item::End(generation), shared);
                         }
                         if shared.stop.load(Ordering::Acquire)
                             || shared.seek_pending.load(Ordering::Acquire)
@@ -406,8 +414,7 @@ fn read(
                     && stream == *index
                 {
                     audio_done = false;
-                    shared.audio_waiting.fetch_add(1, Ordering::AcqRel);
-                    send(sender, Item::Packet(packet, generation), shared);
+                    send_audio(sender, Item::Packet(packet, generation), shared);
                 } else if routes.subtitles == Some(stream)
                     && let Some(subtitles) = lock(&shared.subtitles).as_mut()
                 {
@@ -416,8 +423,9 @@ fn read(
             },
             Err(ffmpeg::Error::Eof) => {
                 ended = true;
-                for sender in routes.decoders() {
-                    send(sender, Item::End(generation), shared);
+                send(&routes.video.1, Item::End(generation), shared);
+                if let Some((_, sender)) = &routes.audio {
+                    send_audio(sender, Item::End(generation), shared);
                 }
             },
             Err(error) => {

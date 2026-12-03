@@ -73,6 +73,19 @@ local function sign_in(state: State, library: any)
 			tone = "warning",
 			size = "small",
 		},
+		library.sign_in and library.sign_in.insecure and ui.column {
+			class = "quick-connect",
+			ui.text {
+				`{library.sign_in.insecure} answers only over plain HTTP, without HTTPS. Signing in there sends your password and then your token unencrypted: anyone on this network could read them.`,
+				tone = "warning",
+				wrap = true,
+			},
+			ui.row {
+				gap = "small",
+				ui.button { "Sign In over HTTP", msg = "allow-http", variant = "primary" },
+				ui.button { "Cancel", msg = "cancel", variant = "ghost" },
+			},
+		},
 		error and ui.text { error, tone = "danger" },
 		ui.row {
 			gap = "small",
@@ -245,6 +258,8 @@ return mod<<State>> {
 			return state, to_library({ quick_connect = state.address })
 		elseif msg == "discover" or msg == "cancel" or msg == "back" or msg == "refresh" then
 			return state, to_library(msg)
+		elseif msg == "allow-http" then
+			return state, to_library({ allow_http = true })
 		elseif msg == "sign-out" then
 			return state, to_library("sign-out")
 		elseif msg == "wall-next" or msg == "wall-previous" then

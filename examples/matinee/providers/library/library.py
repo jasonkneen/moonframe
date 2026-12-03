@@ -497,17 +497,17 @@ def prefetch_pages():
     log.line(f"prefetched {min(len(wanted), PREFETCH)} pages in {time.monotonic() - began:.1f}s")
 
 
-def sign_in(address, user, password):
+def sign_in(address, user, password, allow_http=False):
     if not address.strip() or not user.strip():
         raise jellyfin.Error("type the server's address and your user name")
-    server, info = jellyfin.reach(address, kept["device"])
+    server, info = jellyfin.reach(address, kept["device"], allow_http)
     log.line(f"signing in to {server.address} as {user!r}")
     name = server.sign_in(user, password)
     remember_server(server, info, name)
 
 
-def quick_connect(address):
-    server, info = jellyfin.reach(address, kept["device"])
+def quick_connect(address, allow_http=False):
+    server, info = jellyfin.reach(address, kept["device"], allow_http)
     log.line(f"quick connect with {server.address}")
     code, secret = server.quick_connect()
     with lock:
@@ -526,12 +526,16 @@ def quick_connect(address):
             return True
 
 
-def quick_connect_then(address):
+def quick_connect_then(address, allow_http=False):
     try:
-        if not quick_connect(address):
+        if not quick_connect(address, allow_http):
             return
         log.line("quick connect: signed in")
         refresh_home()
+    except jellyfin.Insecure as error:
+        log.line(f"quick connect: {error}; asking before signing in over it")
+        with lock:
+            state["sign_in"] = {"address": address, "insecure": error.address, "via": "quick_connect"}
     except Exception as error:  # noqa: BLE001 - shown, never lost with the thread
         text = str(error) if isinstance(error, jellyfin.Error) else f"something went wrong: {error!r}"
         log.line(f"quick connect failed: {text}")
@@ -540,6 +544,11 @@ def quick_connect_then(address):
         with lock:
             state["sign_in"] = {"address": address, "error": text}
     publish()
+
+
+# A sign-in waiting for the user to accept plain HTTP: address, user and
+# password, in memory only.
+pending_sign_in = {}
 
 
 def forget(gone):
@@ -578,6 +587,7 @@ def obey(message):
     elif message == "sign-out":
         forget(list(servers))
     elif message == "cancel":
+        pending_sign_in.clear()
         with lock:
             state["sign_in"] = None
     elif isinstance(message, dict):
@@ -586,8 +596,24 @@ def obey(message):
             with lock:
                 state["sign_in"] = {"address": c.get("address"), "busy": True}
             publish()
-            sign_in(c.get("address", ""), c.get("user", ""), c.get("password", ""))
+            # Kept in memory only, never published: a sign-in the user then
+            # agrees to send over plain HTTP doesn't ask for it again.
+            pending_sign_in.update(address=c.get("address", ""), user=c.get("user", ""), password=c.get("password", ""))
+            sign_in(pending_sign_in["address"], pending_sign_in["user"], pending_sign_in["password"])
+            pending_sign_in.clear()
             refresh_home()
+        elif message.get("allow_http") and (state["sign_in"] or {}).get("via") == "connect" and pending_sign_in:
+            with lock:
+                state["sign_in"] = {"address": pending_sign_in["address"], "busy": True}
+            publish()
+            try:
+                sign_in(pending_sign_in["address"], pending_sign_in["user"], pending_sign_in["password"], allow_http=True)
+            finally:
+                pending_sign_in.clear()
+            refresh_home()
+        elif message.get("allow_http") and (state["sign_in"] or {}).get("via") == "quick_connect":
+            address = state["sign_in"]["address"]
+            threading.Thread(target=quick_connect_then, args=(address, True), daemon=True).start()
         elif "quick_connect" in message and (state["sign_in"] or {}).get("code"):
             log.line("quick connect: a code is already showing")
         elif "quick_connect" in message:
@@ -635,7 +661,12 @@ def work(messages):
         log.line(f"message {json.dumps(log.redact(message))}")
         try:
             obey(message)
+        except jellyfin.Insecure as error:
+            log.line(f"{error}; asking before signing in over it")
+            with lock:
+                state["sign_in"] = {"address": (state["sign_in"] or {}).get("address"), "insecure": error.address, "via": "connect"}
         except Exception as error:  # noqa: BLE001 - never exit on a bad answer
+            pending_sign_in.clear()
             text = str(error) if isinstance(error, jellyfin.Error) else f"something went wrong: {error!r}"
             log.line(f"message failed: {text}")
             if not isinstance(error, jellyfin.Error):

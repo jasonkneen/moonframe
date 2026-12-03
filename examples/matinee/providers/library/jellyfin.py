@@ -24,6 +24,15 @@ class Error(Exception):
     pass
 
 
+class Insecure(Error):
+    """The server answers only over plain HTTP, and the user hasn't said
+    to sign in that way: `address` is where it answers."""
+
+    def __init__(self, address):
+        super().__init__(f"{address} answers only over plain HTTP")
+        self.address = address
+
+
 def address_of(text):
     """`host`, `host:port` or a full address, as `http://host:8096`."""
     text = text.strip().rstrip("/")
@@ -44,16 +53,21 @@ def candidates(text):
         return [address_of(text)]
     parts = urllib.parse.urlsplit("//" + text)
     host, port, path = parts.hostname or "", parts.port, parts.path
+    # An IPv6 address keeps its brackets in an address.
+    if ":" in host:
+        host = f"[{host}]"
     if port:
         return [f"https://{host}:{port}{path}", f"http://{host}:{port}{path}"]
     return [f"https://{host}:8920{path}", f"https://{host}{path}", f"http://{host}:8096{path}"]
 
 
-def reach(text, device):
+def reach(text, device, allow_http=False):
     """The first of `candidates(text)` that answers as Jellyfin, and what it
     says of itself: a password then crosses HTTPS whenever the server
-    offers it."""
+    offers it. Plain HTTP only when the user typed `http://` or said to
+    (`allow_http`); else `Insecure`, for the app to ask."""
     failure = None
+    explicit = text.strip().lower().startswith("http://")
     for address in candidates(text):
         server = Server(address, device, timeout=4)
         try:
@@ -64,6 +78,8 @@ def reach(text, device):
         server.timeout = TIMEOUT
         server.forget_connection()
         if not address.startswith("https://"):
+            if not (explicit or allow_http):
+                raise Insecure(address)
             log.line(f"{address} answers only over plain HTTP: the password and token cross the network unencrypted")
         return server, info
     raise failure or Error(f"can't reach {text}")
