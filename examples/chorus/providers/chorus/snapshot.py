@@ -245,10 +245,37 @@ def build_search(store):
     return {"query": query, "tokens": tokens, "sort": sort, "results": results[:30], "total": len(results)}
 
 
-def build_member_groups(store):
+# The most members a snapshot lists: a server's whole organization can be
+# thousands, past what one publish may carry (10,000 values, 1 MiB).
+MAX_MEMBERS = 300
+
+
+def shown_members(store):
+    """You first, then the people picked in the picker (`member_keep`), then
+    those matching what it or an @mention searches (`member_query`), then the
+    others online, then the rest, at most MAX_MEMBERS: anyone can be found,
+    and stays listed once picked, however large the server."""
+    self_id = store.get("self_id")
+    query = str(store.get("member_query") or "").strip().lower()
+    keep = set(store.get("member_keep") or [])
+
+    def matches(m):
+        return bool(query) and (query in str(m.get("name", "")).lower() or query in str(m.get("handle", "")).lower())
+
+    members = list(store["members"].values())
+    members.sort(key=lambda m: (
+        m.get("id") != self_id,
+        m.get("id") not in keep,
+        not matches(m),
+        m.get("status") in ("offline", "invisible"),
+    ))
+    return members[:MAX_MEMBERS]
+
+
+def build_member_groups(store, members=None):
     groups_map = {}
     order = ["Online", "Design", "Engineering", "Offline"]
-    for m in store["members"].values():
+    for m in store["members"].values() if members is None else members:
         g = m.get("group") or ("Offline" if m.get("status") in ("offline", "invisible") else "Online")
         groups_map.setdefault(g, []).append(m)
     groups = []
@@ -351,7 +378,7 @@ def build_huddle(store):
     }
 
 
-def out(store, typing_phase, campfire_status=None):
+def out(store, typing_phase, campfire_status=None, backends=None, outbox=None):
     wid = store.get("workspace_id", "hq")
     cid = active_channel_id(store)
     ch = store["channels"].get(cid) if cid else {
@@ -462,6 +489,10 @@ def out(store, typing_phase, campfire_status=None):
         "backend": backend,
         "capabilities": caps,
         "campfire": campfire_status or {"connected": False, "url": "", "email": "", "error": None, "live_ws": False},
+        # Plugged-in backends (../../BACKENDS.md), and the commands waiting for
+        # the `backends` mod to relay to them.
+        "backends": backends or [],
+        "outbox": outbox or {"epoch": "", "items": []},
         "demo_mode": bool(store.get("demo_mode", True)),
         "view": store.get("view", "feed"),
         "drawer": store.get("drawer"),
@@ -483,8 +514,8 @@ def out(store, typing_phase, campfire_status=None):
         "thread": thread_data,
         "pinned": pinned,
         "files": active_ch.get("files", []),
-        "members": list(store["members"].values()),
-        "member_groups": build_member_groups(store),
+        "members": shown_members(store),
+        "member_groups": build_member_groups(store, shown_members(store)),
         "profile_id": store.get("profile_id"),
         "profile": member_of(store, store["profile_id"]) if store.get("profile_id") else None,
         "picker_mode": store.get("picker_mode"),

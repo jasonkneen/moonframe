@@ -53,6 +53,11 @@ use {
 
 /// Requests one provider may have going at once.
 pub(crate) const MAX_IN_FLIGHT: usize = 8;
+/// Threads of a provider's `send`s and `stream`s still running, cancelled
+/// ones among them: where a cancelled read cannot be cut short (Windows),
+/// its thread runs on to the server's next byte or its timeout, and a
+/// provider that cancels and starts again cannot pile them up past this.
+pub(crate) const MAX_RUNNING: usize = 4 * MAX_IN_FLIGHT;
 /// Largest response head (status line and headers) read.
 const MAX_HEAD: usize = 64 * 1024;
 /// Bytes of answers that may wait for a provider to take them.
@@ -72,6 +77,8 @@ pub(crate) struct Client {
     /// newer or older build's.
     inbox: mpsc::Sender<Message>,
     in_flight: Arc<AtomicUsize>,
+    /// Threads of `send`s and `stream`s still running ([`MAX_RUNNING`]).
+    running: Arc<AtomicUsize>,
     next: u64,
     stop: Arc<AtomicBool>,
     max_response: usize,
@@ -108,6 +115,12 @@ struct Job {
     cancelled: Arc<AtomicBool>,
     agent: Option<Agent>,
     outgoing: Option<websocket::Out>,
+    /// A `send`'s or a `stream`'s place among the provider's requests,
+    /// given back as the job is forgotten: at its end, or at once when it
+    /// is cancelled, even where the system cannot cut its read short
+    /// (Windows), whose thread then ends by itself at the server's next
+    /// byte or its timeout. Held for that alone.
+    _place: Option<Place>,
 }
 
 /// How the answers to one `send`, `stream` or websocket reach the
@@ -200,11 +213,17 @@ impl Reply {
     /// Hands the provider its last `answer`, having first forgotten the
     /// job, so nothing can reach it once the provider hears it ended.
     fn end(&self, answer: Value) -> bool {
-        self.jobs
+        let job = self
+            .jobs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&self.id);
-        self.send(answer)
+        // Its place is held until the answer is handed over, which may wait
+        // for room: so at most [`MAX_IN_FLIGHT`] ever hold an answer the
+        // provider has not taken.
+        let sent = self.send(answer);
+        drop(job);
+        sent
     }
 }
 
@@ -249,6 +268,7 @@ impl Client {
             agent,
             inbox,
             in_flight: Arc::default(),
+            running: Arc::default(),
             next: 0,
             stop,
             max_response: MAX_RESPONSE,
@@ -298,6 +318,7 @@ impl Client {
         tag: Option<String>,
         agent: Option<Agent>,
         outgoing: Option<websocket::Out>,
+        place: Option<Place>,
     ) -> Reply {
         self.next += 1;
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -308,6 +329,7 @@ impl Client {
                 cancelled: cancelled.clone(),
                 agent,
                 outgoing,
+                _place: place,
             });
         Reply {
             id: self.next,
@@ -372,6 +394,19 @@ impl Client {
         Ok(Place(self.in_flight.clone()))
     }
 
+    /// Takes a place for one more running thread, or says too many are
+    /// still ending; given back as the thread ends.
+    fn runner(&self) -> Result<Place, String> {
+        self.running
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < MAX_RUNNING).then_some(n + 1)
+            })
+            .map_err(|_| {
+                format!("{MAX_RUNNING} requests cancelled earlier are still ending; try again soon")
+            })?;
+        Ok(Place(self.running.clone()))
+    }
+
     fn fetch(&mut self, args: &str) -> Result<String, String> {
         let request = self.check(args, request::FETCH)?;
         let place = self.place()?;
@@ -404,23 +439,21 @@ impl Client {
 
     fn send(&mut self, args: &str) -> Result<String, String> {
         let request = self.check(args, request::SEND)?;
+        let runner = self.runner()?;
         let place = self.place()?;
         let agent = self.own_agent();
-        let reply = self.reply(request.tag.clone(), Some(agent.clone()), None);
+        let reply = self.reply(request.tag.clone(), Some(agent.clone()), None, Some(place));
         let id = reply.id;
         let (provider, max) = (self.reach.provider.clone(), self.max_response);
         std::thread::Builder::new()
             .name("provider-http".to_owned())
             .spawn(move || {
+                let _runner = runner;
                 let answered = run(&agent, &provider, request, max);
-                // The place is held until the answer is handed over, which
-                // may wait for room: so at most [`MAX_IN_FLIGHT`] threads
-                // ever hold an answer the provider has not taken.
                 reply.end(match answered {
                     Ok(answer) => answer.json(),
                     Err(error) => json!({ "error": error }),
                 });
-                drop(place);
             })
             .map_err(|error| format!("cannot start a request: {error}"))?;
         Ok(json!({ "id": id }).to_string())

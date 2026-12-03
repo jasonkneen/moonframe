@@ -325,6 +325,11 @@ fn grants_count_only_while_a_provider_takes_them() {
     assert!(error.contains("not among"), "{error}");
 }
 
+// Not on Windows: ureq cancels by shutting the socket down, which wakes a
+// read blocked on it on Unix but not on Windows, where the stream only ends
+// at the server's next piece. Interrupting it there needs a transport that
+// polls its reads.
+#[cfg(not(windows))]
 #[test]
 fn cancelling_a_quiet_stream_frees_its_place_at_once() {
     let port = trickle(
@@ -342,7 +347,12 @@ fn cancelling_a_quiet_stream_frees_its_place_at_once() {
     client
         .call("cancel", &json!({ "id": id }).to_string())
         .unwrap();
-    std::thread::sleep(Duration::from_millis(300));
+    // Cut short well before the server's next piece, 20 seconds away;
+    // how soon depends on the system's sockets.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while client.in_flight.load(Ordering::Acquire) > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
     assert_eq!(
         client.in_flight.load(Ordering::Acquire),
         0,
@@ -401,4 +411,14 @@ fn a_response_head_too_large_is_an_error() {
     let (mut client, _) = client(&["api.test"]);
     let args = json!({ "url": format!("http://api.test:{port}/") });
     assert!(client.call("fetch", &args.to_string()).is_err());
+}
+
+#[test]
+fn threads_still_ending_are_capped_too() {
+    let (client, _) = client(&["api.test"]);
+    let runners: Vec<Place> = (0..MAX_RUNNING).map(|_| client.runner().unwrap()).collect();
+    let error = client.runner().err().unwrap_or_default();
+    assert!(error.contains("still ending"), "{error}");
+    drop(runners);
+    assert!(client.runner().is_ok());
 }

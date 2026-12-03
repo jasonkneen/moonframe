@@ -1,0 +1,12 @@
+# Chorus's Zulip backend, speaking Chorus's backend protocol
+# (examples/chorus/BACKENDS.md) to any Zulip server over its REST API.
+# Standard library Python. It runs as the user: it reaches the Zulip server
+# and keeps the server, email and API key in
+# ~/.local/share/moonframe/chorus/zulip/account.json (mode 0600).
+command = ["python3", "-B", "zulip.py"]
+kind    = "process"
+
+[settings]
+# The mod that speaks for Chorus to its backends (mods/backends): only it is
+# obeyed. Naming it here makes Moonframe ask before a package replaces it.
+writers = ["backends"]
