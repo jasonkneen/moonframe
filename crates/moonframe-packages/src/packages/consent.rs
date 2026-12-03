@@ -312,6 +312,25 @@ mod tests {
     }
 
     #[test]
+    fn a_capability_only_the_host_knows_is_asked_about_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("pkg");
+        let provider = folder.join("providers/chat");
+        fs::create_dir_all(&provider).unwrap();
+        fs::write(
+            provider.join("provider.toml"),
+            "kind = 'wasm'\ncapabilities = ['acme.entities']\n",
+        )
+        .unwrap();
+        fs::write(provider.join("Cargo.toml"), "[package]\nname = 'chat'\n").unwrap();
+        let contents = Contents::read(&folder, "pkg").unwrap();
+        assert_eq!(contents.asks, [("chat".to_owned(), vec![(
+            "acme.entities".to_owned(),
+            "calls the app's `acme.entities`".to_owned()
+        )])]);
+    }
+
+    #[test]
     fn yes_allows_every_capability_without_asking() {
         let dir = tempfile::tempdir().unwrap();
         let (source, user) = (dir.path().join("source"), dir.path().join("profile"));

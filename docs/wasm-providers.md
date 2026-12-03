@@ -1096,7 +1096,9 @@ linked folder, its capabilities alone: never its code), and `--yes`
 allows them all. A package whose mod takes the name of one a provider
 trusts to grant hosts is named in the install prompt, as mods trusted by
 the built-in providers are. The user's own providers and the app's have
-no entry, and are never asked about.
+no entry, and are never asked about; a provider inside an installed
+package's folder that has none (installed before answers were kept) may
+use nothing it asks for until `moonframe mod update` asks.
 
 ## Troubleshooting
 

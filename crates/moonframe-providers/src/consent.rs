@@ -207,13 +207,33 @@ impl Choices {
 #[derive(Clone, Debug, Default)]
 pub struct CapabilityChoices {
     folder: Option<PathBuf>,
+    /// The folders of the packages installed or linked there: a provider
+    /// inside one that has no answers may use none of what it asks for.
+    packages: Vec<PathBuf>,
 }
 
 impl CapabilityChoices {
     pub fn in_folder(folder: impl Into<PathBuf>) -> Self {
         Self {
             folder: Some(folder.into()),
+            packages: Vec::new(),
         }
+    }
+
+    /// The same, knowing the folders of the packages installed or linked
+    /// (`moonframe_packages::package_folders`).
+    pub fn with_packages(mut self, packages: Vec<PathBuf>) -> Self {
+        self.packages = packages
+            .into_iter()
+            .map(|folder| folder.canonicalize().unwrap_or(folder))
+            .collect();
+        self
+    }
+
+    /// Whether `dir` is inside the folder of a package installed or linked.
+    fn in_package(&self, dir: &Path) -> bool {
+        let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_owned());
+        self.packages.iter().any(|package| dir.starts_with(package))
     }
 
     /// The capabilities of `provider`, in `dir`, that may not be used, of
@@ -228,9 +248,20 @@ impl CapabilityChoices {
             return Ok(Vec::new());
         };
         let choices = Choices::read(folder)?;
-        Ok(choices
-            .refused(provider, &place(folder, dir), &asked(manifest))
-            .unwrap_or_default())
+        let asked = asked(manifest);
+        Ok(
+            match choices.refused(provider, &place(folder, dir), &asked) {
+                Some(refused) => refused,
+                // A package's provider with no answers at all (installed before
+                // they were kept, or read differently then): none of it is
+                // allowed until `moonframe mod update` asks.
+                None if self.in_package(dir) => asked
+                    .into_iter()
+                    .map(|(capability, _)| capability)
+                    .collect(),
+                None => Vec::new(),
+            },
+        )
     }
 }
 
@@ -463,6 +494,23 @@ mod tests {
             "http",
             "moonframe.view"
         ]);
+    }
+
+    #[test]
+    fn a_packages_provider_with_no_answers_may_use_nothing_it_asks_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("profile");
+        let package = user.join("packages/a");
+        let (inside, manifest) = chat(&package, "'http', 'system'", "['api.example.com']");
+        let (own, _) = chat(&user, "'http', 'system'", "['api.example.com']");
+        let loader = CapabilityChoices::in_folder(&user).with_packages(vec![package]);
+        assert_eq!(loader.refused("chat", &inside, &manifest).unwrap(), [
+            "http"
+        ]);
+        assert!(
+            loader.refused("chat", &own, &manifest).unwrap().is_empty(),
+            "the user's own provider is never asked about"
+        );
     }
 
     #[test]

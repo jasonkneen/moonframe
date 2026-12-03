@@ -744,7 +744,8 @@ pub(crate) fn main(mut launch: Moonframe) -> ExitCode {
         }
         if let Some(own) = folders.own() {
             provider_options.capability_choices =
-                moonframe_providers::CapabilityChoices::in_folder(own);
+                moonframe_providers::CapabilityChoices::in_folder(&own)
+                    .with_packages(packages::package_folders(&own));
             // Providers' `storage`, and `secrets` where there is no keyring.
             provider_options.data_dir =
                 Some(paths::state(folders.profile.as_deref()).with_file_name("provider-data"));

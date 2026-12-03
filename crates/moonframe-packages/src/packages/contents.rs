@@ -151,7 +151,11 @@ impl Contents {
             path.join("provider.toml").is_file()
         }) {
             let dir = folder.join("providers").join(&provider);
-            let manifest = Manifest::load(&provider, &dir);
+            // Read knowing every capability name it lists: the host's own
+            // ones are not known here, yet each must be asked about.
+            let listed = listed_capabilities(&dir);
+            let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
+            let manifest = Manifest::load_declared(&provider, &dir, &listed);
             if let Ok(manifest) = &manifest {
                 // Every wasm provider, even one that asks for nothing yet:
                 // what it lists later, unanswered, is then off.
@@ -244,6 +248,22 @@ impl Contents {
                 .map(|(source, contents)| (Some(source.as_str()), contents)),
         )
     }
+}
+
+/// The capability names a provider.toml in `dir` lists, as written.
+fn listed_capabilities(dir: &Path) -> Vec<String> {
+    fs::read_to_string(dir.join("provider.toml"))
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .and_then(|table| table.get("capabilities").cloned())
+        .and_then(|capabilities| capabilities.as_array().cloned())
+        .map(|names| {
+            names
+                .iter()
+                .filter_map(|name| name.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Files a package may hold that are not text: images, which a reviewer can

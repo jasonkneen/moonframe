@@ -192,6 +192,20 @@ impl List {
 /// A broken `packages.toml` is logged and loads none. An app package is
 /// laid on its own, above the others, when `apps` allows one (in a
 /// profile); otherwise it is left out.
+/// The folder of every package installed or linked in `user`, enabled or
+/// not, apps among them: where a provider an installed package brought
+/// runs from.
+pub fn package_folders(user: &Path) -> Vec<PathBuf> {
+    List::read(user)
+        .map(|list| {
+            list.package
+                .iter()
+                .map(|(id, entry)| entry.folder(user, id))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub fn enabled_layers(user: &Path, apps: bool) -> (Vec<PathBuf>, Option<AppLayer>) {
     let list = match List::read(user) {
         Ok(list) => list,

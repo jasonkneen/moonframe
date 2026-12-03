@@ -168,18 +168,31 @@ pub(crate) fn update(
             let updated = if entry.link {
                 // Used in place, so edits reach it without an update: its
                 // providers' capabilities are checked again, never its code.
-                Contents::read(&folder, name).and_then(|mut contents| {
-                    contents.asking = super::contents::Asking::Recheck;
-                    contents.placed(&folder);
-                    approve(&contents).map(|()| Updated::Linked)
-                })
+                recheck(&folder, name, approve).map(|()| Updated::Linked)
             } else {
                 let links = list.links_inside(&folder);
-                update_one(&folder, name, entry.reference.as_deref(), &links, approve)
+                match update_one(&folder, name, entry.reference.as_deref(), &links, approve) {
+                    // Nothing new to fetch; what it may do is still asked
+                    // about where unanswered (installed before answers were
+                    // kept) or changed.
+                    Ok(Updated::Current(at)) => {
+                        recheck(&folder, name, approve).map(|()| Updated::Current(at))
+                    },
+                    other => other,
+                }
             };
             (id, updated)
         })
         .collect())
+}
+
+/// Asks about the capabilities of the package at `folder` that are not
+/// answered about the reach they have now; never about its code.
+fn recheck(folder: &Path, name: &str, approve: Approve) -> Result<(), String> {
+    let mut contents = Contents::read(folder, name)?;
+    contents.asking = super::contents::Asking::Recheck;
+    contents.placed(folder);
+    approve(&contents)
 }
 
 fn update_one(
