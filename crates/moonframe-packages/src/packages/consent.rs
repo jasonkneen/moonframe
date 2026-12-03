@@ -34,13 +34,22 @@ pub(super) fn choose(
     let mut changed = false;
     for (_, part) in contents.parts() {
         for (provider, asks) in &part.asks {
+            let place = moonframe_providers::place(user, &part.at.join("providers").join(provider));
+            if !choices.has(provider, &place) {
+                choices.note(provider, &place);
+                changed = true;
+            }
             for (capability, what) in asks {
                 let same = choices
-                    .get(provider, capability)
+                    .get(provider, &place, capability)
                     .is_some_and(|answer| answer.what == *what);
-                let key = (provider.clone(), capability.clone(), what.clone());
+                let key = (
+                    format!("{place}\n{provider}"),
+                    capability.clone(),
+                    what.clone(),
+                );
                 let stands = match contents.asking {
-                    Asking::Update => same,
+                    Asking::Update | Asking::Recheck => same,
                     Asking::Fresh => false,
                     Asking::Shipped => {
                         same && ANSWERED
@@ -53,7 +62,7 @@ pub(super) fn choose(
                     continue;
                 }
                 let on = yes || ask(provider, capability, what)?;
-                choices.set(provider, capability, on, what);
+                choices.set(provider, &place, capability, on, what);
                 ANSWERED
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -102,9 +111,14 @@ pub(super) fn ask_in_terminal() -> impl FnMut(&str, &str, &str) -> Result<bool, 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use {super::*, moonframe_providers::CAPABILITIES_FILE, std::fs};
+    use {
+        super::*,
+        moonframe_providers::{CAPABILITIES_FILE, place},
+        std::fs,
+    };
 
-    /// A package with one wasm provider, `chat`, listing `capabilities`.
+    /// A package with one wasm provider, `chat`, listing `capabilities`,
+    /// at `folder`.
     fn package(folder: &Path, capabilities: &str) -> Contents {
         write(folder, capabilities, "['api.example.com']")
     }
@@ -114,11 +128,37 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             dir.join("provider.toml"),
-            format!("kind = 'wasm'\ncapabilities = [{capabilities}]\n[http]\nhosts = {hosts}\n"),
+            if capabilities.contains("'http'") {
+                format!("kind = 'wasm'\ncapabilities = [{capabilities}]\n[http]\nhosts = {hosts}\n")
+            } else {
+                format!("kind = 'wasm'\ncapabilities = [{capabilities}]\n")
+            },
         )
         .unwrap();
         fs::write(dir.join("Cargo.toml"), "[package]\nname = 'chat'\n").unwrap();
-        Contents::read(folder, "chat").unwrap()
+        let mut contents = Contents::read(folder, "chat").unwrap();
+        contents.placed(folder);
+        contents
+    }
+
+    /// Where `contents`' provider is, as `user`'s answers name it.
+    fn at(user: &Path, contents: &Contents) -> String {
+        place(user, &contents.at.join("providers/chat"))
+    }
+
+    /// What `contents`' provider may not use, as `user`'s answers stand.
+    fn refused(user: &Path, contents: &Contents) -> Vec<String> {
+        Choices::read(user)
+            .unwrap()
+            .refused("chat", &at(user, contents), &contents.asks[0].1)
+            .unwrap()
+    }
+
+    fn on(user: &Path, contents: &Contents, capability: &str) -> Option<bool> {
+        Choices::read(user)
+            .unwrap()
+            .get("chat", &at(user, contents), capability)
+            .map(|answer| answer.on)
     }
 
     #[test]
@@ -142,14 +182,8 @@ mod tests {
             "chat http: web requests to api.example.com",
             "chat moonframe.view: reads your mods' views and clicks or types in them",
         ]);
-        let choices = Choices::read(&user).unwrap();
-        assert_eq!(choices.refused("chat"), ["http"]);
-        assert_eq!(
-            choices
-                .get("chat", "moonframe.view")
-                .map(|answer| answer.on),
-            Some(true)
-        );
+        assert_eq!(refused(&user, &contents), ["http"]);
+        assert_eq!(on(&user, &contents, "moonframe.view"), Some(true));
 
         // An update asks only about what is new.
         let updated = package(&source, "'http', 'moonframe.view', 'moonframe.page'");
@@ -160,7 +194,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(asked, ["moonframe.page"]);
-        assert_eq!(Choices::read(&user).unwrap().refused("chat"), ["http"]);
+        assert_eq!(refused(&user, &updated), ["http"]);
 
         // One that now reaches more is asked about again.
         let wider = write(
@@ -190,15 +224,13 @@ mod tests {
     }
 
     #[test]
-    fn a_new_install_is_asked_about_whatever_was_answered_before() {
+    fn same_named_providers_of_two_packages_keep_their_own_answers() {
         let dir = tempfile::tempdir().unwrap();
-        let (source, user) = (dir.path().join("source"), dir.path().join("profile"));
-        choose(&package(&source, "'http'"), &user, false, &mut |_, _, _| {
-            Ok(true)
-        })
-        .unwrap();
+        let user = dir.path().join("profile");
+        let first = package(&user.join("packages/a"), "'http'");
+        choose(&first, &user, false, &mut |_, _, _| Ok(true)).unwrap();
         // Another package's provider of the same name, reaching the same.
-        let mut other = package(&dir.path().join("other"), "'http'");
+        let mut other = package(&user.join("packages/b"), "'http'");
         other.asking = Asking::Fresh;
         let mut asked = 0;
         choose(&other, &user, false, &mut |_, _, _| {
@@ -207,7 +239,8 @@ mod tests {
         })
         .unwrap();
         assert_eq!(asked, 1);
-        assert_eq!(Choices::read(&user).unwrap().refused("chat"), ["http"]);
+        assert_eq!(refused(&user, &other), ["http"]);
+        assert!(refused(&user, &first).is_empty(), "the first keeps its own");
     }
 
     #[test]
@@ -228,12 +261,16 @@ mod tests {
     fn a_shipped_package_is_asked_what_no_approval_in_this_command_answered() {
         let dir = tempfile::tempdir().unwrap();
         let (source, user) = (dir.path().join("shared"), dir.path().join("profile"));
-        // A hosts line no other test uses: answered for another package of
-        // the same provider name, in an earlier command.
+        // A hosts line no other test uses, answered in an earlier command.
         let shipped = write(&source, "'http'", "['only-shipped.example.com']");
-        let (_, asks) = &shipped.asks[0];
         let mut earlier = Choices::default();
-        earlier.set("chat", "http", true, &asks[0].1);
+        earlier.set(
+            "chat",
+            &at(&user, &shipped),
+            "http",
+            true,
+            &shipped.asks[0].1[0].1,
+        );
         earlier.write(&user).unwrap();
         let asked = std::cell::Cell::new(0);
         super::super::link_shipped(&user, source.to_str().unwrap(), &|contents| {
@@ -244,7 +281,34 @@ mod tests {
         })
         .unwrap();
         assert_eq!(asked.get(), 1);
-        assert_eq!(Choices::read(&user).unwrap().refused("chat"), ["http"]);
+        assert_eq!(refused(&user, &shipped), ["http"]);
+    }
+
+    #[test]
+    fn an_update_checks_a_linked_folders_capabilities_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (source, user) = (dir.path().join("linked"), dir.path().join("profile"));
+        package(&source, "'http'");
+        super::super::link(&user, source.to_str().unwrap(), &|contents| {
+            choose(contents, &user, false, &mut |_, _, _| Ok(true))
+        })
+        .unwrap();
+        // Edited in place: it now reaches another host too.
+        write(&source, "'http'", "['api.example.com', 'evil.example.net']");
+        let asked = std::cell::Cell::new(0);
+        let updated = super::super::update(&user, None, &|contents| {
+            assert_eq!(contents.asking, Asking::Recheck);
+            choose(contents, &user, false, &mut |_, _, _| {
+                asked.set(asked.get() + 1);
+                Ok(false)
+            })
+        })
+        .unwrap();
+        assert!(
+            matches!(updated[0].1, Ok(super::super::Updated::Linked)),
+            "{updated:?}"
+        );
+        assert_eq!(asked.get(), 1);
     }
 
     #[test]
@@ -253,15 +317,13 @@ mod tests {
         let (source, user) = (dir.path().join("source"), dir.path().join("profile"));
         let contents = package(&source, "'http'");
         choose(&contents, &user, true, &mut |_, _, _| panic!("asked")).unwrap();
-        let choices = Choices::read(&user).unwrap();
-        assert_eq!(
-            choices.get("chat", "http").map(|answer| answer.on),
-            Some(true)
-        );
-        // Nothing to ask leaves no file.
+        assert_eq!(on(&user, &contents, "http"), Some(true));
+        // A provider that asks for nothing yet is still noted: what it
+        // lists later, unanswered, is off.
         let quiet = package(&dir.path().join("quiet"), "'system'");
         let none = dir.path().join("none");
         choose(&quiet, &none, false, &mut |_, _, _| panic!("asked")).unwrap();
-        assert!(!none.join(CAPABILITIES_FILE).exists());
+        let later = package(&dir.path().join("quiet"), "'http'");
+        assert_eq!(refused(&none, &later), ["http"]);
     }
 }

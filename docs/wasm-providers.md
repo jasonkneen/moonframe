@@ -1071,25 +1071,32 @@ chat-zulip asks to use:
 ```
 
 The answers are kept in `capabilities.toml` in the folder the package went
-in (the profile's), by provider:
+in (the profile's), by provider and its folder, so two packages with a
+provider of the same name never share them:
 
 ```toml
-[chat-zulip.http]
+[[provider]]
+name = "chat-zulip"
+folder = "packages/github.com/acme/chat/providers/chat-zulip"
+
+[provider.capabilities.http]
 on = false
 what = "web requests to api.zulip.com, and hosts the mod signin grants it (a server you sign in to)"
 ```
 
-A capability with `on = false` is taken from the provider before it
-starts: its calls answer that it is turned off in `capabilities.toml`.
-Edit the file to change an answer; it counts from the provider's next
-start (a relaunch, or `app:restart`). A package newly installed or linked
-is asked about in full, even where a provider of the same name was
-answered before. An update asks again about a capability that is new, or
-whose `what` changed (other hosts, `local`,
-other granting mods), and `--yes` allows them all. A package whose mod
-takes the name of one a provider trusts to grant hosts is named in the
-install prompt, as mods trusted by the built-in providers are. A capability no one answered
-is on, as for the user's own providers and the app's.
+A provider an installed package brought may use only what is answered
+`on` about the reach it has now: a capability turned off, never answered,
+or whose reach changed since it was answered (`what` no longer matches,
+as when a linked folder is edited in place) is taken from it before it
+starts, and its calls answer that it is not allowed. Edit the file to
+change an answer; it counts from the provider's next start (a relaunch,
+or `app:restart`). A package newly installed or linked is asked about in
+full; `moonframe mod update` asks again about what is new or wider (for a
+linked folder, its capabilities alone: never its code), and `--yes`
+allows them all. A package whose mod takes the name of one a provider
+trusts to grant hosts is named in the install prompt, as mods trusted by
+the built-in providers are. The user's own providers and the app's have
+no entry, and are never asked about.
 
 ## Troubleshooting
 

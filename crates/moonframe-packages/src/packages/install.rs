@@ -52,6 +52,7 @@ pub fn install(user: &Path, source: &str, approve: Approve) -> Result<(String, C
         }
         let mut contents = Contents::read(&incoming, source.name())?;
         contents.asking = super::contents::Asking::Fresh;
+        contents.placed(&target);
         approve(&contents)?;
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
@@ -125,6 +126,7 @@ fn link_as(
     }
     let mut contents = Contents::read(&folder, name)?;
     contents.asking = asking;
+    contents.placed(&folder);
     approve(&contents)?;
     list.package.insert(id.clone(), Entry {
         url,
@@ -164,7 +166,13 @@ pub(crate) fn update(
             let folder = entry.folder(user, &id);
             let name = package_name(&id);
             let updated = if entry.link {
-                Ok(Updated::Linked)
+                // Used in place, so edits reach it without an update: its
+                // providers' capabilities are checked again, never its code.
+                Contents::read(&folder, name).and_then(|mut contents| {
+                    contents.asking = super::contents::Asking::Recheck;
+                    contents.placed(&folder);
+                    approve(&contents).map(|()| Updated::Linked)
+                })
             } else {
                 let links = list.links_inside(&folder);
                 update_one(&folder, name, entry.reference.as_deref(), &links, approve)
@@ -208,6 +216,7 @@ fn update_one(
     let approved = Contents::read(&incoming, name)
         .and_then(|mut contents| {
             contents.add_links(&incoming, links)?;
+            contents.placed(folder);
             Ok(contents)
         })
         .and_then(|contents| approve(&contents));

@@ -100,7 +100,7 @@ pub use {
     capability::{
         Bounds, Caller, Capabilities, HostCallLimits, HostCapability, MOONFRAME_CAPABILITIES,
     },
-    consent::{CapabilityChoices, Choices, FILE as CAPABILITIES_FILE, asked},
+    consent::{CapabilityChoices, Choices, FILE as CAPABILITIES_FILE, asked, place},
     file_access::{FileAccess, FileGrants},
     http_access::{HTTP, HttpAccess, HttpGrants, host_name},
     json::{MAX_ENTRIES, from_json, to_json},
@@ -636,7 +636,7 @@ impl Providers {
                 },
             };
             let (sender, messages) = mpsc::channel();
-            let builtin = builtin::Setup::new(&self.options, &name, &mut manifest, &sender);
+            let builtin = builtin::Setup::new(&self.options, &name, &dir, &mut manifest, &sender);
             let previous = Running::live(self.running.remove(&name));
             let replaces = previous
                 .as_ref()

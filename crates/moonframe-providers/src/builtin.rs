@@ -48,11 +48,12 @@ impl Setup {
     pub(crate) fn new(
         options: &ProviderOptions,
         name: &str,
+        dir: &std::path::Path,
         manifest: &mut Manifest,
         inbox: &mpsc::Sender<Message>,
     ) -> Self {
         let guards_http = manifest.capabilities.contains(&crate::Capability::Http);
-        let refused = consent::turned_off(&options.capability_choices, name, manifest);
+        let refused = consent::turned_off(&options.capability_choices, name, dir, manifest);
         consent::apply(manifest, &refused);
         Self {
             refused,
@@ -186,7 +187,7 @@ impl Builtins {
         }
         if self.refused.iter().any(|name| name == capability) {
             return Some(Err(format!(
-                "`{capability}` is turned off for this provider in {}",
+                "`{capability}` is not allowed for this provider: turned off in {}, or its reach changed since it was allowed (`moonframe mod update` asks again)",
                 consent::FILE
             )));
         }

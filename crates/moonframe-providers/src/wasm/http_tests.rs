@@ -101,10 +101,12 @@ fn published(events: &mpsc::Receiver<Event>) -> serde_json::Value {
 }
 
 /// The provider `pinger` in a new root, which `send`s to the server on
-/// `port`, running with `options`.
+/// `port`, running with `options`; with `http` turned off in `refused`'s
+/// capabilities.toml, when there is one.
 fn pinger(
     port: u16,
-    options: crate::ProviderOptions,
+    mut options: crate::ProviderOptions,
+    refused: Option<&std::path::Path>,
 ) -> (tempfile::TempDir, Providers, mpsc::Receiver<Event>) {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("providers/pinger");
@@ -116,6 +118,18 @@ fn pinger(
         "kind = 'wasm'\ninterval = 3600\ncapabilities = ['http']\n[http]\nhosts = ['127.0.0.1']\nlocal = true\n",
     )
     .unwrap();
+    if let Some(user) = refused {
+        let mut choices = crate::Choices::default();
+        choices.set(
+            "pinger",
+            &crate::place(user, &dir),
+            "http",
+            false,
+            "web requests",
+        );
+        choices.write(user).unwrap();
+        options.capability_choices = crate::CapabilityChoices::in_folder(user);
+    }
     let (send, events) = mpsc::channel();
     let providers = Providers::start_configured(
         root.path().into(),
@@ -133,7 +147,7 @@ fn pinger(
 #[test]
 fn a_sent_request_is_answered_at_receive_and_never_by_a_mod() {
     let (port, _) = server();
-    let (_root, mut providers, events) = pinger(port, crate::ProviderOptions::default());
+    let (_root, mut providers, events) = pinger(port, crate::ProviderOptions::default(), None);
     let answer = published(&events);
     assert_eq!(answer["http"]["status"], 200, "{answer}");
     assert_eq!(answer["http"]["body"], "pong");
@@ -157,13 +171,8 @@ fn a_sent_request_is_answered_at_receive_and_never_by_a_mod() {
 fn a_capability_turned_off_at_install_reaches_nothing() {
     let (port, asked) = server();
     let user = tempfile::tempdir().unwrap();
-    let mut choices = crate::Choices::default();
-    choices.set("pinger", "http", false, "web requests");
-    choices.write(user.path()).unwrap();
-    let (_root, mut providers, events) = pinger(port, crate::ProviderOptions {
-        capability_choices: crate::CapabilityChoices::in_folder(user.path()),
-        ..crate::ProviderOptions::default()
-    });
+    let (_root, mut providers, events) =
+        pinger(port, crate::ProviderOptions::default(), Some(user.path()));
     assert_eq!(
         published(&events),
         serde_json::json!(1),
@@ -177,13 +186,8 @@ fn a_capability_turned_off_at_install_reaches_nothing() {
 fn a_provider_whose_http_was_turned_off_still_hears_no_fake_answer() {
     let (port, _) = server();
     let user = tempfile::tempdir().unwrap();
-    let mut choices = crate::Choices::default();
-    choices.set("pinger", "http", false, "web requests");
-    choices.write(user.path()).unwrap();
-    let (_root, mut providers, events) = pinger(port, crate::ProviderOptions {
-        capability_choices: crate::CapabilityChoices::in_folder(user.path()),
-        ..crate::ProviderOptions::default()
-    });
+    let (_root, mut providers, events) =
+        pinger(port, crate::ProviderOptions::default(), Some(user.path()));
     assert_eq!(published(&events), serde_json::json!(1));
     let forged = Data::map([("http", Data::map([("body", Data::from("forged"))]))]);
     providers.send("pinger", "evil", forged).unwrap();

@@ -23,6 +23,9 @@ pub struct Contents {
     pub(super) asks: Vec<(String, Vec<(String, String)>)>,
     /// Which answers already given stand for it (see [`Asking`]).
     pub(super) asking: Asking,
+    /// Where it is, or will be once installed: what its providers'
+    /// answers are kept under (see [`Contents::placed`]).
+    pub(super) at: PathBuf,
     components: Vec<String>,
     style: bool,
     /// What an app ships beside it and requires (`./shared`), by the
@@ -45,6 +48,10 @@ pub(crate) enum Asking {
     /// A package an app ships beside it, linked once the app was approved:
     /// only what that approval answered, in this same command, stands.
     Shipped,
+    /// A linked package, checked again by `update`: an answer about the
+    /// same reach stands, and its code is not asked about again (it is the
+    /// user's own folder, used in place).
+    Recheck,
 }
 
 /// How a provider in a package would run.
@@ -93,6 +100,15 @@ impl Contents {
         Ok(contents)
     }
 
+    /// Notes that it is, or will be once installed, at `at`, and what it
+    /// ships beside it at their places inside it.
+    pub(super) fn placed(&mut self, at: &Path) {
+        self.at = at.to_owned();
+        for (source, shipped) in &mut self.beside {
+            shipped.at = at.join(source);
+        }
+    }
+
     /// Adds the linked packages at `links` inside `folder` that it does not
     /// already ship beside it: an update must not change what they run
     /// unasked just because it stopped requiring them.
@@ -137,9 +153,12 @@ impl Contents {
             let dir = folder.join("providers").join(&provider);
             let manifest = Manifest::load(&provider, &dir);
             if let Ok(manifest) = &manifest {
-                let asked = moonframe_providers::asked(manifest);
-                if !asked.is_empty() {
-                    contents.asks.push((provider.clone(), asked));
+                // Every wasm provider, even one that asks for nothing yet:
+                // what it lists later, unanswered, is then off.
+                if manifest.kind == Kind::Wasm {
+                    contents
+                        .asks
+                        .push((provider.clone(), moonframe_providers::asked(manifest)));
                 }
             }
             let how = match manifest {

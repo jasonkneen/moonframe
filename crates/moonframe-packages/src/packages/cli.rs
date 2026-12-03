@@ -187,7 +187,9 @@ pub fn approve(
     yes: bool,
     user: &Path,
 ) -> Result<(), String> {
-    trust(contents, writers, yes)?;
+    if contents.asking != super::contents::Asking::Recheck {
+        trust(contents, writers, yes)?;
+    }
     super::consent::choose(contents, user, yes, &mut super::consent::ask_in_terminal())
 }
 

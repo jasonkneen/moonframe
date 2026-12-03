@@ -3,16 +3,23 @@
 //! in (the profile's own).
 //!
 //! ```toml
-//! [chat-zulip.http]
+//! [[provider]]
+//! name = "chat-zulip"
+//! folder = "packages/github.com/acme/chat/providers/chat-zulip"
+//!
+//! [provider.capabilities.http]
 //! on = true
 //! what = "web requests to api.zulip.com"
 //! ```
 //!
-//! A capability with `on = false` is taken from the provider before it
-//! starts, and its calls answer that it was turned off. One with no answer
-//! is on: the user's own providers and the app's are never asked about.
-//! `what` is what the user was asked to allow: an update that changes it
-//! (more hosts, say) asks again.
+//! Answers belong to a provider in its folder, so two packages with a
+//! provider of the same name never share them. A provider an installed
+//! package brought may use only what was answered `on` about the reach it
+//! has now (`what`): one turned off, never answered, or whose reach changed
+//! since (a linked folder edited in place) is taken from it before it
+//! starts, and its calls answer so; `moonframe mod update` asks again. The
+//! user's own providers and the app's have no entry, and are never asked
+//! about.
 //! The file is read each time a provider starts, so an edit counts from
 //! its next start (a reload, or `app:restart`).
 
@@ -29,15 +36,31 @@ use {
 pub const FILE: &str = "capabilities.toml";
 
 const HEADER: &str = "\
-# What each installed provider may do, as answered when it was installed.
-# Set `on` to true to turn one on, or false to turn it off: it counts from
-# the provider's next start. A capability not listed here is on. `what` is
-# what you were asked to allow; an update that changes it asks again.
+# What each installed package's providers may do, as answered when it was
+# installed. Set `on` to true to turn one on, or false to turn it off: it
+# counts from the provider's next start. `what` is what you were asked to
+# allow; a provider whose reach no longer matches it may not use it until
+# `moonframe mod update` asks again.
 ";
 
-/// Answers, by provider, then by capability.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Choices(BTreeMap<String, BTreeMap<String, Answer>>);
+/// Answers, one entry per provider of an installed package: its name, its
+/// folder ([`place`]), and its capabilities' answers.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Choices {
+    #[serde(default, rename = "provider")]
+    providers: Vec<Entry>,
+}
+
+/// One installed provider's answers.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    name: String,
+    folder: String,
+    #[serde(default)]
+    capabilities: BTreeMap<String, Answer>,
+}
 
 /// One answer: whether it is on, and what the user was asked to allow.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -48,15 +71,54 @@ pub struct Answer {
     pub what: String,
 }
 
+/// Where a provider's folder is, as answers name it: relative to the
+/// folder packages go in (`user`) when it is inside it, so a profile made
+/// under another name and moved keeps its answers; else whole.
+pub fn place(user: &Path, folder: &Path) -> String {
+    let normal = |path: &Path| {
+        let mut normal = PathBuf::new();
+        for part in path.components() {
+            match part {
+                std::path::Component::CurDir => {},
+                std::path::Component::ParentDir => {
+                    normal.pop();
+                },
+                part => normal.push(part),
+            }
+        }
+        normal
+    };
+    let folder = normal(folder);
+    let inside = |user: &Path, folder: &Path| {
+        folder
+            .strip_prefix(user)
+            .ok()
+            .map(|inside| inside.to_string_lossy().replace('\\', "/"))
+    };
+    inside(&normal(user), &folder)
+        .or_else(|| {
+            let user = user.canonicalize().ok()?;
+            let folder = folder.canonicalize().ok()?;
+            inside(&user, &folder)
+        })
+        .unwrap_or_else(|| {
+            folder
+                .canonicalize()
+                .unwrap_or(folder)
+                .to_string_lossy()
+                .into_owned()
+        })
+}
+
 impl Choices {
     /// The answers in `folder`'s file; none if there is none. One that
     /// cannot be read is an error, so nothing is turned on by mistake.
     pub fn read(folder: &Path) -> Result<Self, String> {
         let file = folder.join(FILE);
         match fs::read_to_string(&file) {
-            Ok(text) => toml::from_str(&text)
-                .map(Self)
-                .map_err(|error| format!("{}: {error}", file.display())),
+            Ok(text) => {
+                toml::from_str(&text).map_err(|error| format!("{}: {error}", file.display()))
+            },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(format!("{}: {error}", file.display())),
         }
@@ -66,38 +128,77 @@ impl Choices {
     pub fn write(&self, folder: &Path) -> Result<(), String> {
         fs::create_dir_all(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
         let file = folder.join(FILE);
-        let text = toml::to_string(&self.0).map_err(|error| error.to_string())?;
+        let text = toml::to_string(self).map_err(|error| error.to_string())?;
         fs::write(&file, format!("{HEADER}\n{text}"))
             .map_err(|error| format!("{}: {error}", file.display()))
     }
 
-    /// The answer about `provider`'s `capability`, if there is one.
-    pub fn get(&self, provider: &str, capability: &str) -> Option<&Answer> {
-        self.0.get(provider)?.get(capability)
+    fn entry(&self, provider: &str, place: &str) -> Option<&Entry> {
+        self.providers
+            .iter()
+            .find(|entry| entry.name == provider && entry.folder == place)
     }
 
-    pub fn set(&mut self, provider: &str, capability: &str, on: bool, what: &str) {
-        self.0
-            .entry(provider.to_owned())
-            .or_default()
-            .insert(capability.to_owned(), Answer {
+    /// Whether `provider`, at `place`, is one an installed package brought.
+    pub fn has(&self, provider: &str, place: &str) -> bool {
+        self.entry(provider, place).is_some()
+    }
+
+    /// Notes `provider`, at `place`, as one an installed package brought:
+    /// what its provider.toml lists that has no answer is then off.
+    pub fn note(&mut self, provider: &str, place: &str) {
+        if self.entry(provider, place).is_none() {
+            self.providers.push(Entry {
+                name: provider.to_owned(),
+                folder: place.to_owned(),
+                capabilities: BTreeMap::new(),
+            });
+        }
+    }
+
+    /// The answer about the `capability` of `provider` at `place`.
+    pub fn get(&self, provider: &str, place: &str, capability: &str) -> Option<&Answer> {
+        self.entry(provider, place)?.capabilities.get(capability)
+    }
+
+    pub fn set(&mut self, provider: &str, place: &str, capability: &str, on: bool, what: &str) {
+        self.note(provider, place);
+        if let Some(entry) = self
+            .providers
+            .iter_mut()
+            .find(|entry| entry.name == provider && entry.folder == place)
+        {
+            entry.capabilities.insert(capability.to_owned(), Answer {
                 on,
                 what: what.to_owned(),
             });
+        }
     }
 
-    /// The capabilities turned off for `provider`.
-    pub fn refused(&self, provider: &str) -> Vec<String> {
-        self.0
-            .get(provider)
-            .map(|answers| {
-                answers
-                    .iter()
-                    .filter(|(_, answer)| !answer.on)
-                    .map(|(name, _)| name.clone())
-                    .collect()
-            })
-            .unwrap_or_default()
+    /// The capabilities of `provider` at `place` that may not be used,
+    /// of those it lists now (`asked`, with what each lets it do): turned
+    /// off, never answered, or answered about other reach than it has now.
+    /// None for a provider no installed package brought: the user's own
+    /// and the app's are never asked about.
+    pub fn refused(
+        &self,
+        provider: &str,
+        place: &str,
+        asked: &[(String, String)],
+    ) -> Option<Vec<String>> {
+        let entry = self.entry(provider, place)?;
+        Some(
+            asked
+                .iter()
+                .filter(|(capability, what)| {
+                    entry
+                        .capabilities
+                        .get(capability)
+                        .is_none_or(|answer| !answer.on || answer.what != *what)
+                })
+                .map(|(capability, _)| capability.clone())
+                .collect(),
+        )
     }
 }
 
@@ -115,33 +216,45 @@ impl CapabilityChoices {
         }
     }
 
-    /// The capabilities turned off for `provider`, or why the file cannot
-    /// be read.
-    pub(crate) fn refused(&self, provider: &str) -> Result<Vec<String>, String> {
-        match &self.folder {
-            Some(folder) => Choices::read(folder).map(|choices| choices.refused(provider)),
-            None => Ok(Vec::new()),
-        }
+    /// The capabilities of `provider`, in `dir`, that may not be used, of
+    /// those `manifest` lists; or why the file cannot be read.
+    pub(crate) fn refused(
+        &self,
+        provider: &str,
+        dir: &Path,
+        manifest: &Manifest,
+    ) -> Result<Vec<String>, String> {
+        let Some(folder) = &self.folder else {
+            return Ok(Vec::new());
+        };
+        let choices = Choices::read(folder)?;
+        Ok(choices
+            .refused(provider, &place(folder, dir), &asked(manifest))
+            .unwrap_or_default())
     }
 }
 
-/// The capabilities `manifest` lists that are turned off for `provider`.
-/// A file that cannot be read turns off all but `system`, with a warning:
-/// a provider then says so, rather than run with more than was allowed.
+/// The capabilities `manifest` lists that `provider`, in `dir`, may not
+/// use. A file that cannot be read turns off all but `system`, with a
+/// warning: a provider then says so, rather than run with more than was
+/// allowed.
 pub(crate) fn turned_off(
     choices: &CapabilityChoices,
     provider: &str,
+    dir: &Path,
     manifest: &Manifest,
 ) -> Vec<String> {
-    choices.refused(provider).unwrap_or_else(|problem| {
-        tracing::warn!(provider, "capabilities turned off, {problem}");
-        manifest
-            .capabilities
-            .iter()
-            .filter(|capability| **capability != Capability::System)
-            .map(|capability| capability.name().to_owned())
-            .collect()
-    })
+    choices
+        .refused(provider, dir, manifest)
+        .unwrap_or_else(|problem| {
+            tracing::warn!(provider, "capabilities turned off, {problem}");
+            manifest
+                .capabilities
+                .iter()
+                .filter(|capability| **capability != Capability::System)
+                .map(|capability| capability.name().to_owned())
+                .collect()
+        })
 }
 
 /// Takes `refused` from what `manifest` grants.
@@ -261,38 +374,104 @@ mod tests {
         assert!(asked(&quiet).is_empty());
     }
 
-    #[test]
-    fn answers_are_kept_and_a_refused_capability_is_taken_away() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().join("profile");
-        assert_eq!(Choices::read(&folder).unwrap(), Choices::default());
-        let mut choices = Choices::default();
-        choices.set("chat", "http", false, "web requests");
-        choices.set("chat", "moonframe.page", true, "pages");
-        choices.write(&folder).unwrap();
-        let text = fs::read_to_string(folder.join(FILE)).unwrap();
-        assert!(text.starts_with("# What each installed provider"), "{text}");
-        let read = Choices::read(&folder).unwrap();
-        assert_eq!(read, choices);
-        assert_eq!(
-            read.get("chat", "http").map(|answer| answer.on),
-            Some(false)
-        );
-        assert_eq!(read.get("chat", "system"), None);
-        let loader = CapabilityChoices::in_folder(&folder);
-        assert_eq!(loader.refused("chat").unwrap(), ["http"]);
-        assert!(loader.refused("other").unwrap().is_empty());
+    /// A provider `chat` in `root/providers/chat`, listing `capabilities`
+    /// with `hosts`.
+    fn chat(root: &Path, capabilities: &str, hosts: &str) -> (PathBuf, Manifest) {
+        let dir = root.join("providers/chat");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("provider.toml"),
+            format!("kind = 'wasm'\ncapabilities = [{capabilities}]\n[http]\nhosts = {hosts}\n"),
+        )
+        .unwrap();
+        fs::write(dir.join("provider.wasm"), "").unwrap();
+        let manifest = Manifest::load("chat", &dir).unwrap();
+        (dir, manifest)
+    }
 
-        let mut chat = manifest(
-            "kind = 'wasm'\ncapabilities = ['http', 'moonframe.page']\n[http]\ngrants = ['signin']\n",
+    #[test]
+    fn answers_are_kept_by_provider_and_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("profile");
+        let (here, manifest) = chat(
+            &user.join("packages/a"),
+            "'http', 'moonframe.page'",
+            "['api.example.com']",
         );
-        apply(&mut chat, &read.refused("chat"));
-        assert_eq!(chat.capabilities, [Capability::Host(
+        let place_here = place(&user, &here);
+        assert_eq!(place_here, "packages/a/providers/chat");
+        let asked = asked(&manifest);
+        let mut choices = Choices::default();
+        choices.set("chat", &place_here, "http", false, &asked[0].1);
+        choices.set("chat", &place_here, "moonframe.page", true, &asked[1].1);
+        choices.write(&user).unwrap();
+        let text = fs::read_to_string(user.join(FILE)).unwrap();
+        assert!(text.starts_with("# What each installed package"), "{text}");
+        let read = Choices::read(&user).unwrap();
+        assert_eq!(read, choices);
+        let loader = CapabilityChoices::in_folder(&user);
+        assert_eq!(loader.refused("chat", &here, &manifest).unwrap(), ["http"]);
+
+        // Another package's provider of the same name has answers of its
+        // own, none here: the user's own providers likewise.
+        let (elsewhere, _) = chat(&user.join("packages/b"), "'http'", "['api.example.com']");
+        assert!(
+            loader
+                .refused("chat", &elsewhere, &manifest)
+                .unwrap()
+                .is_empty()
+        );
+
+        let mut taken = manifest.clone();
+        apply(
+            &mut taken,
+            &loader.refused("chat", &here, &manifest).unwrap(),
+        );
+        assert_eq!(taken.capabilities, [Capability::Host(
             "moonframe.page".to_owned()
         )]);
-        assert_eq!(chat.http, None);
+        assert_eq!(taken.http, None);
 
-        fs::write(folder.join(FILE), "[chat\nhttp = ").unwrap();
-        assert!(loader.refused("chat").is_err());
+        fs::write(user.join(FILE), "[[provider]\nname = ").unwrap();
+        assert!(loader.refused("chat", &here, &manifest).is_err());
+    }
+
+    #[test]
+    fn what_an_installed_provider_lists_unanswered_or_wider_is_not_allowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("profile");
+        let (here, manifest) = chat(&user.join("packages/a"), "'http'", "['api.example.com']");
+        let mut choices = Choices::default();
+        choices.set(
+            "chat",
+            &place(&user, &here),
+            "http",
+            true,
+            &asked(&manifest)[0].1,
+        );
+        choices.write(&user).unwrap();
+        let loader = CapabilityChoices::in_folder(&user);
+        assert!(loader.refused("chat", &here, &manifest).unwrap().is_empty());
+        // The folder, linked and edited in place, now reaches further and
+        // lists one more: neither was allowed.
+        let (_, wider) = chat(
+            &user.join("packages/a"),
+            "'http', 'moonframe.view'",
+            "['api.example.com', 'evil.example.net']",
+        );
+        assert_eq!(loader.refused("chat", &here, &wider).unwrap(), [
+            "http",
+            "moonframe.view"
+        ]);
+    }
+
+    #[test]
+    fn a_place_inside_the_users_folder_is_named_from_it() {
+        let user = Path::new("/home/me/.config/moonframe/profiles/app");
+        assert_eq!(
+            place(user, &user.join("packages/./x/../y/providers/chat")),
+            "packages/y/providers/chat"
+        );
+        assert_eq!(place(user, Path::new("/elsewhere/chat")), "/elsewhere/chat");
     }
 }
