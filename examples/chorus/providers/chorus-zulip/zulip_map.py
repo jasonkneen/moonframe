@@ -7,6 +7,8 @@ show in the channel; each other topic shows as a thread, its first loaded
 message as the root, titled with the topic.
 """
 
+import json
+
 # Unicode emoji Chorus offers, with the names Zulip knows them by.
 EMOJI_NAMES = {
     "👍": "+1", "👎": "-1", "🎉": "tada", "🚀": "rocket", "❤️": "heart", "❤": "heart",
@@ -118,6 +120,33 @@ def timeline(messages, self_id, flat_topics=("",)):
         else:
             root["replies"].append(protocol_message(m, self_id))
     return out
+
+
+# What one timeline publish may hold: Moonframe refuses a line over 1 MiB or
+# with over 10,000 values.
+MAX_SHOWN = 150
+MAX_REPLIES = 50
+MAX_BYTES = 512 * 1024
+
+
+def bounded(messages):
+    """The newest messages that fit one publish: at most MAX_SHOWN in all,
+    replies included (the newest MAX_REPLIES of a thread), and MAX_BYTES of
+    JSON, dropping the oldest first."""
+    shown = []
+    total = 0
+    for m in reversed(messages):
+        replies = m.get("replies") or []
+        if len(replies) > MAX_REPLIES:
+            m = dict(m, replies=replies[-MAX_REPLIES:])
+        total += 1 + len(m["replies"])
+        if total > MAX_SHOWN and shown:
+            break
+        shown.append(m)
+    shown.reverse()
+    while len(shown) > 1 and len(json.dumps(shown, ensure_ascii=False).encode("utf-8")) > MAX_BYTES:
+        shown.pop(0)
+    return shown
 
 
 def untitled(body, topic):

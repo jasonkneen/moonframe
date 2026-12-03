@@ -154,10 +154,49 @@ class TestPluginRuntime(unittest.TestCase):
         self.sign_in()
         bob = next(m["id"] for m in self.rt.snapshot()["members"] if m["name"] == "Bob Builder")
         self.rt.handle_message({"cmd": "quick_dm", "member_id": bob, "text": "lunch?"})
-        self.assertIn({"op": "create_dm", "user_ids": [BOB]}, self.outbox())
-        self.event({"ev": "opened", "room_id": DM})
+        create = next(m for m in self.outbox() if m["op"] == "create_dm")
+        self.assertEqual(create["user_ids"], [BOB])
+        # Another room opening first (a join) does not get the draft.
+        self.event({"ev": "opened", "room_id": ROOM})
+        self.assertNotIn("lunch?", [m.get("text") for m in self.outbox()])
+        self.event({"ev": "opened", "room_id": DM, "request": create["request"]})
         self.assertTrue(self.rt.snapshot()["channel"].get("is_dm"))
         self.assertIn({"op": "send", "room_id": DM, "text": "lunch?"}, self.outbox())
+
+    def test_a_failed_direct_message_drops_its_draft(self):
+        self.sign_in()
+        bob = next(m["id"] for m in self.rt.snapshot()["members"] if m["name"] == "Bob Builder")
+        self.rt.handle_message({"cmd": "quick_dm", "member_id": bob, "text": "secret"})
+        create = next(m for m in self.outbox() if m["op"] == "create_dm")
+        self.event({"ev": "notice", "text": "could not start the chat", "tone": "danger"})
+        self.event({"ev": "opened", "room_id": DM, "request": create["request"]})
+        self.assertNotIn("secret", [m.get("text") for m in self.outbox()])
+
+    def test_a_reaction_on_a_thread_reply_targets_the_reply(self):
+        self.sign_in()
+        snap = self.rt.snapshot()
+        root = snap["messages"][0]["id"]
+        reply = self.rt.plugins.known("acme").ids.event("$reply")
+        self.rt.handle_message({"cmd": "toggle_reaction", "message_id": root, "reply_id": reply, "emoji": "👍"})
+        self.assertIn({"op": "react", "room_id": ROOM, "event_id": "$reply", "key": "👍"}, self.outbox())
+
+    def test_a_search_hit_on_a_reply_opens_its_thread(self):
+        self.sign_in()
+        snap = self.rt.snapshot()
+        root = snap["messages"][0]["id"]
+        reply = self.rt.plugins.known("acme").ids.event("$reply")
+        self.rt.handle_message({"cmd": "search_jump", "id": f"{snap['channel_id']}:{root}:{reply}"})
+        snap = self.rt.snapshot()
+        self.assertEqual((snap["drawer"], snap["focused_reply_id"]), ("thread", reply))
+        self.assertEqual(snap["thread"]["parent"]["id"], root)
+
+    def test_a_large_organization_publishes_a_bounded_member_list(self):
+        self.sign_in()
+        self.event({"ev": "members", "members": [{"id": f"@u{i}:x", "name": f"User {i}"} for i in range(5000)]})
+        snap = self.rt.snapshot()
+        self.assertLessEqual(len(snap["members"]), 300)
+        self.assertEqual(snap["members"][0]["id"], snap["self"]["id"])
+        self.assertLessEqual(sum(len(g["members"]) for g in snap["member_groups"]), 300)
 
     def test_signing_out_returns_to_demo_mode_and_forgets(self):
         self.sign_in()

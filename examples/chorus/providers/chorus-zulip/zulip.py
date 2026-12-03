@@ -20,6 +20,9 @@ import zulip_map as zm
 from zulip_api import Zulip, ZulipError, normalize_server
 
 RELAY = "backends"
+# The most messages kept per room, and the most members in one publish.
+CACHED = 150
+MEMBER_BATCH = 1000
 _data = os.environ.get("XDG_DATA_HOME", "")
 _profile = re.sub(r"[^A-Za-z0-9_-]", "-", os.environ.get("MOONFRAME_PROFILE", "chorus"))
 DATA = (_data if _data.startswith("/") else os.path.expanduser("~/.local/share")) + f"/moonframe/{_profile}/zulip"
@@ -160,10 +163,18 @@ class Backend:
 
     # ----- the event queue --------------------------------------------
 
-    def _connect(self, client):
+    def _connect(self, client, expected=None):
+        """Registers an event queue for `client` and makes it the account.
+        `expected` is the generation of a poller replacing its expired queue:
+        when the account changed meanwhile (signed out, or another signed
+        in), it gives up instead of bringing the old account back. A
+        replacement queue reopens the room that was open."""
         state = client.register()
         me = client.me()
         with self.lock:
+            if expected is not None and expected != self.generation:
+                return
+            reopen = self.active if expected is not None else None
             self.generation += 1
             generation = self.generation
             self._reset()
@@ -171,10 +182,18 @@ class Backend:
             self.self_id = int(me["user_id"])
             self.me = me
             self._absorb_register(state)
-        self.say("members", members=[{"id": uid, "name": u.get("full_name", "")} for uid, u in self.users.items()])
+            people = [{"id": uid, "name": u.get("full_name", "")} for uid, u in self.users.items()]
+        # A publish holds at most 10,000 values: name everyone in batches.
+        for start in range(0, len(people), MEMBER_BATCH):
+            self.say("members", members=people[start:start + MEMBER_BATCH])
         self.emit_rooms()
         threading.Thread(target=self._poll, args=(generation, state["queue_id"], state["last_event_id"]),
                          daemon=True).start()
+        if reopen:
+            try:
+                self.open(reopen)
+            except ZulipError as exc:
+                self.say("notice", text=f"Zulip: {exc}", tone="danger")
 
     def _absorb_register(self, state):
         people = state.get("realm_users", []) + state.get("cross_realm_bots", [])
@@ -193,6 +212,7 @@ class Backend:
 
     def _poll(self, generation, queue_id, last_event_id):
         pause = 1
+        failing = False
         while True:
             with self.lock:
                 if generation != self.generation:
@@ -201,16 +221,24 @@ class Backend:
             try:
                 events = client.events(queue_id, last_event_id)["events"]
                 pause = 1
+                if failing and generation == self.generation:
+                    failing = False
+                    self.status("live")
             except ZulipError as exc:
                 if exc.code == "BAD_EVENT_QUEUE_ID":
+                    # The server dropped the queue (idle too long): register
+                    # a new one, unless the account changed meanwhile.
+                    if generation != self.generation:
+                        return
                     try:
-                        self._connect(client)
+                        self._connect(client, expected=generation)
                     except ZulipError:
                         time.sleep(pause)
                         pause = min(pause * 2, 30)
                         continue
                     return
                 if generation == self.generation:
+                    failing = True
                     self.status("error", str(exc))
                 time.sleep(pause)
                 pause = min(pause * 2, 30)
@@ -233,7 +261,7 @@ class Backend:
             if rid.startswith("d:") and rid not in self.dms:
                 self.dms.insert(0, rid)
             if rid in self.cache:
-                self.cache[rid][m["id"]] = m
+                self._cache_message(rid, m)
                 self.emit_timeline(rid)
             if rid != self.active and int(m.get("sender_id", 0)) != self.self_id:
                 self.unread[rid] = self.unread.get(rid, 0) + 1
@@ -300,6 +328,14 @@ class Backend:
             reactions.append(entry)
         m["reactions"] = reactions
 
+    def _cache_message(self, rid, m):
+        """Keeps the newest CACHED messages of a room, so a busy one stays
+        within what a publish may carry and memory stays bounded."""
+        msgs = self.cache.setdefault(rid, {})
+        msgs[m["id"]] = m
+        for old in sorted(msgs)[:-CACHED]:
+            del msgs[old]
+
     def _find(self, message_id):
         for msgs in self.cache.values():
             if message_id in msgs:
@@ -313,7 +349,8 @@ class Backend:
 
     def emit_timeline(self, rid):
         msgs = list(self.cache.get(rid, {}).values())
-        self.say("timeline", room_id=rid, messages=zm.timeline(msgs, self.self_id, self.flat_topics), more=False)
+        shown = zm.bounded(zm.timeline(msgs, self.self_id, self.flat_topics))
+        self.say("timeline", room_id=rid, messages=shown, more=False)
 
     # ----- commands ----------------------------------------------------
 
@@ -379,13 +416,13 @@ class Backend:
             self.say("opened", room_id=zm.stream_room(created["stream_id"]))
         self.say("notice", text=f"Created #{name}", tone="accent")
 
-    def create_dm(self, user_ids):
+    def create_dm(self, user_ids, request=None):
         rid = zm.dm_room([int(u) for u in user_ids], self.self_id)
         with self.lock:
             if rid not in self.dms:
                 self.dms.insert(0, rid)
             self.emit_rooms()
-        self.say("opened", room_id=rid)
+        self.say("opened", room_id=rid, request=request)
 
     def join(self, rid):
         kind, target = zm.parse_room(rid) or (None, None)
@@ -433,7 +470,7 @@ class Backend:
         elif op == "create_room":
             self.create_room(cmd.get("name", ""), bool(cmd.get("private")))
         elif op == "create_dm":
-            self.create_dm(cmd.get("user_ids") or [])
+            self.create_dm(cmd.get("user_ids") or [], cmd.get("request"))
         elif op == "join":
             self.join(rid)
         elif op == "leave":

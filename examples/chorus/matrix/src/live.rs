@@ -30,11 +30,35 @@ use {
 use crate::{
     protocol::Out,
     rooms,
-    timeline::{RoomLog, event_id},
+    timeline::{Message, RoomLog, event_id},
 };
 
-/// The most messages a timeline event carries.
+/// What one timeline publish carries: Moonframe refuses a line over 1 MiB or
+/// with over 10,000 values, so at most SHOWN messages counting replies (the
+/// newest REPLIES of a thread), within BYTES of JSON.
 const SHOWN: usize = 150;
+const REPLIES: usize = 50;
+const BYTES: usize = 512 * 1024;
+
+/// The newest messages that fit one publish, the oldest dropped first.
+pub fn bounded(messages: Vec<Message>) -> Vec<Message> {
+    let mut shown = Vec::new();
+    let mut total = 0;
+    for mut message in messages.into_iter().rev() {
+        let extra = message.replies.len().saturating_sub(REPLIES);
+        message.replies.drain(..extra);
+        total += 1 + message.replies.len();
+        if total > SHOWN && !shown.is_empty() {
+            break;
+        }
+        shown.push(message);
+    }
+    shown.reverse();
+    while shown.len() > 1 && serde_json::to_vec(&shown).map_or(0, |v| v.len()) > BYTES {
+        shown.remove(0);
+    }
+    shown
+}
 
 /// What the sync loop and the commands share.
 #[derive(Default)]
@@ -54,10 +78,7 @@ pub fn emit_timeline(shared: &SharedRef, out: &Out, room_id: &str) {
     let Some(log) = guard.logs.get(room_id) else {
         return;
     };
-    // A publish holds at most 10,000 values: the newest messages are enough.
-    let mut messages = log.project(&guard.self_id);
-    let extra = messages.len().saturating_sub(SHOWN);
-    messages.drain(..extra);
+    let messages = bounded(log.project(&guard.self_id));
     out.emit(
         "timeline",
         json!({ "room_id": room_id, "messages": messages, "more": log.prev_token.is_some() }),
@@ -127,6 +148,7 @@ pub async fn run(client: Client, shared: SharedRef, out: Out) {
         .filter(filter())
         .timeout(Duration::ZERO);
     let mut first = true;
+    let mut failing = false;
     let mut pause = 1u64;
     status(Some(&client), &out, "syncing", None, true);
     loop {
@@ -136,9 +158,13 @@ pub async fn run(client: Client, shared: SharedRef, out: Out) {
                     .token(response.next_batch.clone())
                     .timeout(Duration::from_secs(30));
                 absorb(&client, &shared, &out, response).await;
-                if first {
+                // Live once the first sync is in, and again after errors.
+                if first || failing {
+                    if first {
+                        emit_rooms(&client, &shared, &out).await;
+                    }
                     first = false;
-                    emit_rooms(&client, &shared, &out).await;
+                    failing = false;
                     status(Some(&client), &out, "live", None, true);
                 }
                 pause = 1;
@@ -158,6 +184,7 @@ pub async fn run(client: Client, shared: SharedRef, out: Out) {
                     );
                     return;
                 }
+                failing = true;
                 status(Some(&client), &out, "error", Some(error.to_string()), true);
                 tokio::time::sleep(Duration::from_secs(pause)).await;
                 pause = (pause * 2).min(30);
@@ -314,4 +341,54 @@ pub async fn unlock(room: &Room, shared: &SharedRef) -> bool {
 
 fn event_id_matches(value: &Value, id: &str) -> bool {
     event_id(value).as_deref() == Some(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        super::{BYTES, REPLIES, SHOWN, bounded},
+        crate::timeline::Message,
+    };
+
+    fn message(id: usize, body: &str, replies: usize) -> Message {
+        Message {
+            id: format!("${id}"),
+            author_id: "@a:x".into(),
+            ts_ms: id as i64,
+            body: body.into(),
+            kind: "text".into(),
+            edited: false,
+            locked: false,
+            attachments: Vec::new(),
+            reactions: Vec::new(),
+            replies: (0..replies)
+                .map(|r| message(100_000 + r, "reply", 0))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_publish_stays_within_the_host_limits() {
+        // Many messages, long threads, and bodies near a homeserver's limit.
+        let big = "x".repeat(60_000);
+        let messages: Vec<Message> = (0..400)
+            .map(|i| {
+                message(
+                    i,
+                    &big,
+                    if i % 7 == 0 {
+                        300
+                    } else {
+                        0
+                    },
+                )
+            })
+            .collect();
+        let shown = bounded(messages);
+        let total: usize = shown.iter().map(|m| 1 + m.replies.len()).sum();
+        assert!(total <= SHOWN);
+        assert!(shown.iter().all(|m| m.replies.len() <= REPLIES));
+        assert!(serde_json::to_vec(&shown).unwrap().len() <= BYTES);
+        assert_eq!(shown.last().unwrap().id, "$399", "the newest stay");
+    }
 }

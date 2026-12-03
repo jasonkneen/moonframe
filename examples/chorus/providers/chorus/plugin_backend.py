@@ -42,7 +42,9 @@ class PluginBackend:
         self.just_connected = False
         self.dropped = False
         self.notices = []
-        self._pending_dm_text = None
+        # The first line of a direct message being created: (request, text).
+        self._pending_dm = None
+        self._requests = 0
         self.ids = Ids()
         self.store = empty_store(self)
 
@@ -97,6 +99,7 @@ class PluginBackend:
         self.error = None
         self.want_switch = True
         self.store = empty_store(self)
+        self._pending_dm = None
 
     def restore(self):
         self.signing_in()
@@ -104,6 +107,7 @@ class PluginBackend:
 
     def disconnect(self, clear_saved=False):
         self.want_switch = False
+        self._pending_dm = None
         self._send({"op": "logout", "forget": bool(clear_saved)})
         self.state = "logged_out"
 
@@ -150,13 +154,17 @@ class PluginBackend:
             raw = str(event.get("room_id") or "")
             if raw:
                 self.open(self.ids.room(raw))
-                text = self._pending_dm_text
-                self._pending_dm_text = None
-                if text:
-                    self._send({"op": "send", "room_id": raw, "text": text})
+                # Only the direct message this draft asked for gets it.
+                pending = self._pending_dm
+                if pending and event.get("request") == pending[0]:
+                    self._pending_dm = None
+                    self._send({"op": "send", "room_id": raw, "text": pending[1]})
             return True
         if kind == "notice":
             self.notices.append((str(event.get("text") or ""), event.get("tone") or "muted"))
+            if event.get("tone") == "danger":
+                # A failed request: a draft waiting on it must not go out later.
+                self._pending_dm = None
             return True
         return False
 
@@ -241,8 +249,10 @@ class PluginBackend:
                 self._send({"op": "redact", "room_id": room, "event_id": ids.raw(msg["message_id"])})
         elif cmd == "toggle_reaction":
             emoji = (msg.get("emoji") or "").strip()
-            if emoji and msg.get("message_id"):
-                self._send({"op": "react", "room_id": room, "event_id": ids.raw(msg["message_id"]), "key": emoji})
+            # A thread reply's reaction names the root and the reply: the reply's.
+            target = msg.get("reply_id") or msg.get("message_id")
+            if emoji and target:
+                self._send({"op": "react", "room_id": room, "event_id": ids.raw(target), "key": emoji})
         elif cmd == "create_channel":
             name = (msg.get("name") or "").strip()
             if name:
@@ -255,8 +265,11 @@ class PluginBackend:
             store["picker_mode"] = None
             store["profile_id"] = None
             if users:
-                self._pending_dm_text = (msg.get("text") or "").strip() or None
-                self._send({"op": "create_dm", "user_ids": users})
+                self._requests += 1
+                request = f"dm-{self._requests}"
+                text = (msg.get("text") or "").strip()
+                self._pending_dm = (request, text) if text else None
+                self._send({"op": "create_dm", "user_ids": users, "request": request})
         elif cmd == "join_channel":
             if msg.get("channel_id"):
                 self._send({"op": "join", "room_id": ids.raw(msg["channel_id"])})
@@ -335,3 +348,8 @@ class PluginBackend:
             parts = str(msg.get("id") or "").split(":")
             if len(parts) >= 2:
                 self.open(parts[0], parts[1])
+                if len(parts) >= 3:
+                    # A reply: open its thread on it.
+                    store["thread_id"] = parts[1]
+                    store["drawer"] = "thread"
+                    store["focused_reply_id"] = parts[2]

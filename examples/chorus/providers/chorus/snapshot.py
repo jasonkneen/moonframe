@@ -245,10 +245,23 @@ def build_search(store):
     return {"query": query, "tokens": tokens, "sort": sort, "results": results[:30], "total": len(results)}
 
 
-def build_member_groups(store):
+# The most members a snapshot lists: a server's whole organization can be
+# thousands, past what one publish may carry (10,000 values, 1 MiB).
+MAX_MEMBERS = 300
+
+
+def shown_members(store):
+    """You first, then the others online, then the rest, at most MAX_MEMBERS."""
+    self_id = store.get("self_id")
+    members = list(store["members"].values())
+    members.sort(key=lambda m: (m.get("id") != self_id, m.get("status") in ("offline", "invisible")))
+    return members[:MAX_MEMBERS]
+
+
+def build_member_groups(store, members=None):
     groups_map = {}
     order = ["Online", "Design", "Engineering", "Offline"]
-    for m in store["members"].values():
+    for m in store["members"].values() if members is None else members:
         g = m.get("group") or ("Offline" if m.get("status") in ("offline", "invisible") else "Online")
         groups_map.setdefault(g, []).append(m)
     groups = []
@@ -487,8 +500,8 @@ def out(store, typing_phase, campfire_status=None, backends=None, outbox=None):
         "thread": thread_data,
         "pinned": pinned,
         "files": active_ch.get("files", []),
-        "members": list(store["members"].values()),
-        "member_groups": build_member_groups(store),
+        "members": shown_members(store),
+        "member_groups": build_member_groups(store, shown_members(store)),
         "profile_id": store.get("profile_id"),
         "profile": member_of(store, store["profile_id"]) if store.get("profile_id") else None,
         "picker_mode": store.get("picker_mode"),

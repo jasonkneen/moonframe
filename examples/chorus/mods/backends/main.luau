@@ -5,6 +5,11 @@
 -- each one's sign-in form, and each of its actions. Sign-ins go straight to
 -- the backend, so passwords never pass through Chorus's published state.
 -- The shell mounts it; it draws nothing while no dialog is open.
+--
+-- Any mod can send this one a message, so the dialog trusts none it did not
+-- draw itself: what is typed and the sign-in carry a token made when the
+-- dialog opens, which no other mod can know, and which fields go where comes
+-- only from `provider/chorus` (published by the provider, never by a mod).
 
 local dialog = use "dialog"
 
@@ -19,6 +24,10 @@ type State = {
 	open: string?,
 	action: string?,
 	values: { [string]: string },
+	-- The open dialog's token, and each backend's fields and actions as
+	-- `provider/chorus` last said.
+	token: string,
+	specs: { [string]: any },
 }
 
 local PREFIX = "provider/chorus-"
@@ -110,22 +119,42 @@ local function close(state: State)
 	state.open = nil
 	state.action = nil
 	state.values = {}
+	state.token = ""
 end
 
--- `form` is what the view drew: the backend, the action, the fields.
-local function submit(state: State, form: any): (State, { any }?)
-	local id = tostring(form.backend)
-	local fields: { any } = if type(form.fields) == "table" then form.fields else {}
-	if id ~= state.open or not filled(fields, state.values) then
+-- A token for the dialog now opening; Luau seeds each state's generator
+-- apart, so another mod can't guess it.
+local function new_token(): string
+	return string.format("%08x%08x%08x", math.random(0, 0x7fffffff), math.random(0, 0x7fffffff), math.random(0, 0x7fffffff))
+end
+
+local function from_dialog(state: State, msg: any): boolean
+	return state.token ~= "" and msg.token == state.token
+end
+
+-- A sign-in or an action from the open dialog. Its fields come from the
+-- backend's spec, never from the message.
+local function submit(state: State, msg: any): (State, { any }?)
+	local id = state.open
+	if not id or not from_dialog(state, msg) then
+		return state, nil
+	end
+	local spec = state.specs[id]
+	if not spec then
+		return state, nil
+	end
+	local fields = form_fields(spec, state.action)
+	if not filled(fields, state.values) then
 		return state, nil
 	end
 	local values: { [string]: string } = {}
 	for _, f in fields do
 		values[f.id] = value_of(f, state.values)
 	end
-	if form.action then
+	if state.action then
+		local action = state.action
 		close(state)
-		return state, { backend_send(id, { op = "action", action = tostring(form.action), fields = values }) }
+		return state, { backend_send(id, { op = "action", action = action, fields = values }) }
 	end
 	-- Secrets leave with the sign-in and are never kept in saved state.
 	local kept: { [string]: string } = {}
@@ -142,7 +171,7 @@ local function submit(state: State, form: any): (State, { any }?)
 		}
 end
 
-local function field_input(f: any, index: number, value: string, first: boolean, form: any): Element
+local function field_input(f: any, index: number, value: string, first: boolean, form: any, token: string): Element
 	return ui.column {
 		gap = "small",
 		ui.text { f.label or f.id, class = "ch-field-label" },
@@ -150,7 +179,7 @@ local function field_input(f: any, index: number, value: string, first: boolean,
 			id = `backend-field-{index}`,
 			value = value,
 			placeholder = f.placeholder or "",
-			change = { field = f.id },
+			change = { field = f.id, token = token },
 			submit = form,
 			secret = f.secret == true,
 			focus = first,
@@ -237,6 +266,7 @@ return mod<<State>> {
 		state.sent = if type(state.sent) == "number" then state.sent else 0
 		state.seen = {}
 		state.asked = {}
+		state.specs = {}
 		-- Dialogs and what was typed in them do not come back.
 		close(state)
 		return state
@@ -251,6 +281,11 @@ return mod<<State>> {
 		end
 		if msg.topic == "provider/chorus" then
 			local value = msg.value
+			local specs = {}
+			for _, b in (value and value.backends) or {} do
+				specs[b.id] = { fields = b.fields, actions = b.actions }
+			end
+			state.specs = specs
 			return state, relay_outbox(state, value and value.outbox, (value and value.backends) or {})
 		elseif type(msg.topic) == "string" and string.sub(msg.topic, 1, #PREFIX) == PREFIX then
 			local id = string.sub(msg.topic, #PREFIX + 1)
@@ -264,19 +299,20 @@ return mod<<State>> {
 			close(state)
 			state.open = tostring(msg.open)
 			state.action = if msg.action then tostring(msg.action) else nil
+			state.token = new_token()
 			return state, { { to = "shell", msg = "dismiss-demo-menu" } }
 		elseif msg.campfire then
 			close(state)
 			return state, { { to = "shell", msg = { open_campfire = true } } }
-		elseif msg.form then
-			return submit(state, msg.form)
+		elseif msg.submit then
+			return submit(state, msg)
 		elseif msg.sign_out then
 			return state,
 				{
 					chorus_send({ cmd = "backend_disconnect", backend = tostring(msg.sign_out), forget = true }),
 					{ to = "shell", msg = "dismiss-demo-menu" },
 				}
-		elseif msg.field then
+		elseif msg.field and from_dialog(state, msg) then
 			state.values[tostring(msg.field)] = tostring(msg.value or "")
 		end
 		return state
@@ -306,14 +342,14 @@ return mod<<State>> {
 		end
 		local fields = form_fields(backend, state.action)
 		local busy = not action and (backend.state == "building" or backend.state == "connecting" or backend.state == "syncing")
-		local form = { form = { backend = backend.id, action = state.action, fields = fields } }
+		local form = { submit = true, token = state.token }
 		local body: { any } = {}
 		local note = if action then nil else status_line(backend)
 		if note then
 			table.insert(body, note)
 		end
 		for index, f in fields do
-			table.insert(body, field_input(f, index, value_of(f, state.values), index == 1, form))
+			table.insert(body, field_input(f, index, value_of(f, state.values), index == 1, form, state.token))
 		end
 		if not action and backend.note and backend.note ~= "" then
 			table.insert(body, ui.text { backend.note, size = "small", tone = "muted" })

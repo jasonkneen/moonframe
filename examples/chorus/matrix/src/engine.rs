@@ -232,7 +232,7 @@ impl Engine {
                 self.opened(&room).await;
                 self.out.notice(format!("Created #{name}"), "accent");
             },
-            Command::CreateDm { user_ids } => {
+            Command::CreateDm { user_ids, request } => {
                 let client = self.client()?;
                 let users = user_ids
                     .iter()
@@ -248,18 +248,18 @@ impl Engine {
                         .await
                         .context("could not start the chat")?,
                     many => {
-                        let mut request = CreateRoom::new();
-                        request.invite = many.to_vec();
-                        request.is_direct = true;
-                        request.preset = Some(RoomPreset::TrustedPrivateChat);
-                        request.initial_state = vec![encryption_state()?];
+                        let mut create = CreateRoom::new();
+                        create.invite = many.to_vec();
+                        create.is_direct = true;
+                        create.preset = Some(RoomPreset::TrustedPrivateChat);
+                        create.initial_state = vec![encryption_state()?];
                         client
-                            .create_room(request)
+                            .create_room(create)
                             .await
                             .context("could not start the chat")?
                     },
                 };
-                self.opened(&room).await;
+                self.opened_for(&room, request).await;
             },
             Command::Join { room_id } => {
                 let client = self.client()?;
@@ -393,11 +393,17 @@ impl Engine {
     }
 
     async fn opened(&mut self, room: &Room) {
+        self.opened_for(room, None).await;
+    }
+
+    /// Tells Chorus to show the room; `request` names the command it answers.
+    async fn opened_for(&mut self, room: &Room, request: Option<String>) {
         let id = room.room_id().to_string();
         if let Some(client) = self.client.clone() {
             live::emit_rooms(&client, &self.shared, &self.out).await;
         }
-        self.out.emit("opened", json!({ "room_id": id }));
+        self.out
+            .emit("opened", json!({ "room_id": id, "request": request }));
     }
 
     fn client(&self) -> Result<Client> {

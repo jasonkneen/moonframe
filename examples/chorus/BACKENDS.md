@@ -75,7 +75,7 @@ Each event is a JSON object with `ev` naming it.
 | `timeline` | `room_id`, `messages`: the room's messages, oldest first, each a **message**; `more` | after `open`, and when a message in a loaded room arrives, changes or goes |
 | `members` | `members`: `{ id, name }`; optional `room_id` (then also its member count) | after signing in or opening a room |
 | `typing` | `room_id`, `user_ids` | as people start and stop |
-| `opened` | `room_id` | after `create_room`, `create_dm` or `join`: Chorus switches to it |
+| `opened` | `room_id`, and `request` when answering a command that carried one | after `create_room`, `create_dm` or `join`: Chorus switches to it |
 | `notice` | `text`, `tone` (`accent`, `muted`, `danger`) | a line for the user: a failed send, a created room |
 
 `state` is `logged_out`, `building` (preparing, say compiling), `connecting`,
@@ -127,7 +127,7 @@ gives yours back in commands.
 | `react` | `room_id`, `event_id`, `key`: add it, or take back yours |
 | `typing` | `room_id`, `typing` |
 | `create_room` | `name`, `private` |
-| `create_dm` | `user_ids` |
+| `create_dm` | `user_ids`, `request` (echo it on the `opened` that answers) |
 | `join`, `leave` | `room_id` |
 | `set_topic` | `room_id`, `topic` |
 

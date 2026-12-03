@@ -6,13 +6,15 @@ it commands. (Checked against a live server by hand: see BACKENDS.md.)"""
 import json
 import os
 import sys
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import zulip_map as zm
-from zulip import Backend, command_of
-from zulip_api import normalize_server
+from zulip import CACHED, Backend, command_of
+from zulip_api import Zulip, ZulipError, normalize_server
 
 ME = 8
 
@@ -121,6 +123,77 @@ class TestProtocol(unittest.TestCase):
         self.assertEqual(len(m["reactions"]), 1)
         Backend._set_reaction(m, entry, False)
         self.assertEqual(m["reactions"], [])
+
+
+class TestLimits(unittest.TestCase):
+    def test_a_timeline_stays_within_the_host_limits(self):
+        big = "x" * 10_000
+        messages = [msg(i, f"topic {i % 5}" if i % 3 else "", ts=i, content=big) for i in range(1, 600)]
+        shown = zm.bounded(zm.timeline(messages, ME))
+        self.assertLessEqual(sum(1 + len(m["replies"]) for m in shown), zm.MAX_SHOWN)
+        self.assertTrue(all(len(m["replies"]) <= zm.MAX_REPLIES for m in shown))
+        self.assertLessEqual(len(json.dumps(shown).encode()), zm.MAX_BYTES)
+
+    def test_a_busy_room_keeps_only_its_newest_messages(self):
+        backend = Backend("/nonexistent", lambda ev, **f: None)
+        for i in range(CACHED + 50):
+            backend._cache_message("s:4", msg(i))
+        self.assertEqual(len(backend.cache["s:4"]), CACHED)
+        self.assertEqual(min(backend.cache["s:4"]), 50)
+
+
+class FakeClient:
+    """Answers `register` and `me` as a server would, one account."""
+
+    def __init__(self, user_id):
+        self.server = "https://x"
+        self.user_id = user_id
+
+    def register(self):
+        return {"queue_id": "q", "last_event_id": -1, "realm_users": [{"user_id": self.user_id, "full_name": "U"}]}
+
+    def me(self):
+        return {"user_id": self.user_id}
+
+    def events(self, *_):
+        threading.Event().wait(60)
+
+
+class TestAccounts(unittest.TestCase):
+    def test_a_recovering_queue_never_brings_back_a_signed_out_account(self):
+        said = []
+        backend = Backend("/nonexistent", lambda ev, **f: said.append(ev))
+        backend._connect(FakeClient(8))
+        stale = backend.generation
+        backend.logout(forget=False)
+        backend._connect(FakeClient(8), expected=stale)
+        self.assertIsNone(backend.client)
+        backend._connect(FakeClient(9))
+        backend._connect(FakeClient(8), expected=stale)
+        self.assertEqual(backend.self_id, 9)
+
+
+class Redirecting(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(302)
+        self.send_header("Location", "http://elsewhere.example/api/v1/users/me")
+        self.end_headers()
+
+    def log_message(self, *_):
+        pass
+
+
+class TestRedirects(unittest.TestCase):
+    def test_a_redirect_is_refused_and_the_key_not_carried(self):
+        server = HTTPServer(("127.0.0.1", 0), Redirecting)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            client = Zulip(f"http://127.0.0.1:{server.server_port}", "me@example.com", "secret-key")
+            with self.assertRaises(ZulipError) as caught:
+                client.me()
+            self.assertIn("redirects to http://elsewhere.example", str(caught.exception))
+        finally:
+            server.shutdown()
 
 
 if __name__ == "__main__":

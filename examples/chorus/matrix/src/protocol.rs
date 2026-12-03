@@ -93,8 +93,11 @@ pub enum Command {
         #[serde(default)]
         private: bool,
     },
+    /// Starts a direct chat; `request` comes back on its `opened`.
     CreateDm {
         user_ids: Vec<String>,
+        #[serde(default)]
+        request: Option<String>,
     },
     Join {
         room_id: String,

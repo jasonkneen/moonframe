@@ -8,6 +8,18 @@ import urllib.parse
 import urllib.request
 
 
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    """Refuses redirects: urllib would carry the Authorization header (and a
+    sign-in's password) to wherever the server points, another host or
+    plain HTTP included."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ZulipError(f"{req.full_url} redirects to {newurl}: give that address as the server")
+
+
+_OPENER = urllib.request.build_opener(_NoRedirects)
+
+
 class ZulipError(Exception):
     def __init__(self, message, code=None):
         super().__init__(message)
@@ -47,8 +59,10 @@ class Zulip:
             token = base64.b64encode(f"{self.email}:{self.api_key}".encode()).decode()
             request.add_header("Authorization", f"Basic {token}")
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with _OPENER.open(request, timeout=timeout) as response:
                 body = response.read()
+        except ZulipError:
+            raise
         except urllib.error.HTTPError as exc:
             body = exc.read()
             try:

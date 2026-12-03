@@ -1,5 +1,8 @@
 //! Signing in, and the session kept between launches: `session.json`
 //! (mode 0600) beside an encrypted SQLite store holding the device's keys.
+//! A new sign-in builds its store in a folder of its own and replaces the
+//! old session only once it went through, so a mistyped password or a
+//! server that is down never costs the keys of the device signed in now.
 
 use std::{
     fs,
@@ -24,19 +27,46 @@ struct Saved {
     /// Encrypts the SQLite store; made once per sign-in.
     passphrase: String,
     session: MatrixSession,
+    /// The store's folder, in the data folder.
+    #[serde(default = "first_store")]
+    store: String,
+}
+
+fn first_store() -> String {
+    "store".into()
 }
 
 pub struct Paths {
+    dir: PathBuf,
     session: PathBuf,
-    store: PathBuf,
 }
 
 impl Paths {
     pub fn new(dir: &Path) -> Self {
         Self {
+            dir: dir.to_owned(),
             session: dir.join("session.json"),
-            store: dir.join("store"),
         }
+    }
+
+    fn saved(&self) -> Option<Saved> {
+        serde_json::from_slice(&fs::read(&self.session).ok()?).ok()
+    }
+
+    /// Every store folder in the data folder: `store` and `store-<id>`.
+    fn stores(&self) -> Vec<PathBuf> {
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return Vec::new();
+        };
+        entries
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n == "store" || n.starts_with("store-"))
+            })
+            .collect()
     }
 
     pub fn has_session(&self) -> bool {
@@ -61,9 +91,34 @@ pub async fn login(paths: &Paths, homeserver: &str, user: &str, password: &str) 
     if homeserver.trim().is_empty() || user.trim().is_empty() || password.is_empty() {
         bail!("homeserver, user and password are all needed");
     }
-    forget(paths);
+    let store = format!("store-{}", random_hex(6)?);
+    let folder = paths.dir.join(&store);
+    match sign_in(paths, &store, homeserver, user, password).await {
+        Ok(client) => {
+            // The new session is saved: the stores of earlier ones go.
+            for old in paths.stores() {
+                if old != folder {
+                    let _ = fs::remove_dir_all(old);
+                }
+            }
+            Ok(client)
+        },
+        Err(error) => {
+            let _ = fs::remove_dir_all(&folder);
+            Err(error)
+        },
+    }
+}
+
+async fn sign_in(
+    paths: &Paths,
+    store: &str,
+    homeserver: &str,
+    user: &str,
+    password: &str,
+) -> Result<Client> {
     let passphrase = random_hex(32)?;
-    let client = build(homeserver.trim(), &paths.store, &passphrase).await?;
+    let client = build(homeserver.trim(), &paths.dir.join(store), &passphrase).await?;
     let request = client
         .matrix_auth()
         .login_username(user.trim(), password)
@@ -93,6 +148,7 @@ pub async fn login(paths: &Paths, homeserver: &str, user: &str, password: &str) 
         homeserver: client.homeserver().to_string(),
         passphrase,
         session,
+        store: store.to_owned(),
     };
     write_private(&paths.session, &serde_json::to_vec_pretty(&saved)?)?;
     Ok(client)
@@ -100,11 +156,16 @@ pub async fn login(paths: &Paths, homeserver: &str, user: &str, password: &str) 
 
 /// Signs in again with the saved session, or `None` when there is none.
 pub async fn restore(paths: &Paths) -> Result<Option<Client>> {
-    let Ok(bytes) = fs::read(&paths.session) else {
+    if !paths.has_session() {
         return Ok(None);
-    };
-    let saved: Saved = serde_json::from_slice(&bytes).context("the saved session is unreadable")?;
-    let client = build(&saved.homeserver, &paths.store, &saved.passphrase).await?;
+    }
+    let saved = paths.saved().context("the saved session is unreadable")?;
+    let client = build(
+        &saved.homeserver,
+        &paths.dir.join(&saved.store),
+        &saved.passphrase,
+    )
+    .await?;
     client
         .restore_session(saved.session)
         .await
@@ -115,7 +176,9 @@ pub async fn restore(paths: &Paths) -> Result<Option<Client>> {
 /// Drops the saved session and the device's store.
 pub fn forget(paths: &Paths) {
     let _ = fs::remove_file(&paths.session);
-    let _ = fs::remove_dir_all(&paths.store);
+    for store in paths.stores() {
+        let _ = fs::remove_dir_all(store);
+    }
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -157,6 +220,26 @@ mod tests {
                 0o600
             );
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_sign_in_keeps_the_saved_session() {
+        let dir = std::env::temp_dir().join(format!("chorus-matrix-keep-{}", std::process::id()));
+        let paths = Paths::new(&dir);
+        write_private(&paths.session, br#"{"kept": true}"#).unwrap();
+        fs::create_dir_all(dir.join("store-old")).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        // Nothing listens on port 9: the sign-in fails.
+        let failed = runtime.block_on(login(&paths, "http://127.0.0.1:9", "alice", "pw"));
+        assert!(failed.is_err());
+        assert_eq!(fs::read(&paths.session).unwrap(), br#"{"kept": true}"#);
+        assert_eq!(paths.stores(), vec![dir.join("store-old")]);
+        forget(&paths);
+        assert!(!paths.has_session() && paths.stores().is_empty());
         fs::remove_dir_all(dir).unwrap();
     }
 
