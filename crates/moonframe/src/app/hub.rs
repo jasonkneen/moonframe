@@ -526,7 +526,7 @@ pub fn open_main_window(cx: &mut App) {
         return;
     };
     let launch = hub.read(cx).launch.clone();
-    let mut workspace = crate::capabilities::open(
+    let mut workspace = crate::capabilities::open_for_window(
         launch.entries.apply(launch.folders.roots()),
         cx.theme().is_dark(),
         None,

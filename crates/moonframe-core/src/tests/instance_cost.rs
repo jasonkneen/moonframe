@@ -57,3 +57,23 @@ return mod {
         at(1.0)
     );
 }
+
+#[test]
+#[ignore = "a timing, run by hand: cargo test --release -p moonframe-core opening_the_starter -- --ignored --nocapture"]
+fn opening_the_starter_app() {
+    let starter = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app");
+    let fastest = |open: &dyn Fn() -> Workspace| {
+        (0..5)
+            .map(|_| {
+                let started = Instant::now();
+                drop(open());
+                started.elapsed()
+            })
+            .min()
+            .unwrap_or_default()
+    };
+    let headless = fastest(&|| Workspace::open(starter.as_path(), false));
+    let window =
+        fastest(&|| Workspace::open_for_window(starter.as_path(), false, None, Default::default()));
+    println!("open, fastest of 5: with demos {headless:?}, for a window {window:?}");
+}

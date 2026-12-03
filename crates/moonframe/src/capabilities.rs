@@ -87,6 +87,16 @@ pub(crate) fn open(
     Workspace::open_with_capabilities(roots, dark, persist, compiled())
 }
 
+/// The same for a window, whose component demos load only when its
+/// Components window opens.
+pub(crate) fn open_for_window(
+    roots: impl Into<Roots>,
+    dark: bool,
+    persist: Option<Box<dyn Persist>>,
+) -> Workspace {
+    Workspace::open_for_window(roots, dark, persist, compiled())
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used)]
 mod tests {

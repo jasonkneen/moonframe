@@ -717,7 +717,7 @@ pub(crate) fn main(mut launch: Moonframe) -> ExitCode {
             .as_ref()
             .and_then(|_| crate::persist::open(&backends, folders.profile.as_deref()));
         // The shell says what window it wants, so it loads first.
-        let mut workspace = crate::capabilities::open(
+        let mut workspace = crate::capabilities::open_for_window(
             launch.entries.apply(folders.roots()),
             cx.theme().is_dark(),
             persist,

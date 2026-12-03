@@ -31,7 +31,10 @@ impl Workspace {
         }
         self.stylesheet.components = rules;
         self.load_scopes();
-        self.load_demos();
+        self.demos_stale = !self.demos_shown;
+        if self.demos_shown {
+            self.load_demos();
+        }
         match self.roots.file("main.luau") {
             Some(_) => {
                 let candidates = self.roots.candidates("main.luau");
@@ -184,7 +187,7 @@ impl Workspace {
 
     /// Loads every component's demo, its file or one made from its example,
     /// keeping each one's state across reloads.
-    fn load_demos(&mut self) {
+    pub(super) fn load_demos(&mut self) {
         let files = self.roots.entries("components/demos", "luau");
         let mut found = BTreeSet::new();
         for component in &mut self.components {

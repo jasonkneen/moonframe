@@ -86,6 +86,9 @@ impl Workspace {
         if shown != self.demos_shown {
             self.demos_shown = shown;
             if shown {
+                if std::mem::take(&mut self.demos_stale) {
+                    self.load_demos();
+                }
                 self.redraw();
             }
         }

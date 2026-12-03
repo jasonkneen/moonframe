@@ -291,6 +291,24 @@ fn a_component_without_a_demo_gets_one_made_from_its_example() {
 }
 
 #[test]
+fn a_window_loads_the_demos_only_once_they_show() {
+    let dir = app(&[]);
+    write(dir.path(), "components/pill.luau", BADGE_COMPONENT);
+    let mut workspace = Workspace::open_for_window(dir.path(), false, None, Default::default());
+    assert!(workspace.demo("pill").is_none(), "loaded with the app");
+    // A reload while hidden leaves them unloaded too.
+    workspace.reload();
+    assert!(workspace.demo("pill").is_none(), "loaded by a reload");
+    workspace.show_demos(true);
+    let (_, slot) = workspace.demo("pill").expect("loaded once shown");
+    assert!(
+        matches!(slot.view(), Some(Node::Stack(_))),
+        "{:?}",
+        slot.error()
+    );
+}
+
+#[test]
 fn component_file_names_are_checked() {
     let dir = app(&[]);
     write(dir.path(), "components/My Card.luau", BADGE_COMPONENT);

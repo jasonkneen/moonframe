@@ -145,6 +145,9 @@ pub struct Workspace {
     /// Whether the component demos are drawn (the Components window is
     /// open); otherwise they are not run.
     demos_shown: bool,
+    /// The demos were not loaded with the rest, being hidden: they load
+    /// when shown.
+    demos_stale: bool,
 }
 
 /// A count for each key of `app`, raised when its value changes, and one
@@ -346,6 +349,28 @@ impl Workspace {
         persist: Option<Box<dyn Persist>>,
         capabilities: BTreeMap<String, bool>,
     ) -> Self {
+        Self::build(roots, dark, persist, capabilities, true)
+    }
+
+    /// The same for a window: the component demos, dozens of states the
+    /// window draws only in its Components window, load when that opens
+    /// ([`Self::show_demos`]) rather than with the app.
+    pub fn open_for_window(
+        roots: impl Into<Roots>,
+        dark: bool,
+        persist: Option<Box<dyn Persist>>,
+        capabilities: BTreeMap<String, bool>,
+    ) -> Self {
+        Self::build(roots, dark, persist, capabilities, false)
+    }
+
+    fn build(
+        roots: impl Into<Roots>,
+        dark: bool,
+        persist: Option<Box<dyn Persist>>,
+        capabilities: BTreeMap<String, bool>,
+        demos_shown: bool,
+    ) -> Self {
         let mut workspace = Self {
             entry_statuses: None,
             view_diagnostics: None,
@@ -386,9 +411,10 @@ impl Workspace {
             versions: Versions::default(),
             style_generation: 0,
             views_run: 0,
-            // Headless checks see every demo; a window turns them off
-            // until its Components window opens.
-            demos_shown: true,
+            // Headless checks see every demo; a window has them off until
+            // its Components window opens.
+            demos_shown,
+            demos_stale: false,
         };
         workspace.shell.restored = workspace.restore(SHELL);
         workspace.reload();
