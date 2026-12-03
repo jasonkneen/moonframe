@@ -4,6 +4,8 @@ import time
 
 from irc_protocol import casefold, irc_to_markdown, mentions_nick, parse_ctcp, split_names_entry, strip_formatting
 from irc_state import (
+    CHANNEL_LIMIT,
+    MEMBER_LIMIT,
     SERVER_BUFFER,
     add_mention,
     add_message,
@@ -15,6 +17,7 @@ from irc_state import (
     ensure_member,
     mark_activity,
     rename_dm,
+    tracked_channel_count,
     workspace,
 )
 
@@ -87,6 +90,13 @@ def handle_message(be, msg, rt):
 
 def _join(be, msg, rt):
     name = msg.param(0)
+    cid = casefold(name, be.mapping)
+    existing = be.store["channels"].get(cid)
+    if existing is None or existing.get("_listed"):
+        if not _is_self(be, msg.nick):
+            return
+        if tracked_channel_count(be.store) >= CHANNEL_LIMIT:
+            return
     ch = ensure_channel(be.store, name, be.mapping)
     cid = ch["id"]
     if _is_self(be, msg.nick):
@@ -99,11 +109,15 @@ def _join(be, msg, rt):
         if be.pending_focus == cid or be.store.get("channel_id") == SERVER_BUFFER:
             _focus(be, cid)
         be.remember_channel(name)
-        be.save()
+        be.request_save()
+        return
+    if not ch.get("joined"):
         return
     member = _who(be, msg)
-    _channel_members(be, cid)[member] = {"prefix": ""}
-    ch["member_count"] = len(ch["_members"])
+    members = _channel_members(be, cid)
+    if member in members or len(members) < MEMBER_LIMIT:
+        members[member] = {"prefix": ""}
+        ch["member_count"] = len(members)
     if len(msg.params) >= 3:
         be.store["members"][member]["bio"] = msg.params[2]
     add_system(be.store, cid, "join", [{"text": msg.nick, "strong": True}, {"text": "joined", "muted": True}], msg.tags)
@@ -130,7 +144,7 @@ def _leave_channel(be, cid):
         fallback = next((c["id"] for c in be.store["channels"].values() if c.get("joined") and c["id"] != cid), SERVER_BUFFER)
         be.store["channel_id"] = fallback
     be.forget_channel(cid)
-    be.save()
+    be.request_save()
 
 
 def _part(be, msg, rt):
@@ -211,7 +225,7 @@ def _nick(be, msg, rt):
         rt.set_toast(f"You are now known as {new}")
         if be.config is not None:
             be.config.nick = new
-            be.save()
+            be.request_save()
 
 
 # --- messages -----------------------------------------------------------------------------------
@@ -235,6 +249,9 @@ def _privmsg(be, msg, rt):
         body = f"_{body.strip()}_"
     from_self = _is_self(be, msg.nick)
     if be.is_channel(target):
+        cid = casefold(target, be.mapping)
+        if cid not in be.store["channels"] and tracked_channel_count(be.store) >= CHANNEL_LIMIT:
+            return
         cid = ensure_channel(be.store, target, be.mapping, joined=False)["id"]
         label = target
     else:
@@ -375,9 +392,13 @@ def _numeric(be, msg, rt):
         return
     if code == "353" and len(args) >= 3:
         cid = casefold(args[1], be.mapping)
+        if cid not in be.store["channels"]:
+            return
         pending = be.names_pending.setdefault(cid, {})
         symbols = be.isupport.get("PREFIX", ("ov", "@+"))[1]
         for entry in args[2].split():
+            if len(pending) >= MEMBER_LIMIT:
+                break
             prefixes, nick = split_names_entry(entry, symbols)
             if nick:
                 pending[ensure_member(be.store, nick, be.mapping)["id"]] = {"prefix": prefixes}

@@ -15,6 +15,7 @@ from irc_commands import handle_command
 from irc_events import handle_event
 from irc_protocol import casefold, is_channel
 from irc_state import (
+    CHANNEL_LIMIT,
     SERVER_BUFFER,
     add_system,
     decorate_snapshot,
@@ -82,6 +83,7 @@ class IrcBackend:
         self._reconnect_at = 0.0
         self._attempt = 0
         self._failure = None
+        self._save_needed = False
         self.saved = self._load_saved()
 
     # -- status -----------------------------------------------------------------------------------
@@ -148,7 +150,11 @@ class IrcBackend:
         except (OSError, ValueError):
             return {}
 
+    def request_save(self):
+        self._save_needed = True
+
     def save(self):
+        self._save_needed = False
         if self.config is None:
             return
         cfg = self.config
@@ -159,8 +165,10 @@ class IrcBackend:
             "nick": cfg.nick,
             "realname": cfg.realname,
             "account": cfg.sasl_account or "",
-            "channels": list(self.autojoin),
+            "channels": list(self.autojoin[:CHANNEL_LIMIT]),
         }
+        if payload == self.saved:
+            return
         try:
             os.makedirs(os.path.dirname(self.config_path), exist_ok=True)
             tmp = self.config_path + ".tmp"
@@ -192,7 +200,8 @@ class IrcBackend:
             if casefold(existing, self.mapping) == folded:
                 self.autojoin[i] = name
                 return
-        self.autojoin.append(name)
+        if len(self.autojoin) < CHANNEL_LIMIT:
+            self.autojoin.append(name)
 
     def forget_channel(self, cid):
         self.autojoin = [name for name in self.autojoin if casefold(name, self.mapping) != cid]
@@ -221,7 +230,7 @@ class IrcBackend:
             sasl_password=password if account else None,
             password=password if (password and not account) else None,
         )
-        self.autojoin = split_channels(channels)
+        self.autojoin = split_channels(channels)[:CHANNEL_LIMIT]
         self.store = empty_store(host)
         ensure_server_buffer(self.store, host)
         self.store["channel_id"] = SERVER_BUFFER
@@ -254,6 +263,9 @@ class IrcBackend:
         self.conn.start()
 
     def disconnect(self, forget=False, message="Chorus signing off"):
+        if self._save_needed and not forget:
+            self.save()
+        self._save_needed = False
         conn, self.conn = self.conn, None
         if conn is not None:
             conn.stop(message)
@@ -295,7 +307,7 @@ class IrcBackend:
             {"text": self.network, "strong": True},
             {"text": f"as {nick}", "muted": True},
         ])
-        self.save()
+        self.request_save()
 
     def on_lost(self, reason, rt):
         self.listing = False
@@ -334,6 +346,8 @@ class IrcBackend:
                         {"text": f"Ignored a line Chorus could not handle ({type(exc).__name__})", "muted": True},
                     ])
                 changed = True
+        if self._save_needed:
+            self.save()
         expired = [key for key, at in self.typing_expires.items() if now >= at]
         if expired:
             for key in expired:

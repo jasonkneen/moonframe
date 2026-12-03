@@ -18,7 +18,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import irc_backend
 from chorus import Runtime
 from irc_backend import parse_server, split_channels
-from irc_client import MAX_RX_LINE_BYTES
+from irc_client import MAX_RX_LINE_BYTES, WANTED_CAPS
+from irc_state import CHANNEL_LIMIT, MEMBER_LIMIT, ensure_member, tracked_channel_count
 from irc_protocol import (
     MAX_LINE_BYTES,
     apply_isupport,
@@ -465,6 +466,27 @@ class TestIrcRuntime(IrcHarness, unittest.TestCase):
         self.assertEqual(self.rt.active_backend, "campfire")
         self.assertFalse(self.rt.irc.connected)
         self.assertEqual(self.rt.irc.status, "offline")
+
+    def test_hostile_server_cannot_grow_channels_members_or_caps_without_bound(self):
+        self.connect_and_join()
+        conn = self.rt.irc.conn
+        conn._handle(parse_line(":srv CAP * LS * :" + " ".join(f"vendor/cap{i}" for i in range(200))))
+        self.assertLessEqual(len(conn._offered), len(WANTED_CAPS) + 1)
+
+        for c in self.state.real_clients():
+            for i in range(CHANNEL_LIMIT + 25):
+                c.send(f":fabien!u@h JOIN #flood{i}")
+        self.assertTrue(pump(self.rt, lambda: tracked_channel_count(self.rt.irc.store) == CHANNEL_LIMIT))
+        time.sleep(0.1)
+        self.rt.step()
+        self.assertEqual(tracked_channel_count(self.rt.irc.store), CHANNEL_LIMIT)
+        self.assertLessEqual(len(self.rt.irc.autojoin), CHANNEL_LIMIT)
+
+        store = self.rt.irc.store
+        for i in range(MEMBER_LIMIT + 50):
+            ensure_member(store, f"ghost{i}", "rfc1459")
+        self.assertLessEqual(len(store["members"]), MEMBER_LIMIT)
+        self.assertIn(store["self_id"], store["members"])
 
 
 for _name in PROFILES:

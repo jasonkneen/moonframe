@@ -14,6 +14,9 @@ from irc_protocol import casefold, highest_prefix
 SERVER_BUFFER = "*server"
 HISTORY_LIMIT = 500
 ACTIVITY_LIMIT = 50
+CHANNEL_LIMIT = 100
+DM_LIMIT = 100
+MEMBER_LIMIT = 5000
 
 IRC_CAPABILITIES = {
     "threads": False,
@@ -97,10 +100,41 @@ def stamp(server_time=None):
 # --- members ------------------------------------------------------------------------------------
 
 
+def _prune_members(store):
+    members = store["members"]
+    if len(members) < MEMBER_LIMIT:
+        return
+    keep = {store.get("self_id")}
+    for ch in store["channels"].values():
+        if ch.get("member_id"):
+            keep.add(ch["member_id"])
+        if ch.get("joined"):
+            keep.update(ch.get("_members") or ())
+    for mid in [k for k in members if k not in keep]:
+        members.pop(mid, None)
+        if len(members) < MEMBER_LIMIT:
+            return
+    self_id = store.get("self_id")
+    for mid in list(members):
+        if mid != self_id:
+            members.pop(mid, None)
+            if len(members) < MEMBER_LIMIT:
+                return
+
+
+def tracked_channel_count(store):
+    return sum(
+        1
+        for cid, ch in store["channels"].items()
+        if cid != SERVER_BUFFER and not ch.get("is_dm") and not ch.get("_listed")
+    )
+
+
 def ensure_member(store, nick, mapping, user="", host="", is_self=False):
     mid = casefold(nick, mapping)
     member = store["members"].get(mid)
     if member is None:
+        _prune_members(store)
         member = {
             "id": mid,
             "name": nick,
@@ -193,6 +227,13 @@ def ensure_dm(store, nick, mapping):
     ch = store["channels"].get(cid)
     member = ensure_member(store, nick, mapping)
     if ch is None:
+        dms = [k for k, c in store["channels"].items() if c.get("is_dm")]
+        active = store.get("channel_id")
+        while len(dms) >= DM_LIMIT:
+            evict = next((k for k in dms if k != active), dms[0])
+            dms.remove(evict)
+            store["channels"].pop(evict, None)
+            store["messages"].pop(evict, None)
         ch = {
             "id": cid,
             "workspace_id": "irc",

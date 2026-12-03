@@ -42,6 +42,8 @@ WANTED_CAPS = (
 VERSION_REPLY = "Chorus (Moonframe) IRC backend"
 # IRC lines are <= 512 bytes plus up to 8 KiB of IRCv3 tags; close on anything bigger.
 MAX_RX_LINE_BYTES = 16384
+MAX_CAP_LS_LINES = 32
+MAX_QUEUED_EVENTS = 4096
 
 _FATAL_BEFORE_WELCOME = {
     # keep-sorted start
@@ -136,6 +138,7 @@ class IrcConnection:
         self.server_name = config.host
         self.sasl_ok = False
         self._offered = {}
+        self._cap_ls_lines = 0
         self._cap_negotiating = False
         self._sasl_in_progress = False
         self._nick_attempt = 0
@@ -175,6 +178,8 @@ class IrcConnection:
 
     def _emit(self, kind, payload=None):
         with self._lock:
+            if kind == "message" and len(self._events) >= MAX_QUEUED_EVENTS:
+                return
             self._events.append((kind, payload))
         if self._on_wake:
             try:
@@ -362,9 +367,13 @@ class IrcConnection:
             more = len(msg.params) > 3 and msg.params[2] == "*"
             for item in msg.trailing.split():
                 name, _, value = item.partition("=")
-                self._offered[name] = value
-            if more:
+                if name in WANTED_CAPS or name == "sasl":
+                    self._offered[name] = value
+            if sub == "LS":
+                self._cap_ls_lines += 1
+            if more and (sub != "LS" or self._cap_ls_lines < MAX_CAP_LS_LINES):
                 return
+            self._cap_ls_lines = 0
             wanted = [c for c in WANTED_CAPS if c in self._offered and c not in self.caps]
             sasl = self._offered.get("sasl")
             if self.config.wants_sasl and sasl is not None and (not sasl or "PLAIN" in sasl.split(",")):
