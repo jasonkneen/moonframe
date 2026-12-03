@@ -340,3 +340,116 @@ fn a_hidden_session_wakes_only_for_what_its_shell_reports() {
         woken.recv_timeout(Duration::from_secs(5)).unwrap();
     }
 }
+
+#[test]
+fn a_hidden_session_catches_up_once_output_stops_and_when_shown() {
+    struct Quiet;
+    impl crate::Pane for Quiet {
+        fn write(&self, _: &[u8]) {}
+
+        fn resize(&self, _: Size) {}
+
+        fn exited(&self) -> bool {
+            false
+        }
+    }
+
+    let wait_for = |session: &Session, wanted: &str, within: Duration| {
+        let deadline = Instant::now() + within;
+        while text(&session.screen(), 0) != wanted && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        text(&session.screen(), 0) == wanted
+    };
+    for engine in [Engine::Alacritty, Engine::Ghostty]
+        .into_iter()
+        .filter(|engine| engine.available())
+    {
+        let (feed, output) = std::sync::mpsc::channel::<Vec<u8>>();
+        let opened = crate::Opened {
+            pane: Box::new(Quiet),
+            output: Box::new(output.into_iter()),
+        };
+        let session = Session::start(opened, engine, Size::default(), Arc::new(|| {})).unwrap();
+        session.set_shown(false);
+        feed.send(b"one".to_vec()).unwrap();
+        assert!(
+            wait_for(&session, "one", Duration::from_secs(5)),
+            "{engine:?}"
+        );
+        // Right after a copy, more output waits for the next one...
+        feed.send(b" two".to_vec()).unwrap();
+        // ...which comes once the output stops, without another byte.
+        assert!(
+            wait_for(&session, "one two", Duration::from_secs(2)),
+            "{engine:?}"
+        );
+        // Shown again, the screen is copied at once.
+        feed.send(b" three".to_vec()).unwrap();
+        session.set_shown(true);
+        assert!(
+            wait_for(&session, "one two three", HIDDEN_COPY_BOUND),
+            "{engine:?}"
+        );
+    }
+}
+
+/// Well under the hidden copy interval: showing must not wait for it.
+const HIDDEN_COPY_BOUND: Duration = Duration::from_millis(150);
+
+#[test]
+#[ignore = "a timing, run by hand: cargo test --release -p moonframe-terminal flood_cost -- --ignored --nocapture"]
+fn flood_cost() {
+    struct Quiet;
+    impl crate::Pane for Quiet {
+        fn write(&self, _: &[u8]) {}
+
+        fn resize(&self, _: Size) {}
+
+        fn exited(&self) -> bool {
+            false
+        }
+    }
+    let engine = Engine::Alacritty;
+    for shown in [true, false, true, false] {
+        let (feed, output) = std::sync::mpsc::channel::<Vec<u8>>();
+        let opened = crate::Opened {
+            pane: Box::new(Quiet),
+            output: Box::new(output.into_iter()),
+        };
+        let size = Size {
+            cols: 200,
+            rows: 60,
+            ..Size::default()
+        };
+        let session = Session::start(opened, engine, size, Arc::new(|| {})).unwrap();
+        session.set_shown(shown);
+        let line = b"tabbench 0123456789 abcdefghijklmnopqrstuvwxyz ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789\r\n";
+        let cpu = || {
+            let out = std::process::Command::new("ps")
+                .args(["-o", "time=", "-p", &std::process::id().to_string()])
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            text.trim().split(':').fold(0.0, |total, part| {
+                total * 60.0 + part.parse::<f64>().unwrap_or(0.0)
+            })
+        };
+        let (started, cpu_before) = (Instant::now(), cpu());
+        for _ in 0..20_000 {
+            // About what a pty hands over at once.
+            feed.send(line.repeat(4)).unwrap();
+            std::thread::sleep(Duration::from_micros(20));
+        }
+        feed.send(b"\x1b[2J\x1b[Hdone".to_vec()).unwrap();
+        session.set_shown(true);
+        while text(&session.screen(), 0) != "done" {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        println!(
+            "shown={shown}: {:?}, {:.2} s of CPU",
+            started.elapsed(),
+            cpu() - cpu_before
+        );
+    }
+}
