@@ -5,6 +5,7 @@
 -- People Picker modal overlays.
 
 local dialog = use "dialog"
+local backend_menu = use "backend-menu"
 local people_picker = use "people-picker"
 local profile_card = use "profile-card"
 local switch = use "switch"
@@ -15,6 +16,7 @@ local MENUS: { { title: string, items: { any } } } = {
 		items = {
 			{ label = "Connect to ONCE Campfire…", msg = { cmd = "open_modal", modal = "campfire" }, to = "provider:chorus" },
 			{ label = "Connect to IRC…", msg = { cmd = "open_modal", modal = "irc" }, to = "provider:chorus" },
+			{ label = "Connect a Chat Server…", msg = { choose = true }, to = "backends" },
 			{ label = "New Direct Message…", msg = { cmd = "open_picker", mode = "new-dm" }, to = "provider:chorus", shortcut = "secondary-n" },
 			{ label = "Browse Channels", msg = { cmd = "set_view", view = "browser" }, to = "provider:chorus", shortcut = "secondary-b" },
 			{ label = "Search Messages", msg = { cmd = "set_view", view = "search" }, to = "provider:chorus", shortcut = "secondary-k" },
@@ -145,7 +147,7 @@ local function connect_backend_view(cf: any): Element
 				ui.column {
 					gap = "none",
 					ui.text { "Connect a Chat Backend", size = "large", weight = "semibold" },
-					ui.text { "Demo Mode is paused — sign in to ONCE Campfire or IRC, or resume Demo Mode", size = "small", tone = "muted" },
+					ui.text { "Demo Mode is paused — sign in to a chat server, ONCE Campfire or IRC, or resume Demo Mode", size = "small", tone = "muted" },
 				},
 			},
 			ui.text {
@@ -156,10 +158,10 @@ local function connect_backend_view(cf: any): Element
 			ui.row {
 				wrap = true,
 				gap = "small",
+				ui.button { "Connect a Chat Server…", icon = "messages-square", variant = "primary", msg = { choose = true }, to = "backends" },
 				ui.button {
 					"Connect to ONCE Campfire…",
 					icon = "plug",
-					variant = "primary",
 					msg = { open_campfire = true, url = cf and cf.url or "", email = cf and cf.email or "" },
 				},
 				ui.button { "Connect to IRC…", icon = "hash", msg = { cmd = "open_modal", modal = "irc" }, to = "provider:chorus" },
@@ -332,6 +334,9 @@ return mod<<State>> {
 				state.picker_query = tostring(msg.picker_query)
 				state.picker_open = true
 				state.picker_hi = 1
+				-- A large server lists only some members: search them all, and
+				-- keep listing those picked, whose chips draw from the list.
+				return state, send_provider({ cmd = "member_query", query = state.picker_query, keep = state.picker_selected })
 			elseif msg.pick_person then
 				local id = tostring(msg.pick_person)
 				local exists = false
@@ -346,6 +351,7 @@ return mod<<State>> {
 				end
 				state.picker_query = ""
 				state.picker_open = false
+				return state, send_provider({ cmd = "member_query", query = "", keep = state.picker_selected })
 			elseif msg.remove_person then
 				local target = tostring(msg.remove_person)
 				local kept: { string } = {}
@@ -355,6 +361,7 @@ return mod<<State>> {
 					end
 				end
 				state.picker_selected = kept
+				return state, send_provider({ cmd = "member_query", query = state.picker_query, keep = kept })
 			end
 		end
 	end,
@@ -366,11 +373,19 @@ return mod<<State>> {
 		local is_campfire = chorus ~= nil and chorus.backend == "campfire"
 		local is_irc = chorus ~= nil and chorus.backend == "irc"
 		local irc = if chorus then chorus.irc else nil
+		-- A backend plugged in as a `chorus-<id>` provider (BACKENDS.md).
+		local plugin: any = nil
+		for _, b in (chorus and chorus.backends) or {} do
+			if b.id == chorus.backend then
+				plugin = b
+			end
+		end
+		local is_plugin = plugin ~= nil
 		local cf = if chorus then chorus.campfire else nil
 		local caps = if chorus and chorus.capabilities then chorus.capabilities else {}
 		local self_id = if chorus and chorus.self and chorus.self.id then chorus.self.id else "alex"
-		local demo_on = not is_campfire and not is_irc and (not chorus or chorus.demo_mode ~= false)
-		local workspace_active = demo_on or is_campfire or is_irc
+		local demo_on = not is_campfire and not is_irc and not is_plugin and (not chorus or chorus.demo_mode ~= false)
+		local workspace_active = demo_on or is_campfire or is_irc or is_plugin
 		local ws_name = if chorus and chorus.workspace then chorus.workspace.name else "Moonframe HQ"
 		local active_view = if chorus and chorus.view then chorus.view else "feed"
 		local active_drawer = if chorus then chorus.drawer else nil
@@ -378,6 +393,8 @@ return mod<<State>> {
 		local demo_popover_content: Element
 		if is_irc then
 			demo_popover_content = ui.mount { "irc", id = "menu", props = { part = "menu" } }
+		elseif is_plugin then
+			demo_popover_content = backend_menu { mode = "status", chorus = chorus }
 		elseif is_campfire then
 			local ws_live = cf ~= nil and cf.live_ws == true
 			demo_popover_content = ui.column {
@@ -452,6 +469,7 @@ return mod<<State>> {
 				},
 				ui.divider(),
 				ui.text { "CONNECT REAL SERVER", class = "ch-demo-section" },
+				backend_menu { mode = "connect", chorus = chorus },
 				ui.row {
 					class = "ch-demo-action",
 					align = "center",
@@ -520,14 +538,17 @@ return mod<<State>> {
 
 		local irc_online = irc ~= nil and irc.status == "online"
 		local pill_class = if is_irc then "ch-irc-pill"
+			elseif is_plugin then "ch-plugin-pill"
 			elseif is_campfire then "ch-cf-pill"
 			elseif demo_on then "ch-demo-pill"
 			else "ch-demo-pill-off"
 		local dot_class = if is_irc then (if irc_online then "ch-irc-dot" else "ch-irc-dot-wait")
+			elseif is_plugin then "ch-plugin-dot"
 			elseif is_campfire then "ch-cf-dot"
 			elseif demo_on then "ch-demo-dot"
 			else "ch-demo-dot-off"
 		local pill_label = if is_irc then `IRC · {if irc_online then irc.network else "Connecting…"}`
+			elseif is_plugin then `{string.upper(plugin.title)} · {if plugin.live then "Live" else "Connecting"}`
 			elseif is_campfire
 			then (if cf and cf.live_ws then "CAMPFIRE · Live" else "CAMPFIRE · Connected")
 			elseif demo_on then "DEMO MODE · Live Sim"
@@ -545,8 +566,9 @@ return mod<<State>> {
 				align = "center",
 				msg = "toggle-demo-menu",
 				tooltip = if is_irc then "IRC network controls"
+					elseif is_plugin then `{plugin.title} account controls`
 					elseif is_campfire then "ONCE Campfire server controls"
-					else "Demo Mode, ONCE Campfire & IRC backend switcher",
+					else "Demo Mode & chat server switcher",
 				ui.row { class = dot_class },
 				ui.text { pill_label, size = "small", weight = "semibold" },
 				ui.icon { name = "chevron-down", size = "small" },
@@ -862,8 +884,11 @@ return mod<<State>> {
 			room_overlay = dialog {
 				open = true,
 				dismiss = "close-modal",
-				title = if is_irc then "Join IRC Channel" else "Create Campfire Room",
+				title = if is_irc then "Join IRC Channel"
+					elseif is_plugin then `Create {plugin.title} Room`
+					else "Create Campfire Room",
 				subtitle = if is_irc then "Joins the channel, creating it when nobody is there yet"
+					elseif is_plugin then `A new public or private room on {plugin.server_name}`
 					else "Adds a new open or private room on your connected ONCE Campfire server",
 				icon = "plus",
 				size = "small",
@@ -935,6 +960,7 @@ return mod<<State>> {
 			campfire_overlay,
 			room_overlay,
 			ui.mount "irc",
+			ui.mount "backends",
 			toast_el,
 			ui.row {
 				class = "feedback-corner",
