@@ -51,6 +51,8 @@ unsafe extern "C" {
     static kCGColorSpaceDisplayP3: *const c_void;
     static kCGColorSpaceITUR_709: *const c_void;
     static kCGColorSpaceITUR_2020: *const c_void;
+    static kCGColorSpaceITUR_2100_HLG: *const c_void;
+    static kCGColorSpaceITUR_2100_PQ: *const c_void;
     static kCGColorSpaceLinearSRGB: *const c_void;
     static kCGColorSpaceLinearDisplayP3: *const c_void;
     static kCGColorSpaceExtendedSRGB: *const c_void;
@@ -137,6 +139,9 @@ impl Surface {
                 (VideoColor::DisplayP3, false) => Some(kCGColorSpaceDisplayP3),
                 (VideoColor::Rec709, false) => Some(kCGColorSpaceITUR_709),
                 (VideoColor::Rec2020, _) => Some(kCGColorSpaceITUR_2020),
+                // HDR video, its values encoded as the transfer says.
+                (VideoColor::Rec2100Hlg, _) => Some(kCGColorSpaceITUR_2100_HLG),
+                (VideoColor::Rec2100Pq, _) => Some(kCGColorSpaceITUR_2100_PQ),
                 (VideoColor::LinearSrgb, false) => Some(kCGColorSpaceLinearSRGB),
                 (VideoColor::LinearP3, false) => Some(kCGColorSpaceLinearDisplayP3),
             };

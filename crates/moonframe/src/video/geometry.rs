@@ -67,7 +67,8 @@ pub(super) fn full_range(format: Format) -> f32 {
     match format {
         Format::Rgba8 => 255.,
         Format::Rgba16 | Format::Mono16 | Format::Bayer16 => 65535.,
-        Format::Rgba16Float => 1.,
+        // Video is colour by then, 0 to 1.
+        Format::Rgba16Float | Format::Nv12 | Format::P010 => 1.,
     }
 }
 
@@ -156,6 +157,9 @@ pub(super) fn probe(
     }
     let column = (x * info.width as f32) as u32;
     let row = (y * info.height as f32) as u32;
+    if info.format.planar() {
+        return video_probe(info, pixels, column, row, view);
+    }
     let start =
         row as usize * info.stride as usize + column as usize * info.format.bytes_per_pixel();
     let raw = pixels.get(start..start + info.format.bytes_per_pixel())?;
@@ -164,7 +168,10 @@ pub(super) fn probe(
         Format::Rgba8 => raw[..3].iter().map(|value| f32::from(*value)).collect(),
         Format::Rgba16 => (0..3).map(|at| f32::from(word(at * 2))).collect(),
         Format::Rgba16Float => (0..3).map(|at| half(word(at * 2))).collect(),
-        Format::Mono16 | Format::Bayer16 => vec![f32::from(word(0))],
+        // Planar video took `video_probe` above.
+        Format::Mono16 | Format::Bayer16 | Format::Nv12 | Format::P010 => {
+            vec![f32::from(word(0))]
+        },
     };
     let tone = tone(view, info.format);
     let list = |values: &[f32]| {
@@ -187,6 +194,55 @@ pub(super) fn probe(
         fields.insert("channel".to_owned(), Data::from(channel));
     }
     Some(fields)
+}
+
+/// A probe of a video frame: its Y, Cb and Cr code values, and the colour
+/// they make.
+fn video_probe(
+    info: &FrameInfo,
+    pixels: &[u8],
+    column: u32,
+    row: u32,
+    view: &VideoView,
+) -> Option<BTreeMap<String, Data>> {
+    let size = info.format.bytes_per_pixel();
+    let stride = info.stride as usize;
+    let sample = |at: usize| -> Option<f32> {
+        let raw = pixels.get(at..at + size)?;
+        Some(match raw {
+            [byte] => f32::from(*byte) / 255.,
+            [low, high] => f32::from(u16::from_le_bytes([*low, *high])) / 65535.,
+            _ => return None,
+        })
+    };
+    let luma = sample(row as usize * stride + column as usize * size)?;
+    let chroma =
+        (info.height as usize + row as usize / 2) * stride + (column as usize / 2) * 2 * size;
+    let (cb, cr) = (sample(chroma)?, sample(chroma + size)?);
+    let code = |value: f32| match info.format {
+        Format::P010 => (value * 65535. / 64.).round(),
+        _ => (value * 255.).round(),
+    };
+    let tone = tone(view, info.format);
+    let shown = info
+        .yuv
+        .transform(info.format)
+        .rgb(luma, cb, cr)
+        .map(|value| tone.apply(value));
+    let list = |values: &[f32]| {
+        Data::List(
+            values
+                .iter()
+                .map(|value| Data::Number(f64::from(*value)))
+                .collect(),
+        )
+    };
+    Some(BTreeMap::from([
+        ("x".to_owned(), Data::Integer(column.into())),
+        ("y".to_owned(), Data::Integer(row.into())),
+        ("source".to_owned(), list(&[code(luma), code(cb), code(cr)])),
+        ("display".to_owned(), list(&shown)),
+    ]))
 }
 
 #[cfg(test)]
@@ -216,9 +272,10 @@ mod tests {
             width: 2,
             height: 2,
             format,
-            stride: 2 * format.bytes_per_pixel() as u32,
+            stride: format.row_bytes(2) as u32,
             time: 0,
             pattern: Pattern::Rggb,
+            yuv: moonframe_frames::Yuv::default(),
         }
     }
 
@@ -291,6 +348,16 @@ mod tests {
     #[test]
     fn a_bayer_probe_says_which_colour_the_site_is() {
         let read = probe(&info(Format::Bayer16), &[0; 8], [0.9, 0.9], &view()).unwrap();
+        let red = [63, 63, 63, 63, 102, 240];
+        let video = probe(&info(Format::Nv12), &red, [0.9, 0.9], &view()).unwrap();
+        assert_eq!(
+            video["source"],
+            Data::List(vec![
+                Data::Number(63.),
+                Data::Number(102.),
+                Data::Number(240.)
+            ])
+        );
         assert_eq!(read["channel"], Data::from("blue"));
         assert!(probe(&info(Format::Bayer16), &[0; 8], [1.5, 0.], &view()).is_none());
     }

@@ -14,6 +14,8 @@ tokens! {
         DisplayP3 = "display-p3",
         Rec709 = "rec709",
         Rec2020 = "rec2020",
+        Rec2100Hlg = "rec2100-hlg",
+        Rec2100Pq = "rec2100-pq",
         LinearSrgb = "linear-srgb",
         LinearP3 = "linear-p3",
         None = "none",

@@ -288,7 +288,7 @@ impl Ui {
 pub(crate) fn window_command(command: Command) -> bool {
     matches!(
         command,
-        Command::CloseWindow | Command::Minimize | Command::Maximize
+        Command::CloseWindow | Command::Minimize | Command::Maximize | Command::ToggleFullscreen
     )
 }
 

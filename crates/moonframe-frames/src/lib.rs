@@ -19,7 +19,10 @@
 //!   20  stride       u32   bytes from one row to the next
 //!   24  time         u64   capture time, nanoseconds since the Unix epoch
 //!   32  pattern      u32   a Bayer frame's [`Pattern`]
-//!   64  pixels
+//!   36  matrix       u32   a video frame's [`Matrix`]: 0 BT.709, 1 BT.601, 2 BT.2020
+//!   40  full_range   u32   a video frame's range: 0 video (16-235), 1 full
+//!   64  pixels       stride times the rows: a video format's chroma rows
+//!                    follow its luma rows (see [`Format::rows`])
 //! ```
 //!
 //! To write frame `n`: set the slot's `number` to 0, write the fields and
@@ -31,12 +34,14 @@ mod format;
 #[cfg(unix)]
 mod ring;
 mod tone;
+mod yuv;
 
 #[cfg(unix)]
 pub use ring::{FrameInfo, Reader, Writer};
 pub use {
     format::{Format, Pattern},
     tone::Tone,
+    yuv::{Matrix, Transform, Yuv},
 };
 
 /// A source's longest name: macOS allows 31 bytes with the leading `/`.

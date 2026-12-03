@@ -69,7 +69,7 @@ return component {
 		["stats"] = "message sent each second with `fps`, `shown`, `skipped`, `latency` (ms), `live`, `width`, `height`, `format`, `frame`, `fit` and `density` added",
 		["probed"] = "message sent with `x`, `y`, `source`, `display` and on a Bayer frame `channel` added, for the pixel pressed",
 		["guides"] = "rectangles and lines the host draws in the picture: { x, y, width, height, color } in fractions of it",
-		["color"] = "what the pixels are: srgb, display-p3, rec709, rec2020, linear-srgb, linear-p3, or none to send them to the screen as they are",
+		["color"] = "what the pixels are: srgb, display-p3, rec709, rec2020, rec2100-pq and rec2100-hlg (HDR video, with extended), linear-srgb, linear-p3, or none to send them to the screen as they are",
 		["extended"] = "lets values above 1 reach a screen that can show them",
 		["black"] = "the code value shown as black",
 		["white"] = "the code value shown as white (4095 for 12 bits in 16); the format's full range when unset",

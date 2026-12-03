@@ -31,7 +31,12 @@ engine (any language)                 Moonframe
   video and the window can't hold each other up.
 
 Formats are `rgba8`, `rgba16`, `rgba16f`, `mono16` and `bayer16` (12-bit
-sensors in 16-bit words: set `white = 4095`). The engine picks size and format
+sensors in 16-bit words: set `white = 4095`), and for video as decoders give
+it, `nv12` and `p010` (8- and 10-bit luma rows, then half as many rows of Cb
+and Cr pairs). A video frame's slot also says its matrix (BT.709, BT.601 or
+BT.2020) and range, and the shader makes colour from them
+(`moonframe_frames::Yuv`), so a decoded frame is copied once and never
+converted on the CPU. The engine picks size and format
 per frame, so a reduced preview during capture and a full frame at rest are
 just different frames; a second `source` works too. Demosaicing is bilinear,
 for preview; an engine that wants better sends finished colour.
@@ -40,7 +45,8 @@ for preview; an engine that wants better sends finished colour.
 
 Nothing between the engine and the screen is 8-bit. The layer is 16-bit float,
 and `color` tags it with what the pixels are (`srgb`, `display-p3`, `rec709`,
-`rec2020`, `linear-srgb`, `linear-p3`). macOS matches that to each screen's
+`rec2020`, `linear-srgb`, `linear-p3`, and for HDR video `rec2100-pq` and
+`rec2100-hlg`, with `extended = true`). macOS matches that to each screen's
 profile, on whichever screen the window is, including across a move. What a
 screen finally shows depends on it: most are 8 or 10 bits per channel.
 

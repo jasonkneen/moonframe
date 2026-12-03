@@ -35,6 +35,11 @@ struct Uniforms {
     red_x: i32,
     red_y: i32,
     nearest: i32,
+    y_scale: f32,
+    y_offset: f32,
+    c_scale: f32,
+    c_offset: f32,
+    rows: [[f32; 3]; 3],
 }
 
 /// The shader's `GuideVertex`: `float2` then `float4`, aligned to 16.
@@ -65,6 +70,8 @@ pub(super) struct Renderer {
 /// three textures lets other frames proceed while earlier ones finish.
 struct FrameTexture {
     texture: Texture,
+    /// A video frame's Cb and Cr, at half the size.
+    chroma: Option<Texture>,
     reading: Option<CommandBuffer>,
 }
 
@@ -73,7 +80,28 @@ fn texture_format(format: Format) -> MTLPixelFormat {
         Format::Rgba8 => MTLPixelFormat::RGBA8Unorm,
         Format::Rgba16 => MTLPixelFormat::RGBA16Unorm,
         Format::Rgba16Float => MTLPixelFormat::RGBA16Float,
-        Format::Mono16 | Format::Bayer16 => MTLPixelFormat::R16Unorm,
+        Format::Nv12 => MTLPixelFormat::R8Unorm,
+        Format::Mono16 | Format::Bayer16 | Format::P010 => MTLPixelFormat::R16Unorm,
+    }
+}
+
+/// A video format's chroma plane's texture format.
+fn chroma_format(format: Format) -> Option<MTLPixelFormat> {
+    match format {
+        Format::Nv12 => Some(MTLPixelFormat::RG8Unorm),
+        Format::P010 => Some(MTLPixelFormat::RG16Unorm),
+        _ => None,
+    }
+}
+
+fn region(width: u32, height: u32) -> MTLRegion {
+    MTLRegion {
+        origin: MTLOrigin { x: 0, y: 0, z: 0 },
+        size: MTLSize {
+            width: width.into(),
+            height: height.into(),
+            depth: 1,
+        },
     }
 }
 
@@ -121,39 +149,52 @@ impl Renderer {
     /// the one shown, once the read proved good.
     pub(super) fn upload(&mut self, info: &FrameInfo, pixels: *const u8) {
         let wanted = (info.width, info.height, info.format);
+        let (half_width, half_height) = (info.width.div_ceil(2), info.height.div_ceil(2));
         if self.made != Some(wanted) {
-            let descriptor = TextureDescriptor::new();
-            descriptor.set_pixel_format(texture_format(info.format));
-            descriptor.set_width(info.width.into());
-            descriptor.set_height(info.height.into());
-            descriptor.set_storage_mode(MTLStorageMode::Shared);
-            descriptor.set_usage(MTLTextureUsage::ShaderRead);
+            let texture = |format: MTLPixelFormat, width: u32, height: u32| {
+                let descriptor = TextureDescriptor::new();
+                descriptor.set_pixel_format(format);
+                descriptor.set_width(width.into());
+                descriptor.set_height(height.into());
+                descriptor.set_storage_mode(MTLStorageMode::Shared);
+                descriptor.set_usage(MTLTextureUsage::ShaderRead);
+                self.device.new_texture(&descriptor)
+            };
             self.textures = (0..TEXTURES)
                 .map(|_| FrameTexture {
-                    texture: self.device.new_texture(&descriptor),
+                    texture: texture(texture_format(info.format), info.width, info.height),
+                    chroma: chroma_format(info.format)
+                        .map(|format| texture(format, half_width, half_height)),
                     reading: None,
                 })
                 .collect();
             self.made = Some(wanted);
             self.next = 0;
         }
-        let region = MTLRegion {
-            origin: MTLOrigin { x: 0, y: 0, z: 0 },
-            size: MTLSize {
-                width: info.width.into(),
-                height: info.height.into(),
-                depth: 1,
-            },
-        };
         let texture = &mut self.textures[self.next];
         if let Some(reading) = texture.reading.take() {
             // This is the video's worker, never the UI thread. The ring
             // reader checks afterwards whether the frame was lapped.
             reading.wait_until_completed();
         }
-        texture
-            .texture
-            .replace_region(region, 0, pixels.cast::<c_void>(), info.stride.into());
+        texture.texture.replace_region(
+            region(info.width, info.height),
+            0,
+            pixels.cast::<c_void>(),
+            info.stride.into(),
+        );
+        if let Some(chroma) = &texture.chroma {
+            // SAFETY: the ring checked that the chroma rows, which follow
+            // the luma's, are in the frame's bytes.
+            #[allow(unsafe_code, reason = "the chroma plane; see SAFETY")]
+            let plane = unsafe { pixels.add(info.stride as usize * info.height as usize) };
+            chroma.replace_region(
+                region(half_width, half_height),
+                0,
+                plane.cast::<c_void>(),
+                info.stride.into(),
+            );
+        }
     }
 
     pub(super) fn commit(&mut self) {
@@ -211,6 +252,7 @@ impl Renderer {
             (&raw const uniforms).cast(),
         );
         encoder.set_fragment_texture(0, Some(&texture.texture));
+        encoder.set_fragment_texture(1, Some(texture.chroma.as_ref().unwrap_or(&texture.texture)));
         encoder.draw_primitives(MTLPrimitiveType::TriangleStrip, 0, 4);
         let vertices: Vec<GuideVertex> = view
             .guides
@@ -249,6 +291,7 @@ fn uniforms(
 ) -> Uniforms {
     let tone = geometry::tone(view, info.format);
     let range = geometry::full_range(info.format);
+    let video = info.yuv.transform(info.format);
     let (red_x, red_y) = match info.pattern {
         Pattern::Rggb => (0, 0),
         Pattern::Bggr => (1, 1),
@@ -267,10 +310,16 @@ fn uniforms(
             Format::Rgba8 | Format::Rgba16 | Format::Rgba16Float => 0,
             Format::Mono16 => 1,
             Format::Bayer16 => 2,
+            Format::Nv12 | Format::P010 => 3,
         },
         red_x,
         red_y,
         nearest: i32::from(geometry::nearest(view.filter, placement.scale)),
+        y_scale: video.y_scale,
+        y_offset: video.y_offset,
+        c_scale: video.c_scale,
+        c_offset: video.c_offset,
+        rows: video.rows,
     }
 }
 
@@ -318,9 +367,10 @@ mod tests {
             width,
             height,
             format,
-            stride: width * format.bytes_per_pixel() as u32,
+            stride: format.row_bytes(width) as u32,
             time: 0,
             pattern,
+            yuv: moonframe_frames::Yuv::default(),
         };
         renderer.upload(&info, pixels.as_ptr());
         renderer.commit();
@@ -391,6 +441,7 @@ mod tests {
             stride: 4,
             time: 0,
             pattern: Pattern::Rggb,
+            yuv: moonframe_frames::Yuv::default(),
         };
         renderer.upload(&info, [255u8; 4].as_ptr());
         renderer.commit();
@@ -524,6 +575,50 @@ mod tests {
             near(drawn[index][0], 1.);
             near(drawn[index][1], 0.5);
             near(drawn[index][2], 0.25);
+        }
+    }
+
+    #[test]
+    fn video_frames_come_out_in_colour() {
+        // 2 by 2 of BT.709 video-range red: four luma samples, then one Cb
+        // and Cr pair.
+        let pixels = [63, 63, 63, 63, 102, 240];
+        let Some(drawn) = drawn(Format::Nv12, Pattern::Rggb, (2, 2), &pixels, 2, &view()) else {
+            return;
+        };
+        // The same sums as a probe, and red.
+        let wanted = moonframe_frames::Yuv::default()
+            .transform(Format::Nv12)
+            .rgb(63. / 255., 102. / 255., 240. / 255.);
+        for pixel in drawn {
+            for channel in 0..3 {
+                near(pixel[channel], wanted[channel]);
+            }
+            assert!(pixel[0] > 0.99 && pixel[1] < 0.01 && pixel[2] < 0.01);
+        }
+    }
+
+    #[test]
+    fn nearest_video_keeps_each_chroma_pair_apart() {
+        // 4 by 2: the left block red, the right block blue; drawn at 100 %
+        // with nearest, no pixel mixes the two.
+        let pixels = [63, 63, 32, 32, 63, 63, 32, 32, 102, 240, 240, 118];
+        let view = VideoView {
+            filter: VideoFilter::Nearest,
+            ..view()
+        };
+        let Some(drawn) = drawn(Format::Nv12, Pattern::Rggb, (4, 2), &pixels, 4, &view) else {
+            return;
+        };
+        let transform = moonframe_frames::Yuv::default().transform(Format::Nv12);
+        let red = transform.rgb(63. / 255., 102. / 255., 240. / 255.);
+        let blue = transform.rgb(32. / 255., 240. / 255., 118. / 255.);
+        // The picture's two rows sit in the middle of the 4 by 4 target.
+        for (column, wanted) in [(0, red), (1, red), (2, blue), (3, blue)] {
+            let pixel = drawn[4 + column];
+            for channel in 0..3 {
+                near(pixel[channel], wanted[channel]);
+            }
         }
     }
 

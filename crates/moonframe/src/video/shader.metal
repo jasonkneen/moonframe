@@ -12,10 +12,16 @@ struct Uniforms {
     float span;     // white - black, likewise
     float gain;
     float inverse_gamma;
-    int kind;       // 0 colour, 1 one value, 2 Bayer
+    int kind;       // 0 colour, 1 one value, 2 Bayer, 3 video (luma + chroma)
     int red_x;      // where a Bayer pattern's red sits in its cell
     int red_y;
     int nearest;
+    // Video: samples to gamma-encoded RGB (moonframe-frames' Yuv).
+    float y_scale;
+    float y_offset;
+    float c_scale;
+    float c_offset;
+    packed_float3 rows[3];
 };
 
 struct Placed {
@@ -53,7 +59,8 @@ static float3 demosaic(texture2d<float> frame, int2 at, int2 red) {
 
 fragment float4 video_fragment(Placed in [[stage_in]],
                                constant Uniforms &u [[buffer(0)]],
-                               texture2d<float> frame [[texture(0)]]) {
+                               texture2d<float> frame [[texture(0)]],
+                               texture2d<float> chroma [[texture(1)]]) {
     float2 point = (in.position.xy - u.offset) / u.scale;
     if (any(point < 0.0) || any(point >= u.picture)) {
         return float4(0.0, 0.0, 0.0, 1.0);
@@ -62,6 +69,16 @@ fragment float4 video_fragment(Placed in [[stage_in]],
     float3 color;
     if (u.kind == 2) {
         color = demosaic(frame, int2(point), int2(u.red_x, u.red_y));
+    } else if (u.kind == 3) {
+        // Nearest reads the very samples a probe reads: the luma under the
+        // point, and the chroma pair its two by two block shares.
+        float luma = u.nearest != 0 ? frame.read(uint2(point)).r
+                                    : frame.sample(smooth, point / u.picture).r;
+        float2 pair = u.nearest != 0 ? chroma.read(uint2(point) / 2).rg
+                                     : chroma.sample(smooth, point / u.picture).rg;
+        float3 yuv = float3(luma * u.y_scale - u.y_offset, pair * u.c_scale - u.c_offset);
+        color = float3(dot(float3(u.rows[0]), yuv), dot(float3(u.rows[1]), yuv),
+                       dot(float3(u.rows[2]), yuv));
     } else {
         float4 pixel = u.nearest != 0 ? frame.read(uint2(point))
                                       : frame.sample(smooth, point / u.picture);

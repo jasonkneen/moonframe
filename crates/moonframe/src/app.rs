@@ -705,6 +705,7 @@ impl MoonframeApp {
             ),
             Command::Minimize => window.minimize_window(),
             Command::Maximize => window.zoom_window(),
+            Command::ToggleFullscreen => window.toggle_fullscreen(),
             Command::CloseWindow if self.held(guard::Closing::Window, cx) => {},
             Command::CloseWindow => window.remove_window(),
             Command::ShowThemes => self.show_themes(cx),

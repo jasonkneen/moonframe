@@ -78,6 +78,9 @@ fn half(row: &[u8], at: usize) -> u8 {
 
 /// `bytes`, a frame `info` describes, as straight RGBA.
 pub(crate) fn rgba(info: &FrameInfo, bytes: &[u8]) -> Vec<u8> {
+    if info.format.planar() {
+        return video_rgba(info, bytes);
+    }
     let (width, height) = (info.width as usize, info.height as usize);
     let mut out = Vec::with_capacity(width * height * 4);
     for row in bytes.chunks(info.stride as usize).take(height) {
@@ -94,8 +97,37 @@ pub(crate) fn rgba(info: &FrameInfo, bytes: &[u8]) -> Vec<u8> {
                     let value = high(row, x * 2);
                     [value, value, value, 255]
                 },
+                Format::Nv12 | Format::P010 => [0, 0, 0, 255],
             };
             out.extend_from_slice(&pixel);
+        }
+    }
+    out
+}
+
+/// A video frame's luma and chroma planes as straight RGBA.
+fn video_rgba(info: &FrameInfo, bytes: &[u8]) -> Vec<u8> {
+    let (width, height) = (info.width as usize, info.height as usize);
+    let (stride, size) = (info.stride as usize, info.format.bytes_per_pixel());
+    let transform = info.yuv.transform(info.format);
+    let sample = |at: usize| match size {
+        1 => f32::from(bytes.get(at).copied().unwrap_or(0)) / 255.,
+        _ => {
+            f32::from(u16::from_le_bytes([
+                bytes.get(at).copied().unwrap_or(0),
+                bytes.get(at + 1).copied().unwrap_or(0),
+            ])) / 65535.
+        },
+    };
+    let mut out = Vec::with_capacity(width * height * 4);
+    for y in 0..height {
+        let chroma = (height + y / 2) * stride;
+        for x in 0..width {
+            let luma = sample(y * stride + x * size);
+            let pair = chroma + x / 2 * 2 * size;
+            let rgb = transform.rgb(luma, sample(pair), sample(pair + size));
+            let [red, green, blue] = rgb.map(|value| (value.clamp(0., 1.) * 255.).round() as u8);
+            out.extend_from_slice(&[red, green, blue, 255]);
         }
     }
     out
@@ -194,6 +226,7 @@ mod tests {
             stride,
             time: 0,
             pattern: Pattern::from_raw(0),
+            yuv: moonframe_frames::Yuv::default(),
         }
     }
 

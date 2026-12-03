@@ -1,0 +1,25 @@
+-- Matinee's look: the picture on black, its controls in a quiet bar under it.
+return style {
+	rules = {
+		[".stage"] = { background = "#000000" },
+		[".top-bar"] = { padding = { 8, 14, 8, 84 }, gap = 10, border = "bottom", border_color = "border" },
+		[".controls"] = { padding = { 10, 14 }, gap = 12, border = "top", border_color = "border" },
+		[".time"] = { size = "small", color = "muted-foreground" },
+		[".sidebar"] = { width = 220, padding = { 44, 10, 10, 10 }, gap = 2, background = "sidebar", border = "right", border_color = "border" },
+		[".nav"] = { padding = { 7, 10 }, gap = 10, radius = 8, margin = { left = 4, right = 4 } },
+		[".nav:hover"] = { background = "list-hover" },
+		[".nav-chosen"] = { background = "list-active" },
+		[".nav-server"] = { padding = { 4, 6 }, gap = 6 },
+		[".page-bar"] = { padding = { 8, 16 }, gap = 8, height = 44 },
+		[".page"] = { padding = { 8, 24, 24, 24 }, gap = 22 },
+		[".page-title"] = { size = "title", weight = "bold" },
+		[".drag-strip"] = { height = 32 },
+		[".faint"] = { size = "small", color = "muted-foreground" },
+		[".sign-in"] = { width = 420, gap = 12, padding = 24, radius = 14, background = "card", border = "all", border_color = "border", margin = { left = 40, top = 40 } },
+		[".sign-in-title"] = { size = "title", weight = "bold" },
+		[".quick-connect"] = { gap = 8, padding = 12, radius = 10, background = "muted" },
+		[".quick-connect-code"] = { size = "display", weight = "bold", font = "mono" },
+		[".facts-bar"] = { padding = { 0, 14, 8, 14 } },
+		[".facts"] = { size = "small", color = "muted-foreground" },
+	},
+}
