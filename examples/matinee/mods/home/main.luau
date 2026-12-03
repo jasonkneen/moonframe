@@ -32,8 +32,9 @@ type State = {
 	-- Projection: the section and the title in focus.
 	section: number,
 	focus: number,
-	-- Week: weeks from this one.
+	-- Week: weeks from this one, and which entries.
 	week: number,
+	week_show: string,
 }
 
 local function to_library(msg: any)
@@ -245,6 +246,7 @@ return mod<<State>> {
 		state.section = state.section or 1
 		state.focus = state.focus or 1
 		state.week = state.week or 0
+		state.week_show = state.week_show or "all"
 		return state
 	end,
 
@@ -327,6 +329,9 @@ return mod<<State>> {
 			state.wall.letter = if state.wall.letter == msg.wall_letter then nil else msg.wall_letter
 			state.wall.page = nil
 			return wall_changed(state)
+		elseif msg.select and (msg.select == "all" or msg.select == "watched" or msg.select == "new" or msg.select == "airing") then
+			state.week_show = msg.select
+			return state
 		elseif msg.select then
 			state.wall.sort = msg.select
 			state.wall.page = nil
@@ -381,7 +386,7 @@ return mod<<State>> {
 		if style == "tonight" then
 			return tonight_home { home = library.home, tabs = tabs(library), width = width, clock = library.clock }
 		elseif style == "week" then
-			return week_board { week = library.week, tabs = tabs(library), width = width }
+			return week_board { week = library.week, tabs = tabs(library), width = width, show = state.week_show }
 		elseif style == "projection" then
 			return projection(state, library, home_sections(library), width, height)
 		end

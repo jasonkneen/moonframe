@@ -1,11 +1,14 @@
 -- A week of episodes by day: what was watched, what arrived in the
 -- library, and what airs, Monday to Sunday, today highlighted.
+local segmented = use "segmented"
 local top_nav = use "top-nav"
 
 type Props = {
 	week: any,
 	tabs: { any },
 	width: number,
+	-- Which entries: "all", "watched", "new" (added) or "airing".
+	show: string?,
 }
 
 local function entry(item: any, width: number)
@@ -45,6 +48,7 @@ return component {
 	when = "Matinee's Home in the Week style, for following shows. For films use `poster-wall`.",
 	props = {
 		week = "the library's week: { offset, title, days = { { name, number, today, items } } }; the arrows send { week = offset }",
+		show = "which entries: all (default), watched, new or airing; the switch sends { select = id }",
 		tabs = "the top nav's tabs",
 		width = "the window's width",
 	},
@@ -54,10 +58,21 @@ return component {
 		local width = math.max(props.width or 1280, 900)
 		local column = math.floor((width - 48 - 6 * 4) / 7)
 		local days: { Element } = {}
+		local show = props.show or "all"
+		local watched_films, watched_episodes = 0, 0
 		for _, day in (week and week.days) or {} do
 			local items: { Element } = {}
 			for _, item in day.items or {} do
-				table.insert(items, entry(item, column - 8))
+				if item.state == "watched" then
+					if item.kind == "Movie" then
+						watched_films += 1
+					else
+						watched_episodes += 1
+					end
+				end
+				if show == "all" or item.state == show then
+					table.insert(items, entry(item, column - 8))
+				end
 			end
 			table.insert(days, ui.column {
 				width = column,
@@ -89,7 +104,21 @@ return component {
 					ui.button { icon = "chevron-right", msg = { week = offset + 1 }, variant = "ghost", tooltip = "The week after" },
 					offset ~= 0 and ui.button { "This Week", msg = { week = 0 }, variant = "ghost" },
 					ui.spacer(),
-					ui.text { "Watched  ·  Added  ·  Airing", size = "small", style = { color = "muted-foreground" } },
+					ui.text {
+						`Watched {watched_films} {if watched_films == 1 then "film" else "films"} and {watched_episodes} {if watched_episodes == 1 then "episode" else "episodes"}`,
+						size = "small",
+						style = { color = "muted-foreground" },
+					},
+					segmented {
+						small = true,
+						options = {
+							{ id = "all", label = "All" },
+							{ id = "watched", label = "Watched" },
+							{ id = "new", label = "Added" },
+							{ id = "airing", label = "Airing" },
+						},
+						selected = show,
+					},
 				},
 				not week and ui.text { "Loading the week…", style = { color = "muted-foreground" } },
 				-- A busy day runs long: the board scrolls, nothing is squeezed.

@@ -39,16 +39,19 @@ def board(servers, item_of, offset=0):
         if at is not None and at.date() in entries:
             entries[at.date()].append((at, item))
 
+    # Further back takes more of the history: newest plays come first.
+    history = 150 * (1 + abs(min(offset, 0)))
     for server_id, server in servers:
         with ThreadPoolExecutor(max_workers=3) as pool:
-            watched = pool.submit(server.recently, "DatePlayed", "IsPlayed")
-            added = pool.submit(server.recently, "DateCreated")
+            watched = pool.submit(server.recently, "DatePlayed", "IsPlayed", history)
+            added = pool.submit(server.recently, "DateCreated", None, history)
             airing = pool.submit(server.upcoming)
             try:
                 for raw in watched.result():
                     at = when((raw.get("UserData") or {}).get("LastPlayedDate"))
                     item = item_of(server_id, raw)
-                    item["state"], item["when"] = "watched", "Watched"
+                    item["state"] = "watched"
+                    item["when"] = "Watched " + at.strftime("%H:%M") if at else "Watched"
                     place(at, item)
                 for raw in added.result():
                     at = when(raw.get("DateCreated"))
@@ -75,7 +78,7 @@ def board(servers, item_of, offset=0):
                 "name": day.strftime("%a"),
                 "today": day == today,
                 # One entry per item, the day's latest first.
-                "items": list({item["id"] + item["state"]: item for _, item in sorted(entries[day], key=lambda pair: pair[0], reverse=True)}.values())[:6],
+                "items": list({item["id"] + item["state"]: item for _, item in sorted(entries[day], key=lambda pair: pair[0], reverse=True)}.values())[:12],
             }
             for day in days
         ],
