@@ -34,7 +34,10 @@ const HEAD: u64 = 64 * 1024;
 const CONNECTIONS: usize = 16;
 /// Failed sign-ins allowed before the API stops taking any for a while.
 const GUESSES: u32 = 5;
-/// How long sign-ins stay shut after too many failed: doubled each time.
+/// How long sign-ins stay shut after too many failed: doubled each time,
+/// up to 8 times as long (4 minutes). Every caller is on loopback, so the
+/// count cannot be kept per address: a lockout shuts sign-ins for all,
+/// but sessions already signed in (an *arr app's) go on working.
 const LOCKOUT: Duration = Duration::from_secs(30);
 /// How long a failed sign-in waits before its answer.
 const FAILED_DELAY: Duration = Duration::from_secs(1);
@@ -420,7 +423,7 @@ impl Gate {
         self.failures += 1;
         if self.failures >= GUESSES {
             self.failures = 0;
-            let factor = 1u32 << self.lockouts.min(6);
+            let factor = 1u32 << self.lockouts.min(3);
             self.lockouts += 1;
             self.shut_until = Some(Instant::now() + LOCKOUT * factor);
         }
