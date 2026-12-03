@@ -173,9 +173,11 @@ local function submit(state: State, msg: any): (State, { any }?)
 		close(state)
 		return state, { backend_send(id, { op = "action", action = action, fields = values }) }
 	end
-	-- Secrets leave with the sign-in; the fields stay, empty of them.
+	-- Secrets leave with the sign-in. A new token gives the dialog new
+	-- fields, so a failed sign-in shows the secret ones empty, as they are.
 	secrets = {}
 	state.typed = {}
+	state.token = new_token()
 	return state,
 		{
 			chorus_send({ cmd = "backend_signing_in", backend = id }),
