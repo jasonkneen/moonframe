@@ -41,7 +41,7 @@ def parse_args():
     parser.add_argument("--tabs", type=int, default=10)
     parser.add_argument("--switch-ms", default="250,33", help="switch intervals, one phase each (ms)")
     parser.add_argument("--seconds", type=float, default=12, help="length of each switching phase")
-    parser.add_argument("--idle-seconds", type=float, default=4)
+    parser.add_argument("--idle-seconds", type=float, default=4, help="length of the idle, flood and colors phases")
     parser.add_argument("--backend", default="auto", choices=["auto", "herdr-core", "tmux", "pty"])
     parser.add_argument("--foreground", action="store_true", help="bring the window forward (default: leave focus alone)")
     parser.add_argument("--overlay", choices=["minimal", "full"], help="paint GPUI's frame-time panel in the window")
@@ -365,7 +365,7 @@ def main():
     if not args.foreground:
         command.append("--background")
     switching = len([ms for ms in args.switch_ms.split(",") if ms.strip()])
-    timeout = 60 + args.tabs * 1.5 + args.idle_seconds + switching * (args.seconds + 3)
+    timeout = 60 + args.tabs * 1.5 + 3 * (args.idle_seconds + 2) + switching * (args.seconds + 3)
     print(f"tabbench: {args.tabs} tabs, switching every {args.switch_ms} ms; logs in {out}", file=sys.stderr)
     # A window draws no frames while the screen saver runs or the display
     # sleeps: hold both off, declaring the user active, for the run.

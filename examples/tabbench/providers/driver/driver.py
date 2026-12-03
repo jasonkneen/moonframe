@@ -7,7 +7,9 @@ tab `tab`. Phases, in order:
 - `open`: each tab once, so every shell starts.
 - `load`: the shells get their work (see WORK), typed with `hc send` on
   herdr-core or `tmux send-keys` on tmux.
-- `idle`: tab 1 stays, its shell busy: the cost of a busy terminal alone.
+- `idle`: tab 1 stays (`top`, redrawing each second) while the others work.
+- `flood`, `colors`: tab 2 (`yes`), then tab 6 (a colored flood) stay on
+  screen: the cost of a terminal printing as fast as it can.
 - `switch-<ms>`: a tab switch every <ms>, for each interval asked.
 - `done`: nothing more.
 
@@ -190,10 +192,13 @@ def main():
         print(f"tabbench: only {len(shells)} of {TABS} shells found to load", file=sys.stderr)
     hold("load", 1, 2.0, note)
 
-    mark("idle", "start")
-    hold("idle", 1, IDLE_SECONDS, note)
-    mark("idle", "end")
-    hold("idle", 1, GAP_SECONDS, note)
+    for phase, tab in (("idle", 1), ("flood", 2), ("colors", 6)):
+        if tab > TABS:
+            continue
+        mark(phase, "start")
+        hold(phase, tab, IDLE_SECONDS, note)
+        mark(phase, "end")
+        hold(phase, tab, GAP_SECONDS, note)
 
     for interval_ms in SWITCH_MS:
         switching(interval_ms, SECONDS)

@@ -38,7 +38,9 @@ and the state it keeps never mix with yours, and are gone when it ends.
 | CPU | the app's processor time over the phase, % of one core |
 
 `open` is each tab drawn for the first time, its shell starting; `idle`
-is tab 1 showing with every shell busy.
+is tab 1 (`top`) showing with every shell busy; `flood` and `colors` keep
+a terminal printing as fast as it can on screen (`yes`, then a colored
+flood).
 
 ## Where to run it
 
