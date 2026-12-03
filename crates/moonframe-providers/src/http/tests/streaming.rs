@@ -342,7 +342,12 @@ fn cancelling_a_quiet_stream_frees_its_place_at_once() {
     client
         .call("cancel", &json!({ "id": id }).to_string())
         .unwrap();
-    std::thread::sleep(Duration::from_millis(300));
+    // Cut short well before the server's next piece, 20 seconds away;
+    // how soon depends on the system's sockets.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while client.in_flight.load(Ordering::Acquire) > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
     assert_eq!(
         client.in_flight.load(Ordering::Acquire),
         0,
@@ -386,7 +391,7 @@ fn a_websocket_refuses_more_than_it_can_hold_to_send() {
         }
     }
     let Some((sent, error)) = refused else {
-        panic!("ws_send is never refused, though its budget is full");
+        panic!("ws_send is refused once its budget is full");
     };
     assert!(error.contains("waiting to go out"), "{error}");
     assert!(sent <= 16, "refused after {sent} messages");
