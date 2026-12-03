@@ -8,6 +8,7 @@ import re
 import struct
 import threading
 import time
+import uuid
 from urllib.parse import parse_qs, urlparse
 
 
@@ -112,6 +113,7 @@ class MockCampfireState:
         self.disable_at_message = False
         self.fail_sidebar = False
         self.fail_searches = False
+        self.edit_signed_out = False
 
     def drop_ws_clients(self):
         with self.lock:
@@ -134,19 +136,32 @@ class MockCampfireState:
             f"</div>"
         )
 
+    def messages_target(self, rid):
+        """dom_id(room, :messages), e.g. messages_rooms_open_1."""
+        kind = self.rooms[rid]["type"][:-1]  # opens -> open
+        return f"messages_rooms_{kind}_{rid}"
+
+    @staticmethod
+    def message_key(m):
+        """Campfire's Message#to_key: the client_message_id, a UUID."""
+        return m.get("client_message_id") or f"00000000-0000-4000-8000-{m['id']:012d}"
+
     def render_message(self, m):
+        # Real Campfire keys every message DOM id by the client_message_id and
+        # carries the numeric id only in data-message-id.
         room = self.rooms[m["room_id"]]
+        key = self.message_key(m)
         boosts_html = "".join(self.render_boost(m["id"], b) for b in m["boosts"])
         return (
-            f'<div id="message_{m["id"]}" class="message" '
+            f'<div id="message_{key}" class="message" '
             f'data-user-id="{m["user_id"]}" data-message-id="{m["id"]}" '
-            f'data-client-message-id="{m.get("client_message_id", "")}" '
             f'data-message-timestamp="{m["ts_ms"]}" data-message-updated-at="{m["updated_ms"]}">'
+            f'<turbo-frame id="edit_message_{key}">'
             f'<strong data-reply-target="author">{m["author"]}</strong>'
             f'<span class="message__room"><a href="/rooms/{m["room_id"]}/@{m["id"]}">{room["name"]}</a></span>'
-            f'<div id="presentation_message_{m["id"]}">{m["body"]}</div>'
-            f'<div id="boosts_message_{m["id"]}">{boosts_html}</div>'
-            f"</div>"
+            f'<div id="presentation_message_{key}">{m["body"]}</div>'
+            f'<div id="boosts_message_{key}">{boosts_html}</div>'
+            f"</turbo-frame></div>"
         )
 
     def render_room_page(self, rid, around_mid=None):
@@ -176,7 +191,7 @@ class MockCampfireState:
             f'<h1 class="room__contents">{room["name"]}</h1>'
             f'<a href="/rooms/{room["type"]}/{rid}/edit">Settings</a>'
             f'<div data-involvement="{room["involvement"]}"></div>'
-            f'<div id="room_{rid}_messages">{msgs_html}</div>'
+            f'<div id="{self.messages_target(rid)}">{msgs_html}</div>'
             f'<turbo-cable-stream-source channel="RoomMessagesChannel" signed-stream-name="signed-room-{rid}"></turbo-cable-stream-source>'
             f"</body></html>"
         )
@@ -395,14 +410,14 @@ def make_handler(state):
                         "user_id": 1,
                         "author": "Fabien Penso",
                         "body": f"<p>{body}</p>",
-                        "client_message_id": cid,
+                        "client_message_id": cid or str(uuid.uuid4()),
                         "ts_ms": int(time.time() * 1000),
                         "updated_ms": int(time.time() * 1000),
                         "boosts": [],
                     }
                     state.messages.setdefault(rid, []).append(rec)
                 html = state.render_message(rec)
-                turbo = f'<turbo-stream action="append" target="room_{rid}_messages"><template>{html}</template></turbo-stream>'
+                turbo = f'<turbo-stream action="append" target="{state.messages_target(rid)}"><template>{html}</template></turbo-stream>'
                 self._send(200, turbo, ctype="text/vnd.turbo-stream.html")
                 return
 
@@ -454,12 +469,18 @@ def make_handler(state):
             if m:
                 rid, mid = int(m.group(1)), int(m.group(2))
                 body = (form.get("message[body]") or [""])[0]
+                # A lapsed session redirects to sign-in without saving.
+                if state.edit_signed_out:
+                    self._send(302, "", headers={"Location": "/session/new"})
+                    return
                 with state.lock:
                     for rec in state.messages.get(rid, []):
                         if rec["id"] == mid:
                             rec["body"] = f"<p>{body}</p>"
                             rec["updated_ms"] = rec["ts_ms"] + 5000
-                self._send(200, "ok")
+                # Like MessagesController#update: redirect to the message (room_message_url).
+                host = self.headers.get("Host", "")
+                self._send(302, "", headers={"Location": f"http://{host}/rooms/{rid}/messages/{mid}"})
                 return
             m_inv = re.match(r"^/rooms/(\d+)/involvement$", path)
             if m_inv:

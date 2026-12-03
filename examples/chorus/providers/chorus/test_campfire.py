@@ -55,6 +55,9 @@ class TestCampfireParse(unittest.TestCase):
         self.assertEqual(page["signed_stream_name"], "signed-room-1")
         self.assertEqual(len(page["messages"]), 1)
         m0 = page["messages"][0]
+        # Campfire keys message DOM ids by client_message_id, not the numeric id.
+        self.assertEqual(m0["id"], "101")
+        self.assertEqual(m0["client_message_id"], MockCampfireState.message_key({"id": 101}))
         self.assertEqual(m0["author_name"], "Maya Lin")
         self.assertIn("**Campfire**", m0["body"])
         self.assertEqual(m0["boosts"][0]["content"], "🔥")
@@ -242,7 +245,7 @@ class TestCampfireEndToEnd(unittest.TestCase):
             "boosts": [],
         }
         turbo_append = (
-            f'<turbo-stream action="append" target="room_1_messages">'
+            f'<turbo-stream action="append" target="messages_rooms_open_1">'
             f"<template>{self.state.render_message(live_msg)}</template></turbo-stream>"
         )
         self.state.broadcast_cable(
@@ -278,6 +281,16 @@ class TestCampfireEndToEnd(unittest.TestCase):
         edited = [m for m in self.rt.snapshot()["messages"] if m["id"] == sent_id][0]
         self.assertEqual(edited["body"], "Edited message!")
         self.assertTrue(edited["edited"])
+
+        # A redirect to sign-in is not a saved edit: keep the text, say why.
+        self.state.edit_signed_out = True
+        self.rt.handle_message({"cmd": "edit_message", "channel_id": "1", "message_id": sent_id, "text": "Never saved"})
+        kept = [m for m in self.rt.snapshot()["messages"] if m["id"] == sent_id][0]
+        self.assertEqual(kept["body"], "Edited message!")
+        self.assertIn("Signed out", self.rt.snapshot()["toast"]["text"])
+        stored = [r for r in self.state.messages[1] if str(r["id"]) == sent_id][0]
+        self.assertEqual(stored["body"], "<p>Edited message!</p>")
+        self.state.edit_signed_out = False
 
         self.rt.handle_message({"cmd": "toggle_reaction", "channel_id": "1", "message_id": sent_id, "emoji": "🚀"})
         reacted = [m for m in self.rt.snapshot()["messages"] if m["id"] == sent_id][0]
@@ -582,9 +595,10 @@ class TestCampfireEndToEnd(unittest.TestCase):
         self.assertEqual(snap["files"][0]["url"], f"{self.base_url}/rails/active_storage/spec.pdf")
 
         # Live edit replaces the PDF attachment with an image attachment
+        key = MockCampfireState.message_key({"id": 101})
         turbo_replace = (
-            '<turbo-stream action="replace" target="presentation_message_101"><template>'
-            '<div id="presentation_message_101"><p>Updated with screenshot</p>'
+            f'<turbo-stream action="replace" target="presentation_message_{key}"><template>'
+            f'<div id="presentation_message_{key}"><p>Updated with screenshot</p>'
             '<action-text-attachment filename="shot.png" content-type="image/png" '
             'url="/rails/active_storage/shot.png"></action-text-attachment></div>'
             "</template></turbo-stream>"

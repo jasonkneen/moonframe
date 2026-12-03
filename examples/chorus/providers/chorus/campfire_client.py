@@ -299,14 +299,29 @@ class CampfireClient:
         return msgs[0] if msgs else None
 
     def edit_message(self, room_id, message_id, body):
-        """Edit an existing message via `PATCH /rooms/:id/messages/:id`."""
-        self._request(
+        """Edit an existing message via `PATCH /rooms/:id/messages/:id`.
+
+        Campfire answers the HTML form with a 302 to the message
+        (`room_message_url`), which urllib refuses to follow for PATCH. Only
+        a redirect back into the room counts as saved: one to `/session/new`
+        (signed out) or anywhere else means the edit was not stored. The
+        host is not compared: behind a proxy Campfire may name its own.
+        """
+        status, headers, _body, _url = self._request(
             "PATCH",
             f"/rooms/{room_id}/messages/{message_id}",
             data={"message[body]": body},
             accept="text/html, application/json",
-            follow_redirects=True,
+            follow_redirects=False,
         )
+        if status not in (301, 302, 303, 307, 308):
+            return
+        location = headers.get("Location") or headers.get("location") or ""
+        target = urlparse(urljoin(self.base_url + "/", location))
+        if target.path.startswith("/session"):
+            raise CampfireError("Signed out of Campfire; sign in again to edit", status=401)
+        if not target.path.startswith(f"/rooms/{room_id}/"):
+            raise CampfireError(f"Edit was not saved (redirected to {target.path or location})", status=status)
 
     def delete_message(self, room_id, message_id):
         """Delete a message via `DELETE /rooms/:id/messages/:id`."""

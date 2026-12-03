@@ -156,6 +156,15 @@ return mod<<State>> {
 	end,
 
 	update = function(state, msg)
+		-- A field's `change = "name"` arrives as { msg = "name", value = ..., caret = ... };
+		-- the handlers below read it as { name = value }.
+		if type(msg) == "table" and type(msg.msg) == "string" and msg.value ~= nil then
+			if msg.msg == "select" then
+				msg = { select = { value = msg.value, caret = msg.caret } }
+			else
+				msg = { [msg.msg] = msg.value, caret = msg.caret }
+			end
+		end
 		if msg == "toggle-formatting" then
 			state.formatting = not state.formatting
 		elseif msg == "toggle-emoji" then
@@ -207,7 +216,7 @@ return mod<<State>> {
 		elseif type(msg) == "table" then
 			if msg.draft ~= nil then
 				state.draft = tostring(msg.draft)
-				state.caret = #state.draft
+				state.caret = if type(msg.caret) == "number" then msg.caret else #state.draft
 				state.ac_dismissed = false
 				-- A large server lists only some members: ask for the ones
 				-- matching the @mention being typed.
@@ -660,10 +669,10 @@ return mod<<State>> {
 				else nil,
 			max_length = if #state.draft > 1200 then 2000 else nil,
 			show_count = #state.draft > 1200,
-			hint = if is_irc then `Enter to send · /join, /me, /msg, /nick · Connected to {(chorus.irc or {}).network or "IRC"}`
-				elseif chorus.backend == "campfire" then "Enter to send · Shift+Enter newline · Connected to ONCE Campfire"
-				elseif is_campfire then `Enter to send · Shift+Enter newline · Connected to {chorus.workspace and chorus.workspace.name or "the server"}`
-				else "Enter to send · Shift+Enter newline · Try /poll or Demo Mode ↗",
+			hint = if is_irc then `⌘↩ to send · /join, /me, /msg, /nick · Connected to {(chorus.irc or {}).network or "IRC"}`
+				elseif chorus.backend == "campfire" then "⌘↩ to send · Connected to ONCE Campfire"
+				elseif is_campfire then `⌘↩ to send · Connected to {chorus.workspace and chorus.workspace.name or "the server"}`
+				else "⌘↩ to send · Try /poll or Demo Mode ↗",
 		}
 
 		-- Lightbox when a media-grid image is clicked (maps tile index -> filtered visible index)

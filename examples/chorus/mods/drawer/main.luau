@@ -69,6 +69,15 @@ return mod<<State>> {
 	end,
 
 	update = function(state, msg)
+		-- A field's `change = "name"` arrives as { msg = "name", value = ..., caret = ... };
+		-- the handlers below read it as { name = value }.
+		if type(msg) == "table" and type(msg.msg) == "string" and msg.value ~= nil then
+			if msg.msg == "select" then
+				msg = { select = { value = msg.value, caret = msg.caret } }
+			else
+				msg = { [msg.msg] = msg.value, caret = msg.caret }
+			end
+		end
 		if msg == "close-drawer" then
 			return state, send_provider({ cmd = "set_drawer", drawer = nil })
 		elseif msg == "send-thread-reply" then

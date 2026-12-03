@@ -14,9 +14,11 @@ import re
 _ROOM_HREF_RE = re.compile(r"/rooms/(\d+)(?:/@(\d+))?")
 _EDIT_ROOM_RE = re.compile(r"/rooms/(opens|closeds|directs)/(\d+)/edit")
 _BOOST_ID_RE = re.compile(r"^boost_(\d+)$")
-_MSG_ID_RE = re.compile(r"^message_(\d+)$")
-_PRES_ID_RE = re.compile(r"^presentation_message_(\d+)$")
-_BOOSTS_ID_RE = re.compile(r"^boosts_message_(\d+)$")
+# Campfire's Message#to_key is its client_message_id (a UUID; older or bot
+# messages may have other strings), so every message DOM id is keyed by it:
+# message_<key>, presentation_message_<key>, boosts_message_<key>. The numeric
+# id is only in `data-message-id`.
+MESSAGE_KEY = r"([A-Za-z0-9_-]+)"
 _LIST_ROOM_RE = re.compile(r"^list_room_(\d+)$")
 _TURBO_STREAM_RE = re.compile(
     r"<turbo-stream\b([^>]*)>(.*?)</turbo-stream>",
@@ -442,15 +444,16 @@ def parse_messages(html):
     messages = []
     seen = set()
     pattern = re.compile(
-        r'<div\b[^>]*\bid\s*=\s*["\']message_(\d+)["\'][^>]*>',
+        r'<div\b[^>]*\bid\s*=\s*["\']message_' + MESSAGE_KEY + r'["\'][^>]*>',
         re.IGNORECASE,
     )
     for m in pattern.finditer(html or ""):
-        mid = str(m.group(1))
-        if mid in seen:
-            continue
+        key = str(m.group(1))
         attrs = _parse_attrs(m.group(0))
-        if not (attrs.get("data-message-id") or _has_class(attrs, "message")):
+        mid = str(attrs.get("data-message-id") or "").strip()
+        if not mid:
+            continue
+        if mid in seen:
             continue
         seen.add(mid)
         inner, _ = _extract_balanced_div(html, m.start())
@@ -486,7 +489,7 @@ def parse_messages(html):
         body = ""
         attachments = []
         pres_m = re.search(
-            rf'<div\b[^>]*\bid\s*=\s*["\']presentation_message_{re.escape(mid)}["\'][^>]*>',
+            rf'<div\b[^>]*\bid\s*=\s*["\']presentation_message_{re.escape(key)}["\'][^>]*>',
             inner,
             re.IGNORECASE,
         )
@@ -496,7 +499,7 @@ def parse_messages(html):
 
         boosts = []
         boosts_m = re.search(
-            rf'<div\b[^>]*\bid\s*=\s*["\']boosts_message_{re.escape(mid)}["\'][^>]*>',
+            rf'<div\b[^>]*\bid\s*=\s*["\']boosts_message_{re.escape(key)}["\'][^>]*>',
             inner,
             re.IGNORECASE,
         )
@@ -510,7 +513,7 @@ def parse_messages(html):
             "id": mid,
             "author_id": str(attrs.get("data-user-id") or ""),
             "author_name": author_name,
-            "client_message_id": attrs.get("data-client-message-id") or "",
+            "client_message_id": key,
             "ts_ms": ts_ms,
             "updated_at_ms": upd_ms,
             "edited": bool(upd_ms and ts_ms and upd_ms - ts_ms > 2000),
@@ -587,8 +590,8 @@ def parse_turbo_streams(html):
 
 
 def parse_presentation_fragment(html):
-    """Parse `<div id="presentation_message_<id>">...</div>` from a replace turbo-stream."""
-    m = re.search(r'<div\b[^>]*\bid\s*=\s*["\']presentation_message_(\d+)["\'][^>]*>', html or "", re.IGNORECASE)
+    """Parse `<div id="presentation_message_<key>">...</div>` from a replace turbo-stream."""
+    m = re.search(r'<div\b[^>]*\bid\s*=\s*["\']presentation_message_' + MESSAGE_KEY + r'["\'][^>]*>', html or "", re.IGNORECASE)
     if m:
         inner, _ = _extract_balanced_div(html, m.start())
         body, attachments = html_to_markdown(inner)
