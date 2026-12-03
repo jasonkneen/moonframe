@@ -233,6 +233,22 @@ class TestConnections(unittest.TestCase):
         self.assertTrue(os.path.exists(victim), "a made-up id must never reach the disk")
         self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "state.json")))
 
+    def test_a_bad_port_is_a_form_error_not_a_crash(self):
+        for server, port in (("localhost:100000", None), ("localhost", "abc"), ("localhost:0", None)):
+            self.rt.receive(json.dumps({"from": "irc", "message": {"cmd": "connect_irc", "server": server, "port": port, "tls": False, "nick": "fabien"}}).encode())
+            self.assertIn("port between 1 and 65535", self.rt.snapshot()["irc_form"]["error"])
+        self.assertEqual(self.rt.ircs.nets, {})
+
+    def test_a_command_that_raises_leaves_the_provider_running(self):
+        def boom(_msg):
+            raise RuntimeError("bug")
+        real, self.rt.handle_message = self.rt.handle_message, boom
+        try:
+            self.rt.receive(json.dumps({"from": "feed", "message": {"cmd": "send_message", "text": "x"}}).encode())
+        finally:
+            self.rt.handle_message = real
+        self.assertIn("could not do that", self.rt.snapshot()["toast"]["text"])
+
     def test_inbox_badge_counts_beyond_the_rows_shown(self):
         self.both()
         self.libera.state.bot_line("maya", "PRIVMSG fabien :one")

@@ -493,7 +493,11 @@ class Runtime:
             return
         msg = value.get("message") if isinstance(value, dict) else None
         if isinstance(msg, dict):
-            self.handle_message(msg)
+            try:
+                self.handle_message(msg)
+            except Exception as exc:  # one bad command must never close every connection
+                print(f"chorus: {msg.get('cmd')!r} failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+                self.set_toast("Chorus could not do that", "muted")
 
     def snapshot(self):
         snap = out(self.store, self.typing_phase, campfire_status=self.campfire.status_dict())

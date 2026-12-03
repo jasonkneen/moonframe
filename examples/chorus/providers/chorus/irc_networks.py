@@ -12,7 +12,7 @@ import json
 import os
 import re
 
-from irc_backend import IrcBackend, parse_server, split_channels
+from irc_backend import PORT_ERROR, IrcBackend, parse_server, split_channels, valid_port
 
 
 # The only ids that ever name a file: what `network_id` makes, nothing a message invents.
@@ -153,6 +153,9 @@ class IrcNetworks:
         if not host:
             self.blank.error = "Enter an IRC server, such as irc.libera.chat"
             return False, self.blank.error, None
+        if not valid_port(port):
+            self.blank.error = PORT_ERROR
+            return False, PORT_ERROR, None
         nid = network_id(host, port)
         be = self.nets.get(nid) or IrcBackend(self._path(nid), on_wake=self._on_wake)
         ok, err = be.connect(**fields)
