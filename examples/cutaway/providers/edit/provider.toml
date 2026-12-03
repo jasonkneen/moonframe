@@ -1,0 +1,11 @@
+# The edit: one document of tracks and clips (crates/moonframe-edit), kept
+# with its undo by the built-in `edit` provider (crates/moonframe-edits, the
+# `tracks` feature) and shared as `app.edit`. Every change is an operation:
+# a drag in the timeline, a menu item, an agent's tool call. Once the edit
+# has a file it is saved as it changes.
+interval = 0.25
+kind     = "native"
+
+[settings]
+# The edit opened at launch, created there when it does not exist yet.
+file = "~/Movies/Cutaway/Untitled.json"

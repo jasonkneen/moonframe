@@ -435,7 +435,10 @@ pub(crate) fn main(mut launch: Moonframe) -> ExitCode {
     if let Some(code) = crate::mcp::run_if_asked() {
         return code;
     }
-    #[cfg(all(feature = "diagram", any(feature = "acp", feature = "chat")))]
+    #[cfg(all(
+        any(feature = "diagram", feature = "tracks"),
+        any(feature = "acp", feature = "chat")
+    ))]
     crate::mcp::offer();
     {
         use tracing_subscriber::{

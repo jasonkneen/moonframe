@@ -1,0 +1,21 @@
+[package]
+description            = "The `edit` provider: an edit document kept with undo, which mods and agents change by operations, shared as `app.edit`"
+edition.workspace      = true
+license.workspace      = true
+name                   = "moonframe-edits"
+publish.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+version.workspace      = true
+
+[lints]
+workspace = true
+
+[dependencies]
+moonframe-core.workspace      = true
+moonframe-edit.workspace      = true
+moonframe-providers.workspace = true
+serde_json.workspace          = true
+
+[dev-dependencies]
+tempfile.workspace = true

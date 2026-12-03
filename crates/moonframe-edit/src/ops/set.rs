@@ -38,7 +38,10 @@ pub(super) fn track(doc: &mut Document, id: &str, props: &Extra) -> Result<(), S
 }
 
 /// `value` with `props` written over it; a `null` removes a key.
-fn merge<T: serde::Serialize + serde::de::DeserializeOwned>(value: &T, props: &Extra) -> Result<T, String> {
+fn merge<T: serde::Serialize + serde::de::DeserializeOwned>(
+    value: &T,
+    props: &Extra,
+) -> Result<T, String> {
     let mut json = serde_json::to_value(value).map_err(|e| e.to_string())?;
     let Value::Object(map) = &mut json else {
         return Err("not an object".to_owned());

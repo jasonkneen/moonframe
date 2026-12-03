@@ -1,0 +1,11 @@
+# Chats with coding agents: the built-in `chat` provider (crates/moonframe-
+# chat), through Sheprd's `sheprd-acp`. The assistant is a chat whose agent
+# edits the timeline with the tools `moonframe mcp edit` gives it.
+interval = 0.25
+kind     = "native"
+
+[settings]
+# The agent a new chat gets when none is picked.
+agent = "claude"
+# The mods that may start and drive chats.
+starters = ["assistant"]

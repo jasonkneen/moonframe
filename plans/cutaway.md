@@ -121,8 +121,11 @@ Later layouts: Transcript (C) and Review (D).
 
 ## Order
 
-1. Plan, model and timeline view, `ui.tracks`, Cutaway's two layouts with
-   a document kept in Luau. (this branch)
-2. Engine and transcripts, in parallel worktrees, against the document.
-3. Edit provider and MCP tools; Cutaway's chat edits the timeline live.
-4. Preview and export in Cutaway; Review and Transcript layouts.
+1. Plan, model, timeline view (`ui.tracks`), the `edit` provider with
+   undo, `moonframe mcp edit`, and Cutaway's Talk and Edit layouts. (done
+   on `feat/cutaway`)
+2. Engine (`feat/cutaway-engine`) and transcripts (`feat/cutaway-words`),
+   in parallel worktrees, against the document.
+3. Preview, playback, thumbnails, waveforms and export in Cutaway; captions
+   from transcripts.
+4. Review and Transcript layouts (variants C and D of the mockups).

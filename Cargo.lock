@@ -6658,6 +6658,8 @@ dependencies = [
  "moonframe-diagrams",
  "moonframe-docs",
  "moonframe-documents",
+ "moonframe-edit",
+ "moonframe-edits",
  "moonframe-forge",
  "moonframe-frames",
  "moonframe-git",
@@ -6818,6 +6820,17 @@ dependencies = [
  "gpui-kit",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "moonframe-edits"
+version = "1.10.0"
+dependencies = [
+ "moonframe-core",
+ "moonframe-edit",
+ "moonframe-providers",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
