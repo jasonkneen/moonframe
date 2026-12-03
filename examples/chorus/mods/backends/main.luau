@@ -30,7 +30,15 @@ type State = {
 	specs: { [string]: any },
 	-- The dialog asks to confirm signing out (and forgetting the session).
 	confirm: boolean?,
+	-- Which secret fields hold something; their text is in `secrets`.
+	typed: { [string]: boolean },
 }
+
+-- What is typed into secret fields (passwords, API and recovery keys). It
+-- lives in this module's memory, never in its state, which Moonframe saves
+-- to disk on every change: a password typed and never sent is not written
+-- anywhere, and is gone when the dialog closes or the app quits.
+local secrets: { [string]: string } = {}
 
 local PREFIX = "provider/chorus-"
 
@@ -65,6 +73,9 @@ end
 
 -- What a field holds: what was typed, else its default.
 local function value_of(f: any, values: { [string]: string }): string
+	if f.secret then
+		return secrets[f.id] or ""
+	end
 	local typed = values[f.id]
 	if typed ~= nil then
 		return typed
@@ -72,9 +83,10 @@ local function value_of(f: any, values: { [string]: string }): string
 	return if type(f.default) == "string" then f.default else ""
 end
 
-local function filled(fields: { any }, values: { [string]: string }): boolean
+local function filled(fields: { any }, state: State): boolean
 	for _, f in fields do
-		if not f.optional and string.match(value_of(f, values), "%S") == nil then
+		local has = if f.secret then state.typed[f.id] == true else string.match(value_of(f, state.values), "%S") ~= nil
+		if not f.optional and not has then
 			return false
 		end
 	end
@@ -123,6 +135,8 @@ local function close(state: State)
 	state.values = {}
 	state.token = ""
 	state.confirm = nil
+	state.typed = {}
+	secrets = {}
 end
 
 -- A token for the dialog now opening; Luau seeds each state's generator
@@ -147,7 +161,7 @@ local function submit(state: State, msg: any): (State, { any }?)
 		return state, nil
 	end
 	local fields = form_fields(spec, state.action)
-	if not filled(fields, state.values) then
+	if not filled(fields, state) then
 		return state, nil
 	end
 	local values: { [string]: string } = {}
@@ -159,14 +173,9 @@ local function submit(state: State, msg: any): (State, { any }?)
 		close(state)
 		return state, { backend_send(id, { op = "action", action = action, fields = values }) }
 	end
-	-- Secrets leave with the sign-in and are never kept in saved state.
-	local kept: { [string]: string } = {}
-	for _, f in fields do
-		if not f.secret then
-			kept[f.id] = values[f.id]
-		end
-	end
-	state.values = kept
+	-- Secrets leave with the sign-in; the fields stay, empty of them.
+	secrets = {}
+	state.typed = {}
 	return state,
 		{
 			chorus_send({ cmd = "backend_signing_in", backend = id }),
@@ -179,10 +188,12 @@ local function field_input(f: any, index: number, value: string, first: boolean,
 		gap = "small",
 		ui.text { f.label or f.id, class = "ch-field-label" },
 		ui.input {
-			id = `backend-field-{index}`,
-			value = value,
+			-- A dialog's own fields: the host never brings back what was typed
+			-- into an earlier one.
+			id = `backend-field-{index}-{string.sub(token, 1, 12)}`,
+			value = if f.secret then "" else value,
 			placeholder = f.placeholder or "",
-			change = { field = f.id, token = token },
+			change = { field = f.id, token = token, secret = f.secret == true },
 			submit = form,
 			secret = f.secret == true,
 			focus = first,
@@ -324,7 +335,14 @@ return mod<<State>> {
 				return state, { chorus_send({ cmd = "backend_disconnect", backend = id, forget = true }) }
 			end
 		elseif msg.field and from_dialog(state, msg) then
-			state.values[tostring(msg.field)] = tostring(msg.value or "")
+			local field = tostring(msg.field)
+			local value = tostring(msg.value or "")
+			if msg.secret then
+				secrets[field] = value
+				state.typed[field] = string.match(value, "%S") ~= nil
+			else
+				state.values[field] = value
+			end
 		end
 		return state
 	end,
@@ -397,7 +415,7 @@ return mod<<State>> {
 					label = if action then "Apply" elseif busy then "Connecting…" else "Sign In",
 					msg = form,
 					variant = "primary",
-					disabled = busy or not filled(fields, state.values),
+					disabled = busy or not filled(fields, state),
 				},
 			},
 			ui.column { gap = "normal", table.unpack(body) },
