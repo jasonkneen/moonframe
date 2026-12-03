@@ -1,37 +1,45 @@
-//! Which files a provider with the `files` capability may read: only ones
-//! the user picked or dropped, which a mod its provider.toml names handed
-//! it (`app:allow-files`). [`Providers::allow_files`](crate::Providers::allow_files)
-//! takes the host's own answer to whether the user gave that mod each path,
-//! and refuses any it did not.
-//! Grants last until the app quits, as the user's picks do.
+//! Which files a provider with the `files` capability may access:
+//! - files and folders the user picked or dropped, handed over by a mod its
+//!   provider.toml names (`[files] grants`, via `app:allow-files`);
+//! - optional declared read-only paths (`[files] read`);
+//! - optional declared read+write paths (`[files] write`).
 //!
 //! ```toml
 //! capabilities = ["files"]
 //!
 //! [files]
-//! grants = ["importer"]   # the mods that may hand it files
+//! grants = ["importer"]         # mods that may hand it picked files
+//! read = ["~/Library/Messages"] # optional declared read-only roots
+//! write = ["~/Documents/Out"]   # optional declared read+write roots
 //! ```
 //!
-//! Reading them is `files.rs` (the `files` feature). This part is always
-//! built, so a manifest reads the same with or without the feature.
+//! File operations live in `files.rs` (the `files` feature). This part is
+//! always built, so a manifest reads the same with or without the feature.
 
 use {
     serde::Deserialize,
     std::{
         collections::{BTreeMap, BTreeSet},
-        path::{Path, PathBuf},
+        env,
+        path::{Component, Path, PathBuf},
         sync::{Arc, Mutex, PoisonError},
     },
 };
 
 /// Most files and folders a provider may be handed in one run.
 const MAX_PATHS: usize = 4096;
+/// Most declared read or write roots in `[files]`.
+const MAX_DECLARED: usize = 64;
 
 /// A provider's `[files]` table, checked.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileAccess {
     /// The mods that may hand it files with `app:allow-files`.
     pub grants: Vec<String>,
+    /// Declared read-only roots (`~/...` or absolute paths).
+    pub read: Vec<String>,
+    /// Declared read+write roots (`~/...` or absolute paths).
+    pub write: Vec<String>,
 }
 
 /// The table as written.
@@ -40,6 +48,10 @@ pub struct FileAccess {
 pub(crate) struct FilesFile {
     #[serde(default)]
     grants: Vec<String>,
+    #[serde(default)]
+    read: Vec<String>,
+    #[serde(default)]
+    write: Vec<String>,
 }
 
 impl FileAccess {
@@ -53,17 +65,113 @@ impl FileAccess {
                 "`[files] grants` lists mods by name; `{name}` is not one"
             ));
         }
-        if file.grants.is_empty() {
+        validate_declared("read", &file.read)?;
+        validate_declared("write", &file.write)?;
+        if file.grants.is_empty() && file.read.is_empty() && file.write.is_empty() {
             return Err(NEEDS_GRANTS.to_owned());
         }
         Ok(Self {
             grants: file.grants,
+            read: file.read,
+            write: file.write,
         })
+    }
+
+    /// Declared roots that allow reading (both `read` and `write`), resolved.
+    #[cfg_attr(not(feature = "files"), allow(dead_code))]
+    pub(crate) fn read_roots(&self) -> Vec<PathBuf> {
+        self.read
+            .iter()
+            .chain(&self.write)
+            .filter_map(|raw| resolve_root(raw))
+            .collect()
+    }
+
+    /// Declared roots that allow writing (`write` only), resolved.
+    #[cfg_attr(not(feature = "files"), allow(dead_code))]
+    pub(crate) fn write_roots(&self) -> Vec<PathBuf> {
+        self.write
+            .iter()
+            .filter_map(|raw| resolve_root(raw))
+            .collect()
     }
 }
 
-/// What a provider with `files` and no way to be handed one is told.
-pub(crate) const NEEDS_GRANTS: &str = "`files` needs `[files]` with `grants = [\"<mod>\"]`, the mods that hand it files the user picked";
+fn validate_declared(field: &str, paths: &[String]) -> Result<(), String> {
+    if paths.len() > MAX_DECLARED {
+        return Err(format!(
+            "`[files] {field}` names at most {MAX_DECLARED} paths"
+        ));
+    }
+    for raw in paths {
+        if raw.is_empty() || raw.contains('\0') {
+            return Err(format!("`[files] {field}`: empty or invalid path"));
+        }
+        let body = if let Some(rest) = raw.strip_prefix("~/") {
+            Path::new(rest)
+        } else if Path::new(raw).is_absolute() {
+            Path::new(raw)
+        } else {
+            return Err(format!(
+                "`[files] {field}`: `{raw}` must be an absolute path or start with `~/`"
+            ));
+        };
+        if body
+            .components()
+            .any(|part| matches!(part, Component::ParentDir))
+        {
+            return Err(format!("`[files] {field}`: `{raw}` may not contain `..`"));
+        }
+        if !body
+            .components()
+            .any(|part| matches!(part, Component::Normal(_)))
+        {
+            return Err(format!(
+                "`[files] {field}`: `{raw}` is too wide; name a specific folder or file"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Expands a leading `~/` against the user's home directory.
+#[cfg_attr(not(feature = "files"), allow(dead_code))]
+pub(crate) fn expand_home(raw: &Path) -> Option<PathBuf> {
+    let text = raw.to_str()?;
+    if let Some(rest) = text.strip_prefix("~/") {
+        let home = env::var_os("HOME")
+            .or_else(|| env::var_os("USERPROFILE"))
+            .map(PathBuf::from)?;
+        Some(home.join(rest))
+    } else {
+        Some(raw.to_owned())
+    }
+}
+
+/// Canonicalizes an existing root, or canonicalizes its nearest existing
+/// ancestor and appends the remaining normal components.
+#[cfg_attr(not(feature = "files"), allow(dead_code))]
+fn resolve_root(raw: &str) -> Option<PathBuf> {
+    let expanded = expand_home(Path::new(raw))?;
+    if let Ok(real) = expanded.canonicalize() {
+        return Some(real);
+    }
+    let mut suffix = Vec::new();
+    let mut cursor = expanded.as_path();
+    while !cursor.exists() {
+        let name = cursor.file_name()?;
+        suffix.push(name.to_owned());
+        cursor = cursor.parent()?;
+    }
+    let mut real = cursor.canonicalize().ok()?;
+    for name in suffix.into_iter().rev() {
+        real.push(name);
+    }
+    Some(real)
+}
+
+/// What a provider with `files` and no grants or paths is told.
+pub(crate) const NEEDS_GRANTS: &str = "`files` needs `[files]` with `grants`, `read`, or `write`";
 
 /// Files and folders mods handed providers this run, each provider's with
 /// its folder: a provider of the same name elsewhere has none of them.

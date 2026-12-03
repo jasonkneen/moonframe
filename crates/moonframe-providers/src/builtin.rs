@@ -15,7 +15,7 @@ use {
 /// The names, in provider.toml's `capabilities`.
 pub const BUILTIN: &[&str] = &[
     // keep-sorted start
-    "files", "http", "secrets", "storage", "system",
+    "exec", "files", "http", "secrets", "storage", "system", "tcp",
     // keep-sorted end
 ];
 
@@ -23,6 +23,8 @@ pub const BUILTIN: &[&str] = &[
 #[cfg_attr(
     not(all(
         feature = "http",
+        feature = "tcp",
+        feature = "exec",
         feature = "files",
         any(feature = "storage", feature = "secrets")
     )),
@@ -31,12 +33,16 @@ pub const BUILTIN: &[&str] = &[
 pub(crate) struct Setup {
     /// Those its provider.toml lists that the user turned off.
     pub(crate) refused: Vec<String>,
-    /// Its own messages, where answers that come later go (`http`'s
-    /// `send`, `stream` and websockets): a wasm provider with `http` only.
+    /// Its own messages, where answers that come later go (`http`, `tcp`,
+    /// `exec`): a wasm provider with any of those only.
     pub(crate) inbox: Option<mpsc::Sender<Message>>,
     /// Whether its provider.toml lists `http`, on or turned off: a mod's
     /// message shaped as an answer never reaches such a provider.
     pub(crate) guards_http: bool,
+    /// Same for `tcp`.
+    pub(crate) guards_tcp: bool,
+    /// Same for `exec`.
+    pub(crate) guards_exec: bool,
     pub(crate) http_grants: HttpGrants,
     pub(crate) file_grants: crate::FileGrants,
     /// Where `storage` and `secrets` keep theirs.
@@ -53,12 +59,18 @@ impl Setup {
         inbox: &mpsc::Sender<Message>,
     ) -> Self {
         let guards_http = manifest.capabilities.contains(&crate::Capability::Http);
+        let guards_tcp = manifest.capabilities.contains(&crate::Capability::Tcp);
+        let guards_exec = manifest.capabilities.contains(&crate::Capability::Exec);
         let refused = consent::turned_off(&options.capability_choices, name, dir, manifest);
         consent::apply(manifest, &refused);
+        let needs_inbox = manifest.kind == Kind::Wasm
+            && (manifest.http.is_some() || manifest.tcp.is_some() || manifest.exec.is_some());
         Self {
             refused,
-            inbox: (manifest.kind == Kind::Wasm && manifest.http.is_some()).then(|| inbox.clone()),
+            inbox: needs_inbox.then(|| inbox.clone()),
             guards_http,
+            guards_tcp,
+            guards_exec,
             http_grants: options.http_grants.clone(),
             file_grants: options.file_grants.clone(),
             data_dir: options.data_dir.clone(),
@@ -97,6 +109,10 @@ pub(crate) struct Builtins {
     declared: Vec<crate::Capability>,
     #[cfg(feature = "http")]
     http: Option<crate::http::Client>,
+    #[cfg(feature = "tcp")]
+    tcp: Option<crate::tcp::Client>,
+    #[cfg(feature = "exec")]
+    exec: Option<crate::exec::Runner>,
     #[cfg(feature = "storage")]
     storage: Option<crate::storage::Storage>,
     #[cfg(feature = "secrets")]
@@ -111,12 +127,14 @@ impl Builtins {
         let setup = &context.builtin;
         let declared = context.manifest.capabilities.clone();
         #[cfg_attr(
-            not(any(feature = "storage", feature = "secrets", feature = "files")),
+            not(any(feature = "storage", feature = "secrets")),
             allow(unused_variables)
         )]
         let lists = |capability: &crate::Capability| declared.contains(capability);
         #[cfg(not(any(
             feature = "http",
+            feature = "tcp",
+            feature = "exec",
             feature = "storage",
             feature = "secrets",
             feature = "files"
@@ -139,6 +157,33 @@ impl Builtins {
                         context.stop.clone(),
                     )
                 }),
+            #[cfg(feature = "tcp")]
+            tcp: setup
+                .inbox
+                .as_ref()
+                .zip(context.manifest.tcp.clone())
+                .map(|(inbox, access)| {
+                    crate::tcp::Client::new(
+                        &context.name,
+                        access,
+                        inbox.clone(),
+                        context.stop.clone(),
+                    )
+                }),
+            #[cfg(feature = "exec")]
+            exec: setup
+                .inbox
+                .as_ref()
+                .zip(context.manifest.exec.clone())
+                .map(|(inbox, access)| {
+                    crate::exec::Runner::new(
+                        &context.name,
+                        &context.dir,
+                        access,
+                        inbox.clone(),
+                        context.stop.clone(),
+                    )
+                }),
             #[cfg(feature = "storage")]
             storage: lists(&crate::Capability::Storage).then(|| {
                 crate::storage::Storage::new(
@@ -156,19 +201,41 @@ impl Builtins {
                 )
             }),
             #[cfg(feature = "files")]
-            files: lists(&crate::Capability::Files).then(|| {
-                crate::files::Files::new(&context.name, &context.dir, setup.file_grants.clone())
+            files: context.manifest.files.clone().map(|access| {
+                crate::files::Files::new(
+                    &context.name,
+                    &context.dir,
+                    access,
+                    setup.file_grants.clone(),
+                )
             }),
             declared,
         }
     }
 
-    /// The provider took a message of `size` bytes, as it reads them, that
-    /// one of `http`'s answers made: room for the next.
-    pub(crate) fn taken(&self, size: usize) {
+    /// The provider took an async `http` answer of `size` bytes: room for the next.
+    pub(crate) fn taken_http(&self, size: usize) {
         #[cfg(feature = "http")]
         if let Some(client) = &self.http {
             client.taken(size);
+        }
+        let _ = size;
+    }
+
+    /// The provider took an async `tcp` answer of `size` bytes: room for the next.
+    pub(crate) fn taken_tcp(&self, size: usize) {
+        #[cfg(feature = "tcp")]
+        if let Some(client) = &self.tcp {
+            client.taken(size);
+        }
+        let _ = size;
+    }
+
+    /// The provider took an async `exec` answer of `size` bytes: room for the next.
+    pub(crate) fn taken_exec(&self, size: usize) {
+        #[cfg(feature = "exec")]
+        if let Some(runner) = &self.exec {
+            runner.taken(size);
         }
         let _ = size;
     }
@@ -212,6 +279,16 @@ impl Builtins {
                 Some(client) => client.call(method, args),
                 None => Err("needs an `[http]` table in provider.toml".to_owned()),
             },
+            #[cfg(feature = "tcp")]
+            "tcp" => match &mut self.tcp {
+                Some(client) => client.call(method, args),
+                None => Err("needs a `[tcp]` table in provider.toml".to_owned()),
+            },
+            #[cfg(feature = "exec")]
+            "exec" => match &mut self.exec {
+                Some(runner) => runner.call(method, args),
+                None => Err("needs an `[exec]` table in provider.toml".to_owned()),
+            },
             #[cfg(feature = "storage")]
             "storage" => match &mut self.storage {
                 Some(storage) => storage.call(method, args),
@@ -225,7 +302,7 @@ impl Builtins {
             #[cfg(feature = "files")]
             "files" => match &mut self.files {
                 Some(files) => files.call(method, args),
-                None => built_without(),
+                None => Err("needs a `[files]` table in provider.toml".to_owned()),
             },
             _ => built_without(),
         })

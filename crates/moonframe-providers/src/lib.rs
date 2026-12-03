@@ -51,6 +51,9 @@ mod builtin;
 mod capability;
 mod consent;
 mod editable;
+#[cfg(feature = "exec")]
+mod exec;
+mod exec_access;
 mod file_access;
 #[cfg(feature = "files")]
 mod files;
@@ -83,6 +86,9 @@ mod storage;
 mod stream;
 #[cfg(feature = "system")]
 mod system;
+#[cfg(feature = "tcp")]
+mod tcp;
+mod tcp_access;
 #[cfg(feature = "wasm")]
 mod wasm;
 #[cfg(not(feature = "wasm"))]
@@ -101,6 +107,7 @@ pub use {
         Bounds, Caller, Capabilities, HostCallLimits, HostCapability, MOONFRAME_CAPABILITIES,
     },
     consent::{CapabilityChoices, Choices, FILE as CAPABILITIES_FILE, asked, place},
+    exec_access::{EXEC, ExecAccess},
     file_access::{FileAccess, FileGrants},
     http_access::{HTTP, HttpAccess, HttpGrants, host_name},
     json::{MAX_ENTRIES, from_json, to_json},
@@ -109,6 +116,7 @@ pub use {
     native::{Handle, Native, Natives, Origin},
     options::{ProviderOptions, check_entry},
     portable::Portable,
+    tcp_access::{TCP, TcpAccess},
 };
 
 #[cfg(feature = "tokio")]

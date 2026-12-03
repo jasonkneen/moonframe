@@ -1,46 +1,50 @@
-//! The `files` capability: reading the files and folders the user picked
-//! or dropped, once a mod its provider.toml names handed them over
-//! (`app:allow-files`; see file_access.rs). Nothing else of the machine's.
+//! The `files` capability: reading files and folders the user picked or
+//! dropped (`[files] grants`, via `app:allow-files`), plus any declared
+//! `[files] read` (read-only) and `[files] write` (read+write) roots.
 //!
-//! - `read { path, offset?, length? }` answers `{ base64, size, eof }`:
-//!   up to `length` bytes (4 MiB at most) from `offset`, and the file's
-//!   size. With `text = true`, `text` instead when they are UTF-8.
-//! - `list { path }` answers `{ entries }` of a folder handed over, or one
-//!   inside it: `{ name, folder, size }`, up to 1000.
+//! - `read { path, offset?, length?, text? }` answers `{ base64 | text, size, eof }`
+//!   (up to 4 MiB per call).
+//! - `list { path }` answers `{ entries: [{ name, folder, size }] }` (up to 1000).
+//! - `stat { path }` answers `{ exists, folder?, file?, size? }` within allowed roots.
+//! - `write { path, text? | base64?, append?, create_dirs? }` writes up to 4 MiB
+//!   strictly inside a declared `[files] write` root.
+//! - `mkdir { path }` creates folders strictly inside a declared `[files] write` root.
+//! - `remove { path }` removes a file or empty folder strictly inside a declared
+//!   `[files] write` root (never the root itself).
 //!
-//! A path is followed to the file it names before it is checked, so a link
-//! inside a folder handed over leads nowhere outside it. On Unix what was
-//! checked is then opened one name at a time from `/`, never following a
-//! link, so a file or folder swapped for a link between the check and the
-//! read fails rather than leads elsewhere. Elsewhere (Windows) nothing is
-//! read: there is no such open there yet.
+//! Every path is checked against canonical allowed roots, and on Unix opened
+//! one component at a time from `/` with `O_NOFOLLOW`, so a symlink swapped
+//! in between the check and the operation fails instead of escaping.
 
 use {
-    crate::FileGrants,
+    crate::{FileAccess, FileGrants, file_access::expand_home},
     base64::Engine as _,
     serde::Deserialize,
     serde_json::json,
     std::{
         fs,
         io::{Read as _, Seek as _, SeekFrom},
-        path::{Path, PathBuf},
+        path::{Component, Path, PathBuf},
     },
 };
 
 const MAX_READ: u64 = 4 * 1024 * 1024;
+const MAX_WRITE: usize = 4 * 1024 * 1024;
+const MAX_ARGS: usize = MAX_WRITE / 3 * 4 + 64 * 1024;
 #[cfg(unix)]
 const MAX_ENTRIES: usize = 1000;
 
-/// One provider's reading.
+/// One provider's file access.
 pub(crate) struct Files {
     provider: String,
     folder: PathBuf,
+    access: FileAccess,
     grants: FileGrants,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Read {
+struct ReadArgs {
     path: PathBuf,
     #[serde(default)]
     offset: u64,
@@ -52,25 +56,111 @@ struct Read {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct List {
+struct PathArgs {
     path: PathBuf,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WriteArgs {
+    path: PathBuf,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    base64: Option<String>,
+    #[serde(default)]
+    append: bool,
+    #[serde(default)]
+    create_dirs: bool,
+}
+
 impl Files {
-    pub(crate) fn new(provider: &str, folder: &Path, grants: FileGrants) -> Self {
+    pub(crate) fn new(
+        provider: &str,
+        folder: &Path,
+        access: FileAccess,
+        grants: FileGrants,
+    ) -> Self {
         Self {
             provider: provider.to_owned(),
             folder: folder.to_owned(),
+            access,
             grants,
         }
     }
 
-    /// `path`, followed to what it names, if it was handed over.
-    fn handed(&self, path: &Path) -> Result<PathBuf, String> {
+    fn allows_read(&self, real: &Path) -> bool {
+        self.grants.allows(&self.provider, &self.folder, real)
+            || self
+                .access
+                .read_roots()
+                .iter()
+                .any(|root| real.starts_with(root))
+    }
+
+    fn allows_write(&self, target: &Path) -> bool {
+        self.access
+            .write_roots()
+            .iter()
+            .any(|root| target.starts_with(root))
+    }
+
+    /// `path`, canonicalized, if it may be read (via grants or declared roots).
+    fn readable(&self, path: &Path) -> Result<PathBuf, String> {
         let refused = || format!("{} was not handed to this provider", path.display());
-        let real = path.canonicalize().map_err(|_| refused())?;
-        if self.grants.allows(&self.provider, &self.folder, &real) {
+        let expanded = expand_home(path).ok_or_else(refused)?;
+        let real = expanded.canonicalize().map_err(|_| refused())?;
+        if self.allows_read(&real) {
             Ok(real)
+        } else {
+            Err(refused())
+        }
+    }
+
+    /// Resolves a path that may not exist yet against allowed roots (read or write),
+    /// refusing any `..` traversal or symlink escape.
+    fn resolve_target(&self, path: &Path, write: bool) -> Result<PathBuf, String> {
+        let refused = || {
+            if write {
+                format!("{} is not inside `[files] write`", path.display())
+            } else {
+                format!("{} was not handed to this provider", path.display())
+            }
+        };
+        let expanded = expand_home(path).ok_or_else(refused)?;
+        if !expanded.is_absolute()
+            || expanded
+                .components()
+                .any(|part| matches!(part, Component::ParentDir))
+        {
+            return Err(refused());
+        }
+        // Walk up to the nearest existing ancestor and canonicalize it.
+        let mut suffix = Vec::new();
+        let mut cursor = expanded.as_path();
+        while fs::symlink_metadata(cursor).is_err() {
+            let name = cursor.file_name().ok_or_else(refused)?;
+            suffix.push(name.to_owned());
+            cursor = cursor.parent().ok_or_else(refused)?;
+        }
+        // If the target itself already exists as a symlink, refuse it for writes.
+        if write
+            && suffix.is_empty()
+            && fs::symlink_metadata(cursor).is_ok_and(|meta| meta.file_type().is_symlink())
+        {
+            return Err(format!("{} is a link", path.display()));
+        }
+        let mut target = cursor.canonicalize().map_err(|_| refused())?;
+        for name in suffix.into_iter().rev() {
+            target.push(name);
+        }
+        let allowed = if write {
+            self.allows_write(&target)
+        } else {
+            self.allows_read(&target)
+        };
+        if allowed {
+            Ok(target)
         } else {
             Err(refused())
         }
@@ -78,16 +168,19 @@ impl Files {
 
     /// `host_call("files", method, args)`.
     pub(crate) fn call(&mut self, method: &str, args: &str) -> Result<String, String> {
+        if args.len() > MAX_ARGS {
+            return Err(format!("files' arguments exceed {MAX_ARGS} bytes"));
+        }
         let parse = |error: serde_json::Error| format!("`{method}`'s arguments: {error}");
         let answer = match method {
             "read" => {
-                let Read {
+                let ReadArgs {
                     path,
                     offset,
                     length,
                     text,
                 } = serde_json::from_str(args).map_err(parse)?;
-                let real = self.handed(&path)?;
+                let real = self.readable(&path)?;
                 let mut file = open_exactly(&real, false).map_err(|error| error.to_string())?;
                 let size = file.metadata().map_err(|error| error.to_string())?.len();
                 let length = length.unwrap_or(MAX_READ).min(MAX_READ);
@@ -113,19 +206,94 @@ impl Files {
                 }
             },
             "list" => {
-                let List { path } = serde_json::from_str(args).map_err(parse)?;
-                let real = self.handed(&path)?;
+                let PathArgs { path } = serde_json::from_str(args).map_err(parse)?;
+                let real = self.readable(&path)?;
                 let entries = list_exactly(&real).map_err(|error| error.to_string())?;
                 json!({ "entries": entries })
             },
+            "stat" => {
+                let PathArgs { path } = serde_json::from_str(args).map_err(parse)?;
+                let target = self.resolve_target(&path, false)?;
+                stat_exactly(&target).map_err(|error| error.to_string())?
+            },
+            "write" => {
+                let WriteArgs {
+                    path,
+                    text,
+                    base64,
+                    append,
+                    create_dirs,
+                } = serde_json::from_str(args).map_err(parse)?;
+                let bytes = match (text, base64) {
+                    (Some(text), None) => text.into_bytes(),
+                    (None, Some(encoded)) => base64::engine::general_purpose::STANDARD
+                        .decode(encoded)
+                        .map_err(|error| format!("`base64`: {error}"))?,
+                    _ => return Err("give `text` or `base64`".to_owned()),
+                };
+                if bytes.len() > MAX_WRITE {
+                    return Err(format!("a write is at most {MAX_WRITE} bytes"));
+                }
+                let target = self.resolve_target(&path, true)?;
+                if self.access.write_roots().iter().any(|root| root == &target) {
+                    return Err("cannot overwrite a declared write root itself".to_owned());
+                }
+                write_exactly(&target, &bytes, append, create_dirs)
+                    .map_err(|error| error.to_string())?;
+                json!({ "written": bytes.len() })
+            },
+            "mkdir" => {
+                let PathArgs { path } = serde_json::from_str(args).map_err(parse)?;
+                let target = self.resolve_target(&path, true)?;
+                mkdir_exactly(&target).map_err(|error| error.to_string())?;
+                json!({})
+            },
+            "remove" => {
+                let PathArgs { path } = serde_json::from_str(args).map_err(parse)?;
+                let target = self.resolve_target(&path, true)?;
+                if self.access.write_roots().iter().any(|root| root == &target) {
+                    return Err("cannot remove a declared write root itself".to_owned());
+                }
+                let removed = remove_exactly(&target).map_err(|error| error.to_string())?;
+                json!({ "removed": removed })
+            },
             other => {
                 return Err(format!(
-                    "`files` has no method `{other}`; it has `read` and `list`"
+                    "`files` has no method `{other}`; it has `read`, `list`, `stat`, `write`, `mkdir` and `remove`"
                 ));
             },
         };
         Ok(answer.to_string())
     }
+}
+
+/// Opens the directory at `real`, walking each component from `/` with `O_NOFOLLOW`.
+#[cfg(unix)]
+fn open_dir_chain(real: &Path, create: bool) -> std::io::Result<std::os::fd::OwnedFd> {
+    use rustix::fs::{Mode, OFlags, mkdirat, open, openat};
+    let names: Vec<&std::ffi::OsStr> = real
+        .components()
+        .filter_map(|part| match part {
+            Component::Normal(name) => Some(name),
+            _ => None,
+        })
+        .collect();
+    let search = SEARCH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let mut at = open("/", search, Mode::empty())?;
+    for name in names {
+        match openat(&at, name, search | OFlags::NOFOLLOW, Mode::empty()) {
+            Ok(next) => at = next,
+            Err(err) if create && err == rustix::io::Errno::NOENT => {
+                match mkdirat(&at, name, Mode::from_raw_mode(0o755)) {
+                    Ok(()) | Err(rustix::io::Errno::EXIST) => {},
+                    Err(mkdir_err) => return Err(mkdir_err.into()),
+                }
+                at = openat(&at, name, search | OFlags::NOFOLLOW, Mode::empty())?;
+            },
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(at)
 }
 
 /// The file (or folder) at `real`, a canonical path, opened exactly there:
@@ -136,12 +304,10 @@ fn open_exactly(real: &Path, folder: bool) -> std::io::Result<fs::File> {
     let names: Vec<&std::ffi::OsStr> = real
         .components()
         .filter_map(|part| match part {
-            std::path::Component::Normal(name) => Some(name),
+            Component::Normal(name) => Some(name),
             _ => None,
         })
         .collect();
-    // Folders on the way are opened to search them by name only, as a
-    // plain open of the path would: listing them needs no permission.
     let search = SEARCH | OFlags::DIRECTORY | OFlags::CLOEXEC;
     let mut at = open("/", search, Mode::empty())?;
     for (index, name) in names.iter().enumerate() {
@@ -170,10 +336,150 @@ fn open_exactly(real: &Path, folder: bool) -> std::io::Result<fs::File> {
                 real.display()
             )));
         }
-        // Reads of a regular file wait for the disk as usual.
         rustix::fs::fcntl_setfl(&at, OFlags::empty())?;
     }
     Ok(fs::File::from(at))
+}
+
+#[cfg(unix)]
+fn stat_exactly(real: &Path) -> std::io::Result<serde_json::Value> {
+    use rustix::fs::{AtFlags, FileType, statat};
+    let Some(parent) = real.parent() else {
+        return Ok(json!({ "exists": true, "folder": true, "file": false, "size": 0 }));
+    };
+    let Some(name) = real.file_name() else {
+        return Ok(json!({ "exists": true, "folder": true, "file": false, "size": 0 }));
+    };
+    let dir = match open_dir_chain(parent, false) {
+        Ok(dir) => dir,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(json!({ "exists": false }));
+        },
+        Err(err) => return Err(err),
+    };
+    match statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => {
+            let kind = FileType::from_raw_mode(stat.st_mode);
+            Ok(json!({
+                "exists": true,
+                "folder": kind == FileType::Directory,
+                "file": kind == FileType::RegularFile,
+                "size": stat.st_size,
+            }))
+        },
+        Err(rustix::io::Errno::NOENT) => Ok(json!({ "exists": false })),
+        Err(err) => Err(err.into()),
+    }
+}
+
+#[cfg(unix)]
+fn write_exactly(
+    real: &Path,
+    bytes: &[u8],
+    append: bool,
+    create_dirs: bool,
+) -> std::io::Result<()> {
+    use {
+        rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, renameat, unlinkat},
+        std::{
+            io::Write as _,
+            sync::atomic::{AtomicU64, Ordering},
+        },
+    };
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let parent = real
+        .parent()
+        .ok_or_else(|| std::io::Error::other("path has no parent folder"))?;
+    let name = real
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("path has no file name"))?;
+    let dir = open_dir_chain(parent, create_dirs)?;
+    if append {
+        let flags = OFlags::WRONLY
+            | OFlags::CREATE
+            | OFlags::APPEND
+            | OFlags::CLOEXEC
+            | OFlags::NOFOLLOW
+            | OFlags::NONBLOCK;
+        let fd = openat(&dir, name, flags, Mode::from_raw_mode(0o644))?;
+        let kind = FileType::from_raw_mode(fstat(&fd)?.st_mode);
+        if kind != FileType::RegularFile {
+            return Err(std::io::Error::other(format!(
+                "{} is not a file",
+                real.display()
+            )));
+        }
+        rustix::fs::fcntl_setfl(&fd, OFlags::APPEND)?;
+        let mut file = fs::File::from(fd);
+        return file.write_all(bytes);
+    }
+    // Atomic write via unique sibling temp file + renameat inside the opened dir fd.
+    let tmp_name = format!(
+        ".moonframe-write-{}-{}.tmp",
+        std::process::id(),
+        TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    let fd = openat(&dir, &tmp_name, flags, Mode::from_raw_mode(0o644))?;
+    let written = (|| -> std::io::Result<()> {
+        let mut file = fs::File::from(fd);
+        file.write_all(bytes)?;
+        file.sync_data()?;
+        // Ensure existing destination (if any) is not a directory or symlink.
+        if let Ok(existing) = rustix::fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+            let kind = FileType::from_raw_mode(existing.st_mode);
+            if kind != FileType::RegularFile {
+                return Err(std::io::Error::other(format!(
+                    "{} is not a regular file",
+                    real.display()
+                )));
+            }
+        }
+        renameat(&dir, &tmp_name, &dir, name)?;
+        Ok(())
+    })();
+    if written.is_err() {
+        let _ = unlinkat(&dir, &tmp_name, AtFlags::empty());
+    }
+    written
+}
+
+#[cfg(unix)]
+fn mkdir_exactly(real: &Path) -> std::io::Result<()> {
+    open_dir_chain(real, true).map(|_| ())
+}
+
+#[cfg(unix)]
+fn remove_exactly(real: &Path) -> std::io::Result<bool> {
+    use rustix::fs::{AtFlags, FileType, statat, unlinkat};
+    let parent = real
+        .parent()
+        .ok_or_else(|| std::io::Error::other("path has no parent folder"))?;
+    let name = real
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("path has no file name"))?;
+    let dir = match open_dir_chain(parent, false) {
+        Ok(dir) => dir,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    let stat = match statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => stat,
+        Err(rustix::io::Errno::NOENT) => return Ok(false),
+        Err(err) => return Err(err.into()),
+    };
+    let kind = FileType::from_raw_mode(stat.st_mode);
+    match kind {
+        FileType::RegularFile => unlinkat(&dir, name, AtFlags::empty())?,
+        FileType::Directory => unlinkat(&dir, name, AtFlags::REMOVEDIR)?,
+        _ => {
+            return Err(std::io::Error::other(format!(
+                "{} is not a regular file or folder",
+                real.display()
+            )));
+        },
+    }
+    Ok(true)
 }
 
 /// How a folder on the way is opened: to search it, not to read it.
@@ -191,8 +497,28 @@ const SEARCH: rustix::fs::OFlags = rustix::fs::OFlags::RDONLY;
 #[cfg(not(unix))]
 fn open_exactly(_: &Path, _folder: bool) -> std::io::Result<fs::File> {
     Err(std::io::Error::other(
-        "files are read on macOS and Linux only, so far",
+        "files are supported on macOS and Linux only, so far",
     ))
+}
+
+#[cfg(not(unix))]
+fn stat_exactly(real: &Path) -> std::io::Result<serde_json::Value> {
+    open_exactly(real, false).map(|_| json!({ "exists": false }))
+}
+
+#[cfg(not(unix))]
+fn write_exactly(_: &Path, _: &[u8], _: bool, _: bool) -> std::io::Result<()> {
+    open_exactly(Path::new("/"), false).map(|_| ())
+}
+
+#[cfg(not(unix))]
+fn mkdir_exactly(_: &Path) -> std::io::Result<()> {
+    open_exactly(Path::new("/"), true).map(|_| ())
+}
+
+#[cfg(not(unix))]
+fn remove_exactly(_: &Path) -> std::io::Result<bool> {
+    open_exactly(Path::new("/"), false).map(|_| false)
 }
 
 /// What the folder at `real` holds, read from the folder opened exactly
@@ -250,11 +576,10 @@ mod tests {
         fs::write(picked.join("notes.txt"), "hello world").unwrap();
         fs::write(picked.join("inner/blob.bin"), [0xff, 0, 1]).unwrap();
         fs::write(dir.path().join("secret.txt"), "no").unwrap();
-        #[cfg(unix)]
         std::os::unix::fs::symlink(dir.path().join("secret.txt"), picked.join("escape")).unwrap();
         let grants = FileGrants::default();
         let me = Path::new("/providers/importer");
-        let mut files = Files::new("importer", me, grants.clone());
+        let mut files = Files::new("importer", me, FileAccess::default(), grants.clone());
         let notes = picked.join("notes.txt");
         let error = call(&mut files, "read", json!({ "path": notes })).unwrap_err();
         assert!(error.contains("was not handed"), "{error}");
@@ -285,28 +610,128 @@ mod tests {
             "/wAB"
         );
         let listed = call(&mut files, "list", json!({ "path": picked })).unwrap();
-        assert_eq!(
-            listed["entries"].as_array().unwrap().len(),
-            if cfg!(unix) {
-                3
-            } else {
-                2
-            }
-        );
+        assert_eq!(listed["entries"].as_array().unwrap().len(), 3);
         for outside in [dir.path().join("secret.txt"), picked.join("../secret.txt")] {
             let error = call(&mut files, "read", json!({ "path": outside })).unwrap_err();
             assert!(error.contains("was not handed"), "{error}");
         }
-        #[cfg(unix)]
         assert!(
             call(&mut files, "read", json!({ "path": picked.join("escape") }))
                 .unwrap_err()
                 .contains("was not handed"),
             "a link leads nowhere outside"
         );
-        // Another package's provider of the same name was handed nothing.
-        let mut other = Files::new("importer", Path::new("/elsewhere"), grants);
+        let mut other = Files::new(
+            "importer",
+            Path::new("/elsewhere"),
+            FileAccess::default(),
+            grants,
+        );
         assert!(call(&mut other, "read", json!({ "path": notes })).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn declared_read_and_write_roots_enforce_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let ro = dir.path().join("readonly");
+        let rw = dir.path().join("workspace");
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&ro).unwrap();
+        fs::create_dir_all(&rw).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(ro.join("db.txt"), "messages").unwrap();
+        fs::write(outside.join("secret.txt"), "secret").unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.txt"), rw.join("link.txt")).unwrap();
+
+        let access = FileAccess {
+            grants: Vec::new(),
+            read: vec![ro.to_string_lossy().into_owned()],
+            write: vec![rw.to_string_lossy().into_owned()],
+        };
+        let mut files = Files::new(
+            "sync",
+            Path::new("/providers/sync"),
+            access,
+            FileGrants::default(),
+        );
+
+        // Read allowed in `read`, write refused in `read`
+        assert_eq!(
+            call(
+                &mut files,
+                "read",
+                json!({ "path": ro.join("db.txt"), "text": true })
+            )
+            .unwrap()["text"],
+            "messages"
+        );
+        assert!(
+            call(
+                &mut files,
+                "write",
+                json!({ "path": ro.join("db.txt"), "text": "nope" })
+            )
+            .is_err()
+        );
+
+        // Stat missing file inside allowed root -> exists: false; outside -> Err
+        assert_eq!(
+            call(&mut files, "stat", json!({ "path": rw.join("new.txt") })).unwrap()["exists"],
+            false
+        );
+        assert!(
+            call(
+                &mut files,
+                "stat",
+                json!({ "path": outside.join("secret.txt") })
+            )
+            .is_err()
+        );
+
+        // Write, append, read back, mkdir, remove inside `write`
+        let file = rw.join("sub/note.txt");
+        call(
+            &mut files,
+            "write",
+            json!({ "path": file, "text": "hello ", "create_dirs": true }),
+        )
+        .unwrap();
+        call(
+            &mut files,
+            "write",
+            json!({ "path": file, "text": "world", "append": true }),
+        )
+        .unwrap();
+        assert_eq!(
+            call(&mut files, "read", json!({ "path": file, "text": true })).unwrap()["text"],
+            "hello world"
+        );
+        assert_eq!(
+            call(&mut files, "stat", json!({ "path": file })).unwrap(),
+            json!({ "exists": true, "folder": false, "file": true, "size": 11 })
+        );
+
+        // Refuses writing through symlink or removing root
+        assert!(
+            call(
+                &mut files,
+                "write",
+                json!({ "path": rw.join("link.txt"), "text": "x" })
+            )
+            .is_err()
+        );
+        assert!(call(&mut files, "remove", json!({ "path": rw })).is_err());
+
+        // Remove file and empty subdir
+        assert_eq!(
+            call(&mut files, "remove", json!({ "path": file })).unwrap()["removed"],
+            true
+        );
+        assert_eq!(
+            call(&mut files, "remove", json!({ "path": rw.join("sub") })).unwrap()["removed"],
+            true
+        );
     }
 
     #[cfg(unix)]
@@ -326,7 +751,6 @@ mod tests {
             .read_to_string(&mut opened)
             .unwrap();
         assert_eq!(opened, "mine");
-        // Between the check and the open, `inner` becomes a link elsewhere.
         fs::rename(picked.join("inner"), dir.path().join("moved")).unwrap();
         std::os::unix::fs::symlink(dir.path().join("elsewhere"), picked.join("inner")).unwrap();
         assert!(
@@ -346,7 +770,6 @@ mod tests {
         fs::create_dir_all(locked.join("inner")).unwrap();
         fs::write(locked.join("inner/notes.txt"), "readable").unwrap();
         let real = locked.join("inner/notes.txt").canonicalize().unwrap();
-        // Search, but no listing: as a shared folder of mode 0711 is to others.
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o311)).unwrap();
         let mut text = String::new();
         let opened = open_exactly(&real, false).map(|mut file| file.read_to_string(&mut text));
@@ -367,7 +790,7 @@ mod tests {
         grants
             .add("importer", me, std::slice::from_ref(&real))
             .unwrap();
-        let mut files = Files::new("importer", me, grants);
+        let mut files = Files::new("importer", me, FileAccess::default(), grants);
         for method in ["read", "list"] {
             let error = call(&mut files, method, json!({ "path": picked })).unwrap_err();
             assert!(error.contains("macOS and Linux only"), "{method}: {error}");

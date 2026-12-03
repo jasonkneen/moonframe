@@ -27,6 +27,7 @@ FEATURES = set(NATIVES.values()) | {
     "crash",
     "displays",
     "dock",
+    "exec",
     "files",
     "ghostty",
     "guard",
@@ -45,6 +46,7 @@ FEATURES = set(NATIVES.values()) | {
     "status-item",
     "storage",
     "syntax",
+    "tcp",
     "terminal",
     "tokio",
     "updates",
@@ -53,7 +55,7 @@ FEATURES = set(NATIVES.values()) | {
     # keep-sorted end
 }
 # The capabilities a wasm provider lists that are features of the same name.
-WASM_CAPABILITIES = {"files", "http", "secrets", "storage"}
+WASM_CAPABILITIES = {"exec", "files", "http", "secrets", "storage", "tcp"}
 SKIP = {".git", ".claude", ".DS_Store", ".moonframe-embedded", "target", "types",
         "__pycache__", ".luaurc"}
 # The URL schemes no app may claim: RESERVED_SCHEMES in

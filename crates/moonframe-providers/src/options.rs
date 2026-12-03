@@ -106,6 +106,15 @@ pub(crate) fn check_policy(
         _ if manifest.http.is_some() && !policy.allow_http => {
             Some("the `http` capability is disabled for this root")
         },
+        _ if manifest.tcp.is_some() && !policy.allow_tcp => {
+            Some("the `tcp` capability is disabled for this root")
+        },
+        _ if manifest.exec.is_some() && !policy.allow_exec => {
+            Some("the `exec` capability is disabled for this root")
+        },
+        _ if manifest.files.is_some() && !policy.allow_files => {
+            Some("the `files` capability is disabled for this root")
+        },
         Kind::Wasm
             if policy.build == BuildPolicy::PrebuiltOnly && dir.join("Cargo.toml").exists() =>
         {

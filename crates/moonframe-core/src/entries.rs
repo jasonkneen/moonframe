@@ -37,6 +37,12 @@ pub struct RootPolicy {
     /// Whether its wasm providers may use the `http` capability: off, one
     /// that lists it is refused, whatever hosts it names.
     pub allow_http: bool,
+    /// Whether its wasm providers may use the `tcp` capability.
+    pub allow_tcp: bool,
+    /// Whether its wasm providers may use the `exec` capability.
+    pub allow_exec: bool,
+    /// Whether its wasm providers may use the `files` capability.
+    pub allow_files: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

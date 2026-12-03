@@ -111,6 +111,9 @@ fn root_policy_refuses_crates_and_disabled_processes_and_sockets() {
             allow_process: true,
             allow_socket: true,
             allow_http: true,
+            allow_tcp: true,
+            allow_exec: true,
+            allow_files: true,
         })
         .unwrap();
     assert!(crate::check(&entries.apply(root.path().into())).is_empty());

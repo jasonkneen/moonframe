@@ -59,8 +59,12 @@ pub struct Manifest {
     pub restart: Restart,
     /// Where the `http` capability may reach: its `[http]` table.
     pub http: Option<crate::HttpAccess>,
-    /// Which mods may hand the `files` capability files: its `[files]`.
+    /// Which mods and paths the `files` capability may access: its `[files]`.
     pub files: Option<crate::FileAccess>,
+    /// Where the `tcp` capability may connect: its `[tcp]` table.
+    pub tcp: Option<crate::TcpAccess>,
+    /// Which commands the `exec` capability may run: its `[exec]` table.
+    pub exec: Option<crate::ExecAccess>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,7 +125,9 @@ pub enum Restart {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Capability {
     // keep-sorted start
-    /// Files the user picked, handed over by a mod its `[files]` names.
+    /// External commands listed in `[exec] commands`.
+    Exec,
+    /// Files the user picked, or paths declared in `[files]`.
     Files,
     /// One the embedding host registered, by its name.
     Host(String),
@@ -133,6 +139,8 @@ pub enum Capability {
     Storage,
     /// This machine's CPU, memory, and network load.
     System,
+    /// Raw or TLS TCP sockets to hosts listed in `[tcp]`.
+    Tcp,
     // keep-sorted end
 }
 
@@ -140,10 +148,12 @@ impl Capability {
     pub fn name(&self) -> &str {
         match self {
             Self::System => "system",
+            Self::Exec => crate::exec_access::EXEC,
             Self::Files => "files",
             Self::Http => crate::http_access::HTTP,
             Self::Secrets => "secrets",
             Self::Storage => "storage",
+            Self::Tcp => crate::tcp_access::TCP,
             Self::Host(name) => name,
         }
     }
@@ -176,6 +186,8 @@ struct File {
     settings: toml::Table,
     http: Option<crate::http_access::HttpFile>,
     files: Option<crate::file_access::FilesFile>,
+    tcp: Option<crate::tcp_access::TcpFile>,
+    exec: Option<crate::exec_access::ExecFile>,
 }
 
 impl Manifest {
@@ -376,6 +388,38 @@ impl Manifest {
             },
             None => None,
         };
+        let declares_tcp = file
+            .capabilities
+            .iter()
+            .any(|name| name == crate::tcp_access::TCP);
+        let tcp = match file.tcp {
+            Some(table) if declares_tcp => Some(crate::TcpAccess::read(table).map_err(problem)?),
+            Some(_) => {
+                return Err(problem(
+                    "`[tcp]` is for a provider with `capabilities = [\"tcp\"]`".to_owned(),
+                ));
+            },
+            None if declares_tcp => {
+                return Err(problem(crate::tcp_access::NEEDS_HOSTS.to_owned()));
+            },
+            None => None,
+        };
+        let declares_exec = file
+            .capabilities
+            .iter()
+            .any(|name| name == crate::exec_access::EXEC);
+        let exec = match file.exec {
+            Some(table) if declares_exec => Some(crate::ExecAccess::read(table).map_err(problem)?),
+            Some(_) => {
+                return Err(problem(
+                    "`[exec]` is for a provider with `capabilities = [\"exec\"]`".to_owned(),
+                ));
+            },
+            None if declares_exec => {
+                return Err(problem(crate::exec_access::NEEDS_COMMANDS.to_owned()));
+            },
+            None => None,
+        };
         let settings =
             serde_json::to_value(file.settings).map_err(|error| problem(error.to_string()))?;
         Ok(Self {
@@ -390,7 +434,9 @@ impl Manifest {
                     "secrets" => Capability::Secrets,
                     "storage" => Capability::Storage,
                     "system" => Capability::System,
+                    crate::exec_access::EXEC => Capability::Exec,
                     crate::http_access::HTTP => Capability::Http,
+                    crate::tcp_access::TCP => Capability::Tcp,
                     _ => Capability::Host(name),
                 })
                 .collect(),
@@ -402,6 +448,8 @@ impl Manifest {
             restart: file.restart,
             http,
             files,
+            tcp,
+            exec,
         })
     }
 }

@@ -328,6 +328,15 @@ pub(crate) fn apply(manifest: &mut Manifest, refused: &[String]) {
     if refused.iter().any(|name| name == crate::HTTP) {
         manifest.http = None;
     }
+    if refused.iter().any(|name| name == "files") {
+        manifest.files = None;
+    }
+    if refused.iter().any(|name| name == crate::TCP) {
+        manifest.tcp = None;
+    }
+    if refused.iter().any(|name| name == crate::EXEC) {
+        manifest.exec = None;
+    }
 }
 
 /// The capabilities of a wasm provider an installer asks about, each with
@@ -351,6 +360,8 @@ pub fn asked(manifest: &Manifest) -> Vec<(String, String)> {
         .map(|capability| {
             let what = match capability {
                 Capability::Http => http(manifest),
+                Capability::Tcp => tcp(manifest),
+                Capability::Exec => exec(manifest),
                 Capability::Host(name) if name == "moonframe.page" => {
                     "loads public web pages and reads what they show".to_owned()
                 },
@@ -358,21 +369,71 @@ pub fn asked(manifest: &Manifest) -> Vec<(String, String)> {
                     "reads your mods' views and clicks or types in them".to_owned()
                 },
                 Capability::Host(name) => format!("calls the app's `{name}`"),
-                Capability::Files => match &manifest.files {
-                    Some(access) => format!(
-                        "reads files and folders you pick, when {} hands them over",
-                        match access.grants.as_slice() {
-                            [one] => format!("the mod {one}"),
-                            many => format!("the mods {}", many.join(", ")),
-                        }
-                    ),
-                    None => "reads files you pick".to_owned(),
-                },
+                Capability::Files => files(manifest),
                 Capability::System | Capability::Storage | Capability::Secrets => String::new(),
             };
             (capability.name().to_owned(), what)
         })
         .collect()
+}
+
+/// What `files` lets this manifest reach.
+fn files(manifest: &Manifest) -> String {
+    let Some(access) = &manifest.files else {
+        return "reads files you pick".to_owned();
+    };
+    let mut parts = Vec::new();
+    if !access.grants.is_empty() {
+        parts.push(format!(
+            "reads files and folders you pick, when {} hands them over",
+            match access.grants.as_slice() {
+                [one] => format!("the mod {one}"),
+                many => format!("the mods {}", many.join(", ")),
+            }
+        ));
+    }
+    if !access.read.is_empty() {
+        parts.push(format!("reads {}", access.read.join(", ")));
+    }
+    if !access.write.is_empty() {
+        parts.push(format!("reads and writes {}", access.write.join(", ")));
+    }
+    if parts.is_empty() {
+        "reads files you pick".to_owned()
+    } else {
+        parts.join("; ")
+    }
+}
+
+/// What `tcp` lets this manifest reach.
+fn tcp(manifest: &Manifest) -> String {
+    let Some(access) = &manifest.tcp else {
+        return "TCP connections".to_owned();
+    };
+    let mut what = format!("TCP connections to {}", access.hosts.join(", "));
+    if !access.ports.is_empty() {
+        let ports: Vec<String> = access.ports.iter().map(u16::to_string).collect();
+        what.push_str(&format!(" (ports {})", ports.join(", ")));
+    }
+    if access.local {
+        what.push_str(", even on this computer or your network");
+    }
+    if access.plaintext {
+        what.push_str(", including unencrypted TCP");
+    }
+    what
+}
+
+/// What `exec` lets this manifest run.
+fn exec(manifest: &Manifest) -> String {
+    let Some(access) = &manifest.exec else {
+        return "runs commands on this computer".to_owned();
+    };
+    let mut what = format!("runs commands: {}", access.commands.join(", "));
+    if !access.env.is_empty() {
+        what.push_str(&format!(" (with env {})", access.env.join(", ")));
+    }
+    what
 }
 
 /// What `http` lets this manifest reach.
@@ -435,6 +496,28 @@ mod tests {
         ]);
         let quiet = manifest("kind = 'wasm'\ncapabilities = ['system']\n");
         assert!(asked(&quiet).is_empty());
+
+        let full = manifest(
+            "kind = 'wasm'\ncapabilities = ['tcp', 'exec', 'files']\n\
+             [tcp]\nhosts = ['irc.libera.chat']\nports = [6697]\nlocal = true\nplaintext = true\n\
+             [exec]\ncommands = ['signal-cli', '/usr/bin/osascript']\nenv = ['SIGNAL_DIR']\n\
+             [files]\nread = ['~/Library/Messages']\nwrite = ['~/Documents/Out']\n",
+        );
+        assert_eq!(asked(&full), [
+            (
+                "tcp".to_owned(),
+                "TCP connections to irc.libera.chat (ports 6697), even on this computer or your network, including unencrypted TCP"
+                    .to_owned()
+            ),
+            (
+                "exec".to_owned(),
+                "runs commands: signal-cli, /usr/bin/osascript (with env SIGNAL_DIR)".to_owned()
+            ),
+            (
+                "files".to_owned(),
+                "reads ~/Library/Messages; reads and writes ~/Documents/Out".to_owned()
+            ),
+        ]);
     }
 
     /// A provider `chat` in `root/providers/chat`, listing `capabilities`

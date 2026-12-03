@@ -21,6 +21,9 @@ use {
 
 mod state;
 
+#[cfg(all(test, any(feature = "tcp", feature = "exec", feature = "files")))]
+#[allow(clippy::unwrap_used)]
+mod capabilities_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod host_tests;
@@ -127,6 +130,8 @@ fn serve(context: &Context, started: &mut bool) -> Result<(), String> {
     };
     let mut tick_at = std::time::Instant::now() + context.manifest.interval;
     let guards_http = context.builtin.guards_http;
+    let guards_tcp = context.builtin.guards_tcp;
+    let guards_exec = context.builtin.guards_exec;
     loop {
         if context.stopped() {
             hand_on(&mut store);
@@ -149,10 +154,22 @@ fn serve(context: &Context, started: &mut bool) -> Result<(), String> {
                 tracing::warn!(provider = %context.name, from = %message.from, "dropped a mod's message shaped as an http answer");
                 continue;
             },
+            Ok(message) if guards_tcp && crate::tcp_access::forged(&message) => {
+                tracing::warn!(provider = %context.name, from = %message.from, "dropped a mod's message shaped as a tcp answer");
+                continue;
+            },
+            Ok(message) if guards_exec && crate::exec_access::forged(&message) => {
+                tracing::warn!(provider = %context.name, from = %message.from, "dropped a mod's message shaped as an exec answer");
+                continue;
+            },
             Ok(message) => {
                 let text = json::json(&message.data).to_string();
                 if crate::http_access::answer(&message) {
-                    store.data().builtin.taken(text.len());
+                    store.data().builtin.taken_http(text.len());
+                } else if crate::tcp_access::answer(&message) {
+                    store.data().builtin.taken_tcp(text.len());
+                } else if crate::exec_access::answer(&message) {
+                    store.data().builtin.taken_exec(text.len());
                 }
                 refuel(&mut store)?;
                 provider.call_receive(&mut store, &text)

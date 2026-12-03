@@ -127,8 +127,11 @@ guard = []
 # `app:hotkey`: system-wide shortcuts for mods (macOS). Off by default; the
 # starter turns it on.
 hotkey = []
-# The `files` capability: wasm providers read files the user picked, once a
-# mod hands them over with `app:allow-files`. Off by default.
+# The `exec` capability: wasm providers run allowlisted external commands
+# listed in `[exec] commands`. Off by default.
+exec = ["moonframe-providers/exec"]
+# The `files` capability: wasm providers read files the user picked (`grants`),
+# and read/write any declared `[files] read` / `write` roots. Off by default.
 files = ["moonframe-providers/files"]
 # The `http` capability: wasm providers reach the hosts their provider.toml
 # names, or a mod grants them with `app:allow-http`, over https. Off by
@@ -239,6 +242,9 @@ status-item = []
 # The `system` capability (this machine's load) for providers compiled in
 # with `Portable`; wasm providers have it with `wasm`.
 system = ["moonframe-providers/system"]
+# The `tcp` capability: wasm providers open TLS or plaintext TCP connections to
+# hosts listed in `[tcp]`. Off by default.
+tcp = ["moonframe-providers/tcp"]
 # Terminal rendering and local/tmux sessions. Engines enable this too.
 terminal = ["dep:moonframe-mux", "dep:moonframe-terminal", "moonframe-mux/terminal"]
 # Native providers written with `async fn` (`.native_async`), and a tokio

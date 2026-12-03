@@ -11,9 +11,11 @@ version.workspace      = true
 workspace = true
 
 [features]
-# The `files` capability: wasm providers read the files the user picked or
-# dropped, once a mod their `[files] grants` names hands them over
-# (`app:allow-files`).
+# The `exec` capability: wasm providers run allowlisted external commands
+# (one-shot or long-lived interactive stdio daemons) listed in `[exec] commands`.
+exec = ["dep:base64", "wasm"]
+# The `files` capability: wasm providers read files the user picked or dropped
+# (`[files] grants`), and read/write any declared `[files] read` / `write` roots.
 files = ["dep:base64", "dep:rustix", "wasm"]
 # The `secrets` capability: a wasm provider's own sign-in secrets, in the
 # system's keyring (a private file in a macOS development build).
@@ -32,6 +34,9 @@ tokio = ["dep:tokio"]
 # The `system` capability (this machine's load) for providers compiled in;
 # wasm providers have it with `wasm`.
 system = ["dep:sysinfo"]
+# The `tcp` capability: wasm providers open TLS or plaintext TCP connections to
+# hosts (and optional ports) listed in `[tcp]`.
+tcp = ["dep:base64", "dep:rustls", "dep:webpki-roots", "wasm"]
 # The `http` capability: wasm providers reach the hosts their provider.toml
 # names, or a mod grants them, over https (`app:allow-http`). Without it a
 # provider that lists it loads, and each of its requests is refused.

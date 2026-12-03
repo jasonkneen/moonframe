@@ -29,7 +29,23 @@ fn a_manifest_names_the_mods_that_hand_it_files() {
     assert_eq!(
         manifest.files,
         Some(FileAccess {
-            grants: vec!["import".to_owned()]
+            grants: vec!["import".to_owned()],
+            read: Vec::new(),
+            write: Vec::new(),
+        })
+    );
+    let declared = provider(
+        dir.path(),
+        "imsg",
+        "capabilities = ['files']\n[files]\nread = ['~/Library/Messages']\nwrite = ['/tmp/moonframe-out']\n",
+    );
+    let declared = Manifest::load("imsg", &declared).unwrap();
+    assert_eq!(
+        declared.files,
+        Some(FileAccess {
+            grants: Vec::new(),
+            read: vec!["~/Library/Messages".to_owned()],
+            write: vec!["/tmp/moonframe-out".to_owned()],
         })
     );
     for (name, toml, problem) in [
@@ -44,6 +60,26 @@ fn a_manifest_names_the_mods_that_hand_it_files() {
             "d",
             "capabilities = ['files']\n[files]\ngrants = ['a b']",
             "not one",
+        ),
+        (
+            "e",
+            "capabilities = ['files']\n[files]\nread = ['/']",
+            "too wide",
+        ),
+        (
+            "f",
+            "capabilities = ['files']\n[files]\nread = ['~/']",
+            "too wide",
+        ),
+        (
+            "g",
+            "capabilities = ['files']\n[files]\nwrite = ['~/a/../b']",
+            "may not contain `..`",
+        ),
+        (
+            "h",
+            "capabilities = ['files']\n[files]\nread = ['relative/path']",
+            "absolute path or start with `~/`",
         ),
     ] {
         let folder = provider(dir.path(), name, toml);

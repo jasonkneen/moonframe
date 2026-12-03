@@ -68,19 +68,22 @@ not rebuild or restart the Moonframe executable to add one.</p>
 </tr>
 </tbody>
 </table>
-<p>WASM providers cannot read your files, use the network, inherit your
-environment, or spawn processes. The built-in machine-data capability
-is <code>system</code> (CPU, memory and network counters); <code>moonframe.page</code> renders
-a public web page for it (<a href="#rendering-a-web-page">below</a>), and <code>moonframe.view</code>
-reads a mod's view and acts on it (<a href="#reading-and-driving-a-view">below</a>), <code>http</code>
-reaches the web APIs its provider.toml names or a mod grants it
-(<a href="#reaching-a-web-api">below</a>), <code>storage</code> and <code>secrets</code> keep its own data
-and sign-ins (<a href="#keeping-data-and-secrets">below</a>), and <code>files</code> reads files
-the user picked (<a href="#reading-files-the-user-picked">below</a>). Embedding apps
-can register namespaced capabilities such as <code>acme.entities</code>. There is no
-built-in <code>exec</code> capability, nor any reach into your files beyond what you
-pick. Process and native providers run with the user's
-access instead. See the <a href="https://github.com/moonframehq/moonframe/blob/main/docs/library.md">library guide</a>
+<p>WASM providers run sandboxed with no implicit access to files, the network,
+environment variables, or child processes. Everything they reach must be
+explicitly declared in <code>provider.toml</code> (and approved by the user when
+installing a package). Built-in capabilities:</p>
+<ul>
+<li><code>system</code>: machine CPU, memory and network counters;</li>
+<li><code>moonframe.page</code>: render a public web page (<a href="#rendering-a-web-page">below</a>);</li>
+<li><code>moonframe.view</code>: read and drive a mod's view (<a href="#reading-and-driving-a-view">below</a>);</li>
+<li><code>http</code>: HTTPS requests, streams and WebSockets to allowlisted or granted hosts (<a href="#reaching-a-web-api">below</a>);</li>
+<li><code>tcp</code>: TLS or plaintext TCP sockets to allowlisted hosts and ports (<a href="#opening-tcp-sockets">below</a>);</li>
+<li><code>exec</code>: allowlisted external commands and interactive stdio daemons (<a href="#running-external-commands">below</a>);</li>
+<li><code>files</code>: user-picked files (<code>grants</code>) and declared <code>read</code>/<code>write</code> roots (<a href="#reading-and-writing-files">below</a>);</li>
+<li><code>storage</code> and <code>secrets</code>: per-provider SQLite KV store and system keyring (<a href="#keeping-data-and-secrets">below</a>).</li>
+</ul>
+<p>Embedding apps can also register namespaced capabilities such as <code>acme.entities</code>.
+Process and native providers run with the user's access instead. See the <a href="https://github.com/moonframehq/moonframe/blob/main/docs/library.md">library guide</a>
 for native providers.</p>
 <p>Rust is the path Moonframe builds automatically. Other languages work if
 they produce a <strong>WebAssembly Component Model</strong> component implementing
@@ -994,32 +997,98 @@ and <code>clear</code>. <code>secrets</code> has <code>get { name }</code>, <cod
 string), <code>delete { name }</code> and <code>names</code>. Each provider's are its own, and
 kept with its folder: a provider of the same name from another package
 starts with none. Secrets are never logged, nor carried in an error.</p>
-<h3 id="reading-files-the-user-picked">Reading files the user picked</h3>
-<p><code>files</code> reads files and folders the user picked or dropped, once a mod
-its provider.toml names hands them over. Nothing else of the machine's.</p>
+<h3 id="reading-and-writing-files">Reading and writing files</h3>
+<p><code>files</code> accesses files and folders the user picked or dropped (<code>[files] grants</code>,
+handed over with <code>app:allow-files</code>), plus any declared <code>[files] read</code> (read-only)
+and <code>[files] write</code> (read+write) roots.</p>
 <pre><code class="language-toml">capabilities = [&quot;files&quot;]
 
 [files]
-grants = [&quot;importer&quot;]   # the mods that may hand it files
+grants = [&quot;importer&quot;]           # mods that may hand it picked files
+read = [&quot;~/Library/Messages&quot;]   # optional declared read-only roots
+write = [&quot;~/Documents/Exports&quot;] # optional declared read+write roots
 </code></pre>
-<p>The mod picks with <code>app:pick</code> (or takes a drop), then hands what it got
-to the provider; the app refuses any path the user did not give that mod:</p>
+<p>For user-picked files, the mod picks with <code>app:pick</code> (or takes a drop), then
+hands what it got to the provider; the app refuses any path the user did not
+give that mod:</p>
 <pre><code class="language-luau">return state, { {
     to = &quot;app:allow-files&quot;,
     msg = { provider = &quot;importer&quot;, paths = msg.paths, reply = { handed = true } },
 } }
 </code></pre>
-<p><code>reply</code> comes back with <code>paths</code> (as kept) or <code>error</code>. The provider may
-then read them, and what is inside a folder handed over, until the app
-quits: <code>read { path, offset?, length?, text? }</code> answers <code>{ base64, size,
-eof }</code> (up to 4 MiB a call; <code>text</code> instead of <code>base64</code> with <code>text = true</code>
-when the bytes are UTF-8), and <code>list { path }</code> answers <code>{ entries }</code> of a
-folder (<code>name</code>, <code>folder</code>, <code>size</code>; up to 1000). A path is followed to what
-it names before it is checked, so a link inside a folder leads nowhere
-outside it; what was checked is then opened a name at a time without
-following a link, so nothing swapped in between leads elsewhere either.
-That open is macOS's and Linux's: on Windows <code>files</code> reads nothing, so
-far. Installing a package asks the user about <code>files</code>.</p>
+<p><code>reply</code> comes back with <code>paths</code> (as kept) or <code>error</code>. Methods:</p>
+<ul>
+<li><code>read { path, offset?, length?, text? }</code> answers <code>{ base64, size, eof }</code>
+  (up to 4 MiB a call; <code>text</code> instead of <code>base64</code> with <code>text = true</code> when UTF-8).</li>
+<li><code>list { path }</code> answers <code>{ entries }</code> (<code>name</code>, <code>folder</code>, <code>size</code>; up to 1000).</li>
+<li><code>stat { path }</code> answers <code>{ exists, folder?, file?, size? }</code> within allowed roots.</li>
+<li><code>write { path, text? | base64?, append?, create_dirs? }</code> writes up to 4 MiB
+  strictly inside a declared <code>[files] write</code> root (atomic temp-file + rename when
+  <code>append</code> is false).</li>
+<li><code>mkdir { path }</code> creates folders strictly inside <code>[files] write</code>.</li>
+<li><code>remove { path }</code> removes a regular file or empty folder strictly inside
+  <code>[files] write</code> (never the root itself).</li>
+</ul>
+<p>Every path is canonicalized and checked against allowed roots, then opened on
+Unix one component at a time without following symlinks (<code>O_NOFOLLOW</code>), so a
+symlink swapped in between check and open fails rather than escaping. Declared
+roots may not be <code>/</code> or <code>~/</code> alone and may not contain <code>..</code>. On Windows <code>files</code>
+is currently unsupported. External miniapps need <code>RootPolicy { allow_files }</code>.
+Installing a package asks the user about <code>files</code>.</p>
+<h3 id="opening-tcp-sockets">Opening TCP sockets</h3>
+<p><code>tcp</code> lets a wasm provider open raw or TLS client TCP connections to hosts (and
+optional ports) listed in <code>[tcp]</code>. It needs the <code>tcp</code> feature (on in the starter,
+off in the library).</p>
+<pre><code class="language-toml">capabilities = [&quot;tcp&quot;]
+
+[tcp]
+hosts = [&quot;irc.libera.chat&quot;, &quot;*.telegram.org&quot;]
+ports = [443, 6697]   # optional; omit to allow any port 1-65535
+local = false         # true: allow loopback and private addresses
+plaintext = false     # true: allow tls = false to public internet addresses
+</code></pre>
+<ul>
+<li><code>connect { host, port, tls?, lines?, tag?, timeout? }</code> answers <code>{ id }</code> at
+  once (<code>tls</code> defaults to <code>true</code>, verifying certificates with rustls +
+  <code>webpki-roots</code>). Events arrive at <code>receive</code> as <code>{ tcp = { id, tag?, ... } }</code>:
+  <code>{ event = "open" }</code>, then <code>{ event = "data", base64 }</code> (or <code>{ event = "line",
+  line }</code> when <code>lines = true</code>), then <code>{ event = "close" }</code> or <code>{ error }</code>.</li>
+<li><code>send { id, text? | base64? }</code> sends up to 1 MiB per call (4 MiB outgoing cap).</li>
+<li><code>close { id }</code> shuts down the socket and stops its reader thread.</li>
+</ul>
+<p>Up to 8 connections may be open at once, with a 16 MiB incoming queue cap. Every
+resolved IP is checked before connecting (no DNS rebinding), and mod messages
+with a top-level <code>tcp</code> key are dropped. External miniapps need
+<code>RootPolicy { allow_tcp }</code>. Installing a package asks the user about <code>tcp</code>.</p>
+<h3 id="running-external-commands">Running external commands</h3>
+<p><code>exec</code> lets a wasm provider run allowlisted external programs directly (never
+through a shell), either one-shot or as long-lived interactive stdio daemons
+(such as <code>signal-cli jsonRpc</code> or a local bridge). It needs the <code>exec</code> feature
+(on in the starter, off in the library).</p>
+<pre><code class="language-toml">capabilities = [&quot;exec&quot;]
+
+[exec]
+commands = [&quot;signal-cli&quot;, &quot;/usr/bin/osascript&quot;]
+env = [&quot;SIGNAL_CLI_CONFIG&quot;]   # optional host env vars to pass through
+</code></pre>
+<ul>
+<li><code>run { command, args?, stdin? | stdin_base64?, env?, timeout?, text? }</code> runs
+  an allowlisted command directly and returns <code>{ status, stdout | stdout_base64,
+  stderr | stderr_base64, timed_out?, truncated? }</code> (15 s default, 60 s max,
+  4 MiB per stream).</li>
+<li><code>spawn { command, args?, env?, tag?, lines? }</code> starts a long-lived child and
+  answers <code>{ id }</code> (<code>lines</code> defaults to <code>true</code>). Events arrive at <code>receive</code> as
+  <code>{ exec = { id, tag?, ... } }</code>: <code>{ event = "stdout" | "stderr", line | base64 }</code>,
+  then <code>{ event = "exit", status }</code> or <code>{ error }</code>.</li>
+<li><code>write { id, text? | base64?, eof? }</code> writes to the child's stdin and
+  optionally closes it.</li>
+<li><code>kill { id }</code> terminates the child process.</li>
+</ul>
+<p>Up to 8 processes may run at once; every spawned child is killed and reaped when
+the provider stops or reloads. Per-call <code>env</code> refuses loader and path variables
+(<code>PATH</code>, <code>LD_*</code>, <code>DYLD_*</code>, etc.), and mod messages with a top-level <code>exec</code> key
+are dropped. External miniapps need <code>RootPolicy { allow_exec }</code>. Installing a
+package asks the user about <code>exec</code>.</p>
 <h3 id="reading-and-driving-a-view">Reading and driving a view</h3>
 <p><code>moonframe.view</code> lets a provider look at a mod's view in the front main
 window as a person would describe it, and do one thing a person could do

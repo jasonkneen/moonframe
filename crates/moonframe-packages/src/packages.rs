@@ -390,11 +390,14 @@ pub fn writers(user: &Path) -> Vec<String> {
                 .and_then(toml::Value::as_table)
                 .cloned()
                 .unwrap_or_default();
-            // The mods that may grant its `http` hosts (`app:allow-http`).
-            let grants = manifest
-                .get("http")
-                .and_then(|http| http.get("grants"))
-                .cloned();
+            // The mods that may grant its `http` hosts (`app:allow-http`) or
+            // `files` (`app:allow-files`).
+            let grants = ["http", "files"].into_iter().filter_map(move |section| {
+                manifest
+                    .get(section)
+                    .and_then(|table| table.get("grants"))
+                    .cloned()
+            });
             Some(
                 keys.iter()
                     .filter_map(move |key| settings.get(*key).cloned())
