@@ -180,6 +180,7 @@ impl ListRows {
         list: &mut List,
         sheet: &Stylesheet,
         strict: bool,
+        scratch: bool,
         prepare_lua: impl FnOnce(),
         finish_lua: impl FnOnce(),
     ) -> Option<Result<ListRefresh, Error>> {
@@ -237,6 +238,7 @@ impl ListRows {
                     sheet,
                     windows,
                     strict,
+                    scratch,
                     &mut nodes_used,
                 ) {
                     Ok((node, nodes, problems)) => {

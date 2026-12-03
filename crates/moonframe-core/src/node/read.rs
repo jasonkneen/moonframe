@@ -95,6 +95,7 @@ pub(crate) fn read_view(
     sheet: &Stylesheet,
     windows: &BTreeMap<String, ListWindow>,
     strict: bool,
+    scratch: bool,
 ) -> Result<ReadView, Error> {
     let mut tree = Tree {
         nodes: 0,
@@ -103,6 +104,7 @@ pub(crate) fn read_view(
         windows,
         lists: BTreeSet::new(),
         strict: strict.then(|| (sheet, Vec::new())),
+        scratch,
         in_list_row: false,
         captured_lists: BTreeMap::new(),
     };
@@ -118,6 +120,7 @@ pub(crate) fn read_view(
 
 /// Calls `row(index + 1)` and reads the returned element for one list row,
 /// enforcing the same node-count and depth limits as a full view read.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn read_list_row(
     row: &mlua::Function,
     index: usize,
@@ -125,6 +128,7 @@ pub(crate) fn read_list_row(
     sheet: &Stylesheet,
     windows: &BTreeMap<String, ListWindow>,
     strict: bool,
+    scratch: bool,
     nodes_used: &mut usize,
 ) -> Result<(Node, usize, Vec<Error>), Error> {
     let value = row
@@ -137,6 +141,7 @@ pub(crate) fn read_list_row(
         windows,
         lists: BTreeSet::new(),
         strict: strict.then(|| (sheet, Vec::new())),
+        scratch,
         in_list_row: true,
         captured_lists: BTreeMap::new(),
     };
@@ -165,8 +170,9 @@ pub(crate) fn read(
     sheet: &Stylesheet,
     windows: &BTreeMap<String, ListWindow>,
     strict: bool,
+    scratch: bool,
 ) -> Result<(Node, Vec<Error>), Error> {
-    let view = read_view(value, sheet, windows, strict)?;
+    let view = read_view(value, sheet, windows, strict, scratch)?;
     let mut problems = view.base_problems;
     for list in view.lists.into_values() {
         for row_problems in list.row_problems.into_values() {
@@ -245,6 +251,9 @@ struct Tree<'w> {
     lists: BTreeSet<String>,
     /// In a strict read, the stylesheet, and each class and state used.
     strict: Option<(&'w Stylesheet, Vec<strict::Used>)>,
+    /// Reading a scratch mod (or an instance owned by one): plain mounts and
+    /// regions would draw and mutate the app's own saved slots.
+    scratch: bool,
     /// Currently reading inside a `ui.list`'s row builder.
     in_list_row: bool,
     /// Captured `ui.list` row builders for scoped scroll refresh.
@@ -289,8 +298,16 @@ impl Tree<'_> {
                 .build::<Bare>(kind, value, &cx)
                 .map(|_| Node::Divider)?,
             Element::Spacer => self.build::<Bare>(kind, value, &cx).map(|_| Node::Spacer)?,
+            Element::Region if self.scratch => {
+                return Err(cx.fail("a scratch mod cannot draw a `ui.region`"));
+            },
             Element::Region => Node::Region(self.build(kind, value, &cx)?),
             Element::Mount => match self.build::<Mount>(kind, value, &cx)? {
+                Mount::Place(_) if self.scratch => {
+                    return Err(cx.fail(
+                        "a scratch mod's `ui.mount` needs an `id` so its state stays separate",
+                    ));
+                },
                 Mount::Place(name) => Node::Mount(name),
                 Mount::Instance(instance) => Node::Instance(instance),
             },

@@ -241,6 +241,8 @@ pub(crate) struct Module {
     menus_changed: bool,
     /// Retained `ui.list` row closures and bounded row cache from the last view.
     lists: list_rows::ListRows,
+    /// Whether this module is a scratch mod or an instance owned by one.
+    scratch: bool,
 }
 
 impl Module {
@@ -265,7 +267,16 @@ impl Module {
             ));
         }
         let peaks = Peaks::new(name, vm::MEMORY, vm::INTERRUPTS);
-        Self::start(lua, meter, peaks, definition, previous, restored, props)
+        Self::start(
+            lua,
+            meter,
+            peaks,
+            definition,
+            previous,
+            restored,
+            props,
+            crate::entries::is_scratch(name),
+        )
     }
 
     /// An instance of the component `component`, which keeps state: it has
@@ -304,9 +315,19 @@ impl Module {
             meta: Meta::default(),
         };
         let peaks = Peaks::new(name, vm::SMALL_MEMORY, vm::INTERRUPTS);
-        Self::start(lua, meter, peaks, definition, previous, restored, props)
+        Self::start(
+            lua,
+            meter,
+            peaks,
+            definition,
+            previous,
+            restored,
+            props,
+            crate::entries::is_scratch(name),
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start(
         lua: Lua,
         meter: Meter,
@@ -315,6 +336,7 @@ impl Module {
         previous: Option<&Data>,
         restored: bool,
         props: Option<&Data>,
+        scratch: bool,
     ) -> Result<Self, Error> {
         let read_peaks = || peaks.read(lua.used_memory(), meter.used());
         // Loading ran its top level, on a count `init` starts over.
@@ -353,6 +375,7 @@ impl Module {
             props,
             menus_changed: false,
             lists: list_rows::ListRows::default(),
+            scratch,
         };
         module.mark_menus();
         module.menus_changed = false;
@@ -498,7 +521,7 @@ impl Module {
         self.lists.clear();
         let tree = self.run_view(app)?;
         // A list's rows are built as it is read, and may read `app` too.
-        let read = node::read_view(&tree, sheet, windows, strict)
+        let read = node::read_view(&tree, sheet, windows, strict, self.scratch)
             .map_err(|error| error.context("view"))?;
         self.read_peaks();
         let problems = self
@@ -533,6 +556,7 @@ impl Module {
             list,
             sheet,
             strict,
+            self.scratch,
             || {
                 meter.reset();
                 lens.set_app(app);
@@ -560,8 +584,8 @@ impl Module {
     ) -> Result<(Node, Vec<Error>, Reads), Error> {
         let tree = self.run_view(app)?;
         // A list's rows are built as it is read, and may read `app` too.
-        let (node, problems) =
-            node::read(&tree, sheet, windows, strict).map_err(|error| error.context("view"))?;
+        let (node, problems) = node::read(&tree, sheet, windows, strict, self.scratch)
+            .map_err(|error| error.context("view"))?;
         self.read_peaks();
         Ok((
             node,

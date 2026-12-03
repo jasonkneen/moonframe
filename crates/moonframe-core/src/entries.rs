@@ -48,6 +48,18 @@ pub struct Entry {
     pub policy: RootPolicy,
 }
 
+/// The namespace of a mod opened from a folder in a window with scratch
+/// state (`app:window` with `state = "scratch"`): the app's own, never an
+/// embedder's.
+pub const SCRATCH: &str = "scratch";
+
+/// Whether `name` is a scratch mod's (`scratch:<id>`) or an instance owned
+/// by one (`scratch:<id>/...`).
+pub fn is_scratch(name: &str) -> bool {
+    name.strip_prefix(SCRATCH)
+        .is_some_and(|rest| rest.starts_with(':'))
+}
+
 /// A cloneable, thread-safe handle for host-selected entries. Roots set policy;
 /// discovery/filtering belongs to the host, which calls `add_entry` for each.
 #[derive(Clone, Default)]
@@ -158,6 +170,36 @@ impl Entries {
         Ok(())
     }
 
+    /// Adds the mod in `path` as `scratch:<id>`: its mod alone, with the
+    /// default policy, and no provider it ships ever runs. Its name, or why
+    /// not.
+    pub fn add_scratch(&self, id: &str, path: impl Into<PathBuf>) -> Result<String, String> {
+        if !plain_name(id) {
+            return Err(format!("invalid entry id `{id}`"));
+        }
+        let path = std::path::absolute(path.into()).map_err(|e| e.to_string())?;
+        let name = format!("{SCRATCH}:{id}");
+        let changed = {
+            let mut registry = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            registry.files.forget(SCRATCH, id);
+            registry.entries.insert(name.clone(), Entry {
+                name: name.clone(),
+                namespace: SCRATCH.to_owned(),
+                root: path.clone(),
+                path,
+                policy: RootPolicy::default(),
+            });
+            registry.changed.clone()
+        };
+        if let Some(changed) = changed {
+            changed();
+        }
+        Ok(name)
+    }
+
     pub fn remove_entry(&self, namespace: &str, id: &str) {
         let changed = {
             let mut registry = self
@@ -208,14 +250,16 @@ fn valid_namespace(name: &str) -> bool {
     plain_name(name)
         && !matches!(
             name,
-            "app" | "provider" | "topic" | "demo" | "component" | "shell" | "parent"
+            "app" | "provider" | "topic" | "demo" | "component" | "shell" | "parent" | SCRATCH
         )
 }
 
 /// A plain module name, or exactly one namespace and id separated by `:`.
 pub fn module_name(name: &str) -> bool {
     match name.split_once(':') {
-        Some((namespace, id)) => valid_namespace(namespace) && plain_name(id),
+        Some((namespace, id)) => {
+            (namespace == SCRATCH || valid_namespace(namespace)) && plain_name(id)
+        },
         None => crate::style::valid_name(name),
     }
 }

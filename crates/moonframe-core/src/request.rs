@@ -50,7 +50,7 @@ pub use {
     share::Share,
     status_item::{StatusEntry, StatusIcon, StatusItem, StatusLook},
     text::{Selected, TextOf, TextRequest},
-    window::WindowRequest,
+    window::{ScratchWindow, WindowRequest},
     zoom::{MAX_ZOOM, MIN_ZOOM},
 };
 
