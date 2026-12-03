@@ -939,7 +939,9 @@ a refused host, a timeout or a body too large is an error.</p>
   go out.</li>
 <li><code>cancel { id }</code> stops a <code>send</code>, a <code>stream</code> or a websocket at once, even
   one waiting on a quiet server, and answers <code>{ cancelled }</code>: nothing more
-  of it reaches the provider, and its place is free again.</li>
+  of it reaches the provider, and its place is free again. (On Windows a
+  read waiting on a quiet server runs on to its next byte or its timeout;
+  a provider may have 32 such still ending before new ones are refused.)</li>
 </ul>
 <p>A provider has at most 8 requests and websockets going at once, and at
 most 16 MiB of answers waiting for its <code>receive</code>: past that, what brings

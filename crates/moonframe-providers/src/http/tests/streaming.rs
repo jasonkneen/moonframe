@@ -407,3 +407,13 @@ fn a_response_head_too_large_is_an_error() {
     let args = json!({ "url": format!("http://api.test:{port}/") });
     assert!(client.call("fetch", &args.to_string()).is_err());
 }
+
+#[test]
+fn threads_still_ending_are_capped_too() {
+    let (client, _) = client(&["api.test"]);
+    let runners: Vec<Place> = (0..MAX_RUNNING).map(|_| client.runner().unwrap()).collect();
+    let error = client.runner().err().unwrap_or_default();
+    assert!(error.contains("still ending"), "{error}");
+    drop(runners);
+    assert!(client.runner().is_ok());
+}

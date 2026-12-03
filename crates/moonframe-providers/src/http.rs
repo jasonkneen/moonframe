@@ -53,6 +53,11 @@ use {
 
 /// Requests one provider may have going at once.
 pub(crate) const MAX_IN_FLIGHT: usize = 8;
+/// Threads of a provider's `send`s and `stream`s still running, cancelled
+/// ones among them: where a cancelled read cannot be cut short (Windows),
+/// its thread runs on to the server's next byte or its timeout, and a
+/// provider that cancels and starts again cannot pile them up past this.
+pub(crate) const MAX_RUNNING: usize = 4 * MAX_IN_FLIGHT;
 /// Largest response head (status line and headers) read.
 const MAX_HEAD: usize = 64 * 1024;
 /// Bytes of answers that may wait for a provider to take them.
@@ -72,6 +77,8 @@ pub(crate) struct Client {
     /// newer or older build's.
     inbox: mpsc::Sender<Message>,
     in_flight: Arc<AtomicUsize>,
+    /// Threads of `send`s and `stream`s still running ([`MAX_RUNNING`]).
+    running: Arc<AtomicUsize>,
     next: u64,
     stop: Arc<AtomicBool>,
     max_response: usize,
@@ -261,6 +268,7 @@ impl Client {
             agent,
             inbox,
             in_flight: Arc::default(),
+            running: Arc::default(),
             next: 0,
             stop,
             max_response: MAX_RESPONSE,
@@ -386,6 +394,19 @@ impl Client {
         Ok(Place(self.in_flight.clone()))
     }
 
+    /// Takes a place for one more running thread, or says too many are
+    /// still ending; given back as the thread ends.
+    fn runner(&self) -> Result<Place, String> {
+        self.running
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < MAX_RUNNING).then_some(n + 1)
+            })
+            .map_err(|_| {
+                format!("{MAX_RUNNING} requests cancelled earlier are still ending; try again soon")
+            })?;
+        Ok(Place(self.running.clone()))
+    }
+
     fn fetch(&mut self, args: &str) -> Result<String, String> {
         let request = self.check(args, request::FETCH)?;
         let place = self.place()?;
@@ -418,6 +439,7 @@ impl Client {
 
     fn send(&mut self, args: &str) -> Result<String, String> {
         let request = self.check(args, request::SEND)?;
+        let runner = self.runner()?;
         let place = self.place()?;
         let agent = self.own_agent();
         let reply = self.reply(request.tag.clone(), Some(agent.clone()), None, Some(place));
@@ -426,6 +448,7 @@ impl Client {
         std::thread::Builder::new()
             .name("provider-http".to_owned())
             .spawn(move || {
+                let _runner = runner;
                 let answered = run(&agent, &provider, request, max);
                 reply.end(match answered {
                     Ok(answer) => answer.json(),

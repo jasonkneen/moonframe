@@ -23,6 +23,7 @@ impl Client {
     pub(super) fn stream(&mut self, args: &str) -> Result<String, String> {
         let request = self.check(args, super::request::STREAM)?;
         let format = request.format.unwrap_or(Format::Sse);
+        let runner = self.runner()?;
         let place = self.place()?;
         let agent = self.own_agent();
         let reply = self.reply(request.tag.clone(), Some(agent.clone()), None, Some(place));
@@ -31,6 +32,7 @@ impl Client {
         std::thread::Builder::new()
             .name("provider-http-stream".to_owned())
             .spawn(move || {
+                let _runner = runner;
                 let ended = (|| {
                     let mut response = respond(&agent, &provider, &request)?;
                     let (status, url, headers) = head(&response);
