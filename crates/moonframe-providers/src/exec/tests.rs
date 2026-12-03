@@ -152,3 +152,30 @@ fn exec_refuses_running_binary_inside_writable_files_root() {
         "expected refusal for writable root binary, got: {error}"
     );
 }
+
+#[test]
+fn symlinked_command_preserves_invoked_argv0() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("multicall");
+    let link = dir.path().join("alias-cmd");
+    std::fs::write(&target, "#!/bin/sh\necho \"$0\"\n").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let link_str = link.to_string_lossy().into_owned();
+    let (tx, _rx) = mpsc::channel();
+    let mut runner = Runner::new(
+        "test",
+        dir.path(),
+        ExecAccess {
+            commands: vec![link_str.clone()],
+            env: Vec::new(),
+        },
+        None,
+        tx,
+        Arc::default(),
+    );
+    let out = call(&mut runner, "run", json!({ "command": link_str })).unwrap();
+    assert_eq!(out["status"], 0);
+    assert_eq!(out["stdout"].as_str().unwrap().trim(), link_str);
+}

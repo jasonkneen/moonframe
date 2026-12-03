@@ -148,17 +148,27 @@ pub(super) fn resolve_program(
     let real = resolved
         .canonicalize()
         .map_err(|error| format!("cannot resolve `{command}`: {error}"))?;
-    if let Some(files) = files
-        && files
-            .write_roots()
-            .iter()
-            .any(|root| real.starts_with(root))
-    {
-        return Err(format!(
-            "refused to run `{command}`: its resolved path is inside a writable `[files] write` root"
-        ));
+    if let Some(files) = files {
+        let roots = files.write_roots();
+        let link_in_write = resolved
+            .parent()
+            .and_then(|parent| parent.canonicalize().ok())
+            .is_some_and(|parent| {
+                let candidate = resolved
+                    .file_name()
+                    .map(|name| parent.join(name))
+                    .unwrap_or(parent);
+                roots.iter().any(|root| candidate.starts_with(root))
+            });
+        if link_in_write || roots.iter().any(|root| real.starts_with(root)) {
+            return Err(format!(
+                "refused to run `{command}`: its resolved path is inside a writable `[files] write` root"
+            ));
+        }
     }
-    Ok(real)
+    // Return `resolved` (not `real`) so symlinked multicall binaries (such as
+    // `cargo` -> `rustup`) keep their invoked `argv[0]`.
+    Ok(resolved)
 }
 
 pub(super) fn read_capped<R: Read>(mut reader: R, stop: &AtomicBool) -> (Vec<u8>, bool) {
