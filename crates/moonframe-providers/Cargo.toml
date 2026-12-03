@@ -22,11 +22,16 @@ tokio = ["dep:tokio"]
 # The `system` capability (this machine's load) for providers compiled in;
 # wasm providers have it with `wasm`.
 system = ["dep:sysinfo"]
+# The `http` capability: wasm providers reach the hosts their provider.toml
+# names, or a mod grants them, over https (`app:allow-http`). Without it a
+# provider that lists it loads, and each of its requests is refused.
+http = ["dep:base64", "dep:ureq", "wasm"]
 # Wasm providers (`kind = "wasm"`), run sandboxed on wasmtime. Without it
 # one publishes nothing and fails only when a mod messages it.
 wasm = ["dep:wasmtime", "dep:wasmtime-wasi", "system"]
 
 [dependencies]
+base64                       = { optional = true, workspace = true }
 moonframe-core.workspace     = true
 moonframe-provider.workspace = true
 serde.workspace              = true
@@ -36,6 +41,8 @@ thiserror.workspace          = true
 tokio                        = { features = ["rt-multi-thread", "time"], optional = true, workspace = true }
 toml.workspace               = true
 tracing.workspace            = true
+ureq                         = { optional = true, workspace = true }
+url.workspace                = true
 wasmtime                     = { optional = true, workspace = true }
 wasmtime-wasi                = { optional = true, workspace = true }
 

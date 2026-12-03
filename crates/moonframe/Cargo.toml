@@ -127,6 +127,10 @@ guard = []
 # `app:hotkey`: system-wide shortcuts for mods (macOS). Off by default; the
 # starter turns it on.
 hotkey = []
+# The `http` capability: wasm providers reach the hosts their provider.toml
+# names, or a mod grants them with `app:allow-http`, over https. Off by
+# default; without it each of their requests is refused.
+http = ["moonframe-providers/http"]
 # State kept by herdr-core (`hc`) when installed; with `terminal`, it also
 # keeps shells across launches. tmux and local PTYs only need `terminal`.
 herdr-core = ["dep:moonframe-mux", "moonframe-mux/herdr-core"]

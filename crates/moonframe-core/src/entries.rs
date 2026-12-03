@@ -34,6 +34,9 @@ pub struct RootPolicy {
     pub build: BuildPolicy,
     pub allow_process: bool,
     pub allow_socket: bool,
+    /// Whether its wasm providers may use the `http` capability: off, one
+    /// that lists it is refused, whatever hosts it names.
+    pub allow_http: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

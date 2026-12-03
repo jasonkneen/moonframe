@@ -155,11 +155,12 @@ impl Capabilities {
         )
     }
 
-    /// Whether a provider may list `name`: `system`, Moonframe's own
+    /// Whether a provider may list `name`: `system`, `http`, Moonframe's own
     /// (known to every check, even one without the app's registry), and
     /// those registered here.
     pub fn contains(&self, name: &str) -> bool {
         name == "system"
+            || name == crate::http_access::HTTP
             || MOONFRAME_CAPABILITIES.contains(&name)
             || self.handlers.contains_key(name)
     }

@@ -40,6 +40,7 @@ fn compiled() -> std::collections::BTreeMap<String, bool> {
         "guard",
         "herdr-core",
         "hotkey",
+        "http",
         "map",
         "map-benchmark",
         "map-vector",

@@ -19,6 +19,7 @@
 
 // keep-sorted start
 mod cli;
+mod consent;
 mod contents;
 mod create;
 mod git;

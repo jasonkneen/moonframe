@@ -18,6 +18,9 @@ pub struct Contents {
     pub app: Option<App>,
     pub(super) mods: Vec<String>,
     providers: Vec<(String, Provider)>,
+    /// Each wasm provider's capabilities the user is asked about, with
+    /// what each lets it do.
+    pub(super) asks: Vec<(String, Vec<(String, String)>)>,
     components: Vec<String>,
     style: bool,
     /// What an app ships beside it and requires (`./shared`), by the
@@ -114,7 +117,14 @@ impl Contents {
             path.join("provider.toml").is_file()
         }) {
             let dir = folder.join("providers").join(&provider);
-            let how = match Manifest::load(&provider, &dir) {
+            let manifest = Manifest::load(&provider, &dir);
+            if let Ok(manifest) = &manifest {
+                let asked = moonframe_providers::asked(manifest);
+                if !asked.is_empty() {
+                    contents.asks.push((provider.clone(), asked));
+                }
+            }
+            let how = match manifest {
                 Ok(Manifest {
                     kind: Kind::Process { command },
                     ..

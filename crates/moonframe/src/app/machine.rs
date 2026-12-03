@@ -1,10 +1,11 @@
 //! What mods ask of the machine rather than the window: staying awake
-//! (`app:awake`), and starting a provider again (`app:restart`). Also tells
-//! them of the last launch's crash, as `app.crash`.
+//! (`app:awake`), starting a provider again (`app:restart`), and granting
+//! one a host to reach (`app:allow-http`). Also tells them of the last
+//! launch's crash, as `app.crash`.
 
 use {
     super::*,
-    moonframe_core::{Awake as AwakeRequest, Dock},
+    moonframe_core::{AllowHttp, Awake as AwakeRequest, Dock},
 };
 
 impl MoonframeApp {
@@ -53,6 +54,31 @@ impl MoonframeApp {
             });
         })
         .detach();
+    }
+
+    /// Grants a provider a host for its `http` capability, or takes it
+    /// back, for the mod `from` (`app:allow-http`); it hears how that went
+    /// when it asked to.
+    pub(super) fn allow_http(&mut self, from: &str, request: &AllowHttp, cx: &mut Context<Self>) {
+        if !self.built_with(from, cfg!(feature = "http"), "http") {
+            if let Some(answer) = request.answer(Err(
+                "this app was built without the `http` feature".to_owned(),
+            )) {
+                self.deliver(from, answer, cx);
+            }
+            return;
+        }
+        let done = self
+            .hub
+            .update(cx, |hub, _| hub.allow_http(from, request))
+            .map_err(|problem| problem.to_string());
+        match (&done, request.answer(done.clone())) {
+            (_, Some(answer)) => self.deliver(from, answer, cx),
+            (Err(problem), None) => self
+                .workspace
+                .refuse(from, Error::new(format!("`app:allow-http`: {problem}"))),
+            (Ok(_), None) => {},
+        }
     }
 
     /// Starts the provider `name` again, for the mod `from`.

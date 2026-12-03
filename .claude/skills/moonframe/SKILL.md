@@ -1244,6 +1244,13 @@ end,
   this as a switch for the user.
 - `app:dock`, `msg` `{ badge = "3", progress = 0.4 }`, either or both, each
   `false` to clear it: the Dock icon, on macOS.
+- `app:allow-http`, `msg` `{ provider = "chat-zulip", host = "chat.example.org",
+  allow = true, reply = <msg>? }`: lets a provider with the `http`
+  capability and `[http] grants = true` reach that host (a name, or an
+  address whose host is taken), kept per provider across launches;
+  `allow = false` takes it back. `reply` comes back with `host` (as kept)
+  or `error`: send the provider its first request after that. An entry's
+  provider takes grants only from mods of its namespace. `http` feature.
 - `app:restart`, `msg` a provider's name: starts it again, for a Retry
   button. A process provider with `restart = "on-failure"` does this by
   itself, and `app.links.<name>.connected` says whether it is there.
@@ -2448,7 +2455,22 @@ terminal log. There are four kinds:
     reads a mod's view as roles, names and refs; `act { mod, ref, action,
     value }` clicks, fills, presses a key or selects an option through the
     element's own messages; a miniapp's provider reaches only its own
-    namespace's mods) and namespaced APIs the embedding host
+    namespace's mods), `"http"` (web APIs, only at hosts it was given:
+    `[http] hosts = ["api.example.com", "*.example.org"]` in provider.toml,
+    and with `grants = true` hosts a mod grants with `app:allow-http`, such
+    as a server the user typed at sign-in. `fetch { method?, url, headers?,
+    body? | body_base64?, timeout? }` answers `{ status, url, headers, body |
+    body_base64 }` within 30 s; `send` (same, plus `tag`, up to 5 min for a
+    long poll) answers `{ id }` at once and the response arrives at
+    `receive` as `{ http = { id, tag, status, ... } }` or `{ http = { id,
+    error } }`. https only, certificates always verified; this machine and
+    private networks refused after every redirect unless `local = true`,
+    which also allows plain http to them; 8 requests at once, 1 MiB
+    bodies out, 4 MiB in; no cookie jar; `http` feature, on in the
+    starter; see docs/wasm-providers.md). Installing a package asks the
+    user about each capability but `system`, and a `false` in the
+    profile's `capabilities.toml` takes it away: its calls answer that it
+    is turned off and namespaced APIs the embedding host
     registers with `Moonframe::capability` (or `capability_async`, on `.tokio`).
     Both WIT worlds import `host-call(capability, method, args)`; use the serde
     helper `moonframe_provider::host_call` from `crates/moonframe-provider`.
@@ -2462,7 +2484,7 @@ terminal log. There are four kinds:
     `provider.wasm` alone.
     The host refuses to build a folder with a `build.rs` or a `.cargo/`.
   - `examples/portable` (both builds), `app/providers/system` and
-    `examples/capability-provider` are examples. For a complete walkthrough,
+    `examples/capability-provider` and `examples/http-provider` are examples. For a complete walkthrough,
     read [Building WebAssembly (WASM) providers](https://docs.moonframe.dev/wasm-providers/)
     ([Markdown for agents](https://raw.githubusercontent.com/moonframehq/moonframe/main/docs/wasm-providers.md)):
     crate setup, the WIT interface, JSON messages, a Luau view, checks and packaging.

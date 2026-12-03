@@ -4105,6 +4105,19 @@ export type PickBlockMsg = {
 	reply: Data,
 }
 
+-- What `{ to = "app:allow-http", msg = ... }` grants: a provider with the
+-- `http` capability and `[http] grants = true` may reach `host` (a name, or
+-- an http(s) address whose host is taken), kept for that provider across
+-- launches; `allow = false` takes it back. With `reply`, the mod hears it
+-- back with `host` (as kept) or `error`. An entry's provider takes grants
+-- only from mods of its namespace. Needs the `http` feature.
+export type AllowHttpMsg = {
+	provider: string,
+	host: string,
+	allow: boolean?,
+	reply: Data?,
+}
+
 -- What `{ to = "app:zoom", msg = ... }` sets: the page zoom of every
 -- window, 0.8 to 2 (1 is 100%), kept across launches and read back as
 -- `app.zoom`. Text, controls and every length a mod gives grow with it;
@@ -4260,7 +4273,7 @@ export type DevtoolsMsg =
 -- in the Dock, changed at once until the app quits; macOS only),
 -- `"app:notify"` (`msg` a `NotifyMsg`), `"app:pick"` (`msg` a `PickMsg`),
 -- `"app:pick-block"` (`msg` a `PickBlockMsg`),
--- `"app:zoom"` (`msg` a `ZoomMsg`),
+-- `"app:zoom"` (`msg` a `ZoomMsg`), `"app:allow-http"` (`msg` an `AllowHttpMsg`),
 -- `"app:edit"` (`msg` an `EditMsg`), `"app:window"` (`msg` a `WindowMsg`),
 -- `"app:devtools"` (`msg` a `DevtoolsMsg`), `"app:capture"` (`msg` a `CaptureMsg`), `"app:share"` (`msg` a `ShareMsg`), `"app:selection"` (`msg` a `SelectionMsg`), `"app:accessibility"` (`msg` an `AccessibilityMsg`), `"app:status-item"` (`msg` a
 -- `StatusItemMsg`), `"app:hotkey"` (`msg` a `HotkeyMsg`), `"app:corner"` (`msg` a `CornerMsg`), `"app:pdf"` (`msg` a `PdfMsg`), `"app:text"` (`msg` a `TextMsg`) and `"app:open"` (`msg` a web address, opened in the system's browser, or one `mailto:` address without headers, opened in its mail app).

@@ -48,9 +48,13 @@
 mod asynchronous;
 #[cfg_attr(not(feature = "wasm"), allow(dead_code))]
 mod capability;
+mod consent;
 mod editable;
 mod fingerprint;
 mod fixed;
+#[cfg(feature = "http")]
+mod http;
+mod http_access;
 mod installed;
 mod json;
 mod kept;
@@ -87,6 +91,8 @@ pub use {
     capability::{
         Bounds, Caller, Capabilities, HostCallLimits, HostCapability, MOONFRAME_CAPABILITIES,
     },
+    consent::{CapabilityChoices, Choices, FILE as CAPABILITIES_FILE, asked},
+    http_access::{HTTP, HttpAccess, HttpGrants, host_name},
     json::{MAX_ENTRIES, from_json, to_json},
     manifest::{Capability, Kind, Manifest, PREBUILT, Publish, Restart, Start},
     mods::{Mods, owner},
@@ -422,6 +428,13 @@ pub(crate) struct Context {
     /// All older wasm builds of this folder that could still save state.
     #[cfg_attr(not(feature = "wasm"), allow(dead_code))]
     pub(crate) wasm_build: Option<kept::Build>,
+    /// A wasm provider with the `http` capability: its own messages, where
+    /// `send`'s answers go, and the hosts mods granted.
+    #[cfg_attr(not(feature = "http"), allow(dead_code))]
+    pub(crate) http: Option<(mpsc::Sender<Message>, HttpGrants)>,
+    /// Capabilities its provider.toml lists that the user turned off.
+    #[cfg_attr(not(feature = "wasm"), allow(dead_code))]
+    pub(crate) refused: Vec<String>,
     publisher: Publisher,
 }
 
@@ -586,7 +599,7 @@ impl Providers {
             }) {
                 continue;
             }
-            let manifest = match manifest {
+            let mut manifest = match manifest {
                 Ok(manifest) => manifest,
                 Err(problem) => {
                     tracing::warn!(provider = %name, "manifest: {problem}");
@@ -616,6 +629,8 @@ impl Providers {
                     continue;
                 },
             };
+            let refused = consent::turned_off(&self.options.capability_choices, &name, &manifest);
+            consent::apply(&mut manifest, &refused);
             let previous = Running::live(self.running.remove(&name));
             let replaces = previous
                 .as_ref()
@@ -642,6 +657,8 @@ impl Providers {
             }
             .map(|time| (time, left.clone()));
             let publisher = Publisher::new(name.clone(), self.events.clone(), manifest.publish);
+            let http = (manifest.kind == Kind::Wasm && manifest.http.is_some())
+                .then(|| (sender.clone(), self.options.http_grants.clone()));
             let context = Context {
                 ready: ready.clone(),
                 capabilities: self.options.capabilities.clone(),
@@ -712,6 +729,8 @@ impl Providers {
                 events: self.events.clone(),
                 replaces,
                 kept: self.kept.clone(),
+                http,
+                refused,
                 publisher,
             };
             let native = self.natives.get(name.as_str()).cloned();

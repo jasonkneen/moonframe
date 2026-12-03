@@ -24,6 +24,9 @@ mod state;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod host_tests;
+#[cfg(all(test, feature = "http"))]
+#[allow(clippy::unwrap_used)]
+mod http_tests;
 
 wasmtime::component::bindgen!({ path: "../../wit/provider.wit", world: "provider" });
 
@@ -123,6 +126,7 @@ fn serve(context: &Context, started: &mut bool) -> Result<(), String> {
         }
     };
     let mut tick_at = std::time::Instant::now() + context.manifest.interval;
+    let guards_http = context.http.is_some();
     loop {
         if context.stopped() {
             hand_on(&mut store);
@@ -141,6 +145,10 @@ fn serve(context: &Context, started: &mut bool) -> Result<(), String> {
             .saturating_duration_since(std::time::Instant::now())
             .min(std::time::Duration::from_millis(100));
         let call = match context.messages.recv_timeout(wait) {
+            Ok(message) if guards_http && crate::http_access::forged(&message) => {
+                tracing::warn!(provider = %context.name, from = %message.from, "dropped a mod's message shaped as an http answer");
+                continue;
+            },
             Ok(message) => {
                 refuel(&mut store)?;
                 provider.call_receive(&mut store, &json::json(&message.data).to_string())
@@ -546,6 +554,10 @@ struct State {
     caller: crate::Caller,
     host_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Capabilities its provider.toml lists that the user turned off.
+    refused: Vec<String>,
+    #[cfg(feature = "http")]
+    http: Option<crate::http::Client>,
 }
 
 impl State {
@@ -563,6 +575,21 @@ impl State {
             caller: context.caller.clone(),
             host_busy: Default::default(),
             stop: context.stop.clone(),
+            refused: context.refused.clone(),
+            #[cfg(feature = "http")]
+            http: context
+                .http
+                .as_ref()
+                .zip(context.manifest.http.clone())
+                .map(|((inbox, grants), access)| {
+                    crate::http::Client::new(
+                        &context.name,
+                        access,
+                        grants.clone(),
+                        inbox.clone(),
+                        context.stop.clone(),
+                    )
+                }),
         }
     }
 }
@@ -630,6 +657,39 @@ impl WasiView for State {
     }
 }
 
+impl State {
+    /// Why `capability` answers nothing, when the user turned it off.
+    fn turned_off(&self, capability: &str) -> Option<String> {
+        self.refused.iter().any(|name| name == capability).then(|| {
+            format!(
+                "`{capability}` is turned off for this provider in {}",
+                crate::CAPABILITIES_FILE
+            )
+        })
+    }
+
+    /// `host_call("http", ...)`, for a provider that lists it.
+    #[cfg(feature = "http")]
+    fn http(&mut self, method: &str, args: &str) -> Result<String, String> {
+        match &mut self.http {
+            Some(client) => client.call(method, args),
+            None => Err(
+                "needs `capabilities = [\"http\"]` and an `[http]` table in provider.toml"
+                    .to_owned(),
+            ),
+        }
+    }
+
+    #[cfg(not(feature = "http"))]
+    fn http(&mut self, _: &str, _: &str) -> Result<String, String> {
+        Err(if self.capabilities.contains(&Capability::Http) {
+            "this app was built without the `http` feature".to_owned()
+        } else {
+            "needs `capabilities = [\"http\"]` and an `[http]` table in provider.toml".to_owned()
+        })
+    }
+}
+
 impl moonframe::provider::host::Host for State {
     fn host_call(
         &mut self,
@@ -639,6 +699,12 @@ impl moonframe::provider::host::Host for State {
     ) -> Result<String, String> {
         if self.stop.load(std::sync::atomic::Ordering::Relaxed) {
             return Err("provider is stopping".into());
+        }
+        if let Some(off) = self.turned_off(&capability) {
+            return Err(off);
+        }
+        if capability == crate::HTTP {
+            return self.http(&method, &args);
         }
         self.host
             .call(&self.caller, &self.host_busy, &capability, &method, &args)
