@@ -192,6 +192,20 @@ mod tests {
     }
 
     #[test]
+    fn a_package_shipped_beside_an_app_is_not_asked_about_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let (source, user) = (dir.path().join("shared"), dir.path().join("profile"));
+        let shipped = package(&source, "'http'");
+        // The app's approval asked about it.
+        choose(&shipped, &user, false, &mut |_, _, _| Ok(true)).unwrap();
+        let linked = super::super::link_shipped(&user, source.to_str().unwrap(), &|contents| {
+            assert!(!contents.fresh, "shipped with an approved app");
+            choose(contents, &user, false, &mut |_, _, _| panic!("asked again"))
+        });
+        assert!(linked.is_ok(), "{linked:?}");
+    }
+
+    #[test]
     fn yes_allows_every_capability_without_asking() {
         let dir = tempfile::tempdir().unwrap();
         let (source, user) = (dir.path().join("source"), dir.path().join("profile"));

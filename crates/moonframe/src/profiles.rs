@@ -304,7 +304,8 @@ fn install_requires(
                 }
                 let shown = path.display().to_string();
                 println!("Linking {shown}, which it requires…");
-                packages::link(profile, &shown, &|contents| {
+                // Approved with the app, which asked about its capabilities.
+                packages::link_shipped(profile, &shown, &|contents| {
                     approve_mod(contents, &writers, yes, profile)
                 })
                 .map(Some)

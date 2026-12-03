@@ -961,7 +961,10 @@ eof }` (up to 4 MiB a call; `text` instead of `base64` with `text = true`
 when the bytes are UTF-8), and `list { path }` answers `{ entries }` of a
 folder (`name`, `folder`, `size`; up to 1000). A path is followed to what
 it names before it is checked, so a link inside a folder leads nowhere
-outside it. Installing a package asks the user about `files`.
+outside it; what was checked is then opened a name at a time without
+following a link, so nothing swapped in between leads elsewhere either.
+That open is macOS's and Linux's: on Windows `files` reads nothing, so
+far. Installing a package asks the user about `files`.
 
 ### Reading and driving a view
 

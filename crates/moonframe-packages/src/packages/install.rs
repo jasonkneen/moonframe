@@ -82,6 +82,26 @@ pub fn install(user: &Path, source: &str, approve: Approve) -> Result<(String, C
 
 /// Uses `folder` in place as a package, so edits show as they are made.
 pub fn link(user: &Path, folder: &str, approve: Approve) -> Result<(String, Contents), String> {
+    link_as(user, folder, approve, true)
+}
+
+/// Links a package an app ships beside it, which was approved with the
+/// app: its providers' capabilities are asked about only where the app's
+/// approval did not answer them.
+pub fn link_shipped(
+    user: &Path,
+    folder: &str,
+    approve: Approve,
+) -> Result<(String, Contents), String> {
+    link_as(user, folder, approve, false)
+}
+
+fn link_as(
+    user: &Path,
+    folder: &str,
+    approve: Approve,
+    fresh: bool,
+) -> Result<(String, Contents), String> {
     let folder = expand_home(folder);
     let folder = folder
         .canonicalize()
@@ -104,7 +124,7 @@ pub fn link(user: &Path, folder: &str, approve: Approve) -> Result<(String, Cont
         id = format!("local/{name}-{n}");
     }
     let mut contents = Contents::read(&folder, name)?;
-    contents.fresh = true;
+    contents.fresh = fresh;
     approve(&contents)?;
     list.package.insert(id.clone(), Entry {
         url,

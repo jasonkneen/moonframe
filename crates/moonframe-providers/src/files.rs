@@ -12,7 +12,8 @@
 //! inside a folder handed over leads nowhere outside it. On Unix what was
 //! checked is then opened one name at a time from `/`, never following a
 //! link, so a file or folder swapped for a link between the check and the
-//! read fails rather than leads elsewhere.
+//! read fails rather than leads elsewhere. Elsewhere (Windows) nothing is
+//! read: there is no such open there yet.
 
 use {
     crate::FileGrants,
@@ -138,24 +139,46 @@ fn open_exactly(real: &Path, folder: bool) -> std::io::Result<fs::File> {
             _ => None,
         })
         .collect();
-    let mut at = open(
-        "/",
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
+    // Folders on the way are opened to search them by name only, as a
+    // plain open of the path would: listing them needs no permission.
+    let search = SEARCH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let mut at = open("/", search, Mode::empty())?;
     for (index, name) in names.iter().enumerate() {
-        let mut flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
-        if folder || index + 1 < names.len() {
-            flags |= OFlags::DIRECTORY;
-        }
+        let last = index + 1 == names.len();
+        let flags = match (last, folder) {
+            (false, _) => search | OFlags::NOFOLLOW,
+            (true, true) => OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            (true, false) => OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        };
         at = openat(&at, *name, flags, Mode::empty())?;
+    }
+    if names.is_empty() && folder {
+        at = open(
+            "/",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
     }
     Ok(fs::File::from(at))
 }
 
+/// How a folder on the way is opened: to search it, not to read it.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const SEARCH: rustix::fs::OFlags = rustix::fs::OFlags::PATH;
+#[cfg(target_vendor = "apple")]
+const SEARCH: rustix::fs::OFlags = rustix::fs::OFlags::from_bits_retain(libc::O_SEARCH as u32);
+#[cfg(all(
+    unix,
+    not(any(target_os = "linux", target_os = "android", target_vendor = "apple"))
+))]
+const SEARCH: rustix::fs::OFlags = rustix::fs::OFlags::RDONLY;
+
+/// No open that refuses links on the way exists here yet: nothing is read.
 #[cfg(not(unix))]
-fn open_exactly(real: &Path, _folder: bool) -> std::io::Result<fs::File> {
-    fs::File::open(real)
+fn open_exactly(_: &Path, _folder: bool) -> std::io::Result<fs::File> {
+    Err(std::io::Error::other(
+        "files are read on macOS and Linux only, so far",
+    ))
 }
 
 /// What the folder at `real` holds, read from the folder opened exactly
@@ -190,24 +213,7 @@ fn list_exactly(real: &Path) -> std::io::Result<Vec<serde_json::Value>> {
 
 #[cfg(not(unix))]
 fn list_exactly(real: &Path) -> std::io::Result<Vec<serde_json::Value>> {
-    let mut entries = Vec::new();
-    for entry in fs::read_dir(real)? {
-        if entries.len() == MAX_ENTRIES {
-            break;
-        }
-        let Ok(entry) = entry else {
-            continue;
-        };
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        entries.push(json!({
-            "name": entry.file_name().to_string_lossy(),
-            "folder": meta.is_dir(),
-            "size": meta.len(),
-        }));
-    }
-    Ok(entries)
+    open_exactly(real, true).map(|_| Vec::new())
 }
 
 #[cfg(test)]
@@ -314,5 +320,23 @@ mod tests {
         );
         assert!(list_exactly(&picked.join("inner").canonicalize().unwrap()).is_ok());
         assert!(list_exactly(&picked.canonicalize().unwrap().join("inner")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_may_be_searched_but_not_listed_is_passed_through() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let locked = dir.path().join("locked");
+        fs::create_dir_all(locked.join("inner")).unwrap();
+        fs::write(locked.join("inner/notes.txt"), "readable").unwrap();
+        let real = locked.join("inner/notes.txt").canonicalize().unwrap();
+        // Search, but no listing: as a shared folder of mode 0711 is to others.
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o311)).unwrap();
+        let mut text = String::new();
+        let opened = open_exactly(&real, false).map(|mut file| file.read_to_string(&mut text));
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        opened.unwrap().unwrap();
+        assert_eq!(text, "readable");
     }
 }

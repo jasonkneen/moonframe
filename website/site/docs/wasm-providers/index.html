@@ -1014,7 +1014,10 @@ eof }</code> (up to 4 MiB a call; <code>text</code> instead of <code>base64</cod
 when the bytes are UTF-8), and <code>list { path }</code> answers <code>{ entries }</code> of a
 folder (<code>name</code>, <code>folder</code>, <code>size</code>; up to 1000). A path is followed to what
 it names before it is checked, so a link inside a folder leads nowhere
-outside it. Installing a package asks the user about <code>files</code>.</p>
+outside it; what was checked is then opened a name at a time without
+following a link, so nothing swapped in between leads elsewhere either.
+That open is macOS's and Linux's: on Windows <code>files</code> reads nothing, so
+far. Installing a package asks the user about <code>files</code>.</p>
 <h3 id="reading-and-driving-a-view">Reading and driving a view</h3>
 <p><code>moonframe.view</code> lets a provider look at a mod's view in the front main
 window as a person would describe it, and do one thing a person could do

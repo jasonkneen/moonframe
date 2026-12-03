@@ -32,7 +32,7 @@ pub use {
     cli::{approve, run, update as print_update},
     contents::Contents,
     create::git_init,
-    install::{install, installed, link},
+    install::{install, installed, link, link_shipped},
     manifest::{App, valid_name, valid_scheme},
     source::beside,
 };
