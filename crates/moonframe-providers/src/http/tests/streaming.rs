@@ -385,7 +385,9 @@ fn a_websocket_refuses_more_than_it_can_hold_to_send() {
             break;
         }
     }
-    let (sent, error) = refused.expect("ws_send is refused once its budget is full");
+    let Some((sent, error)) = refused else {
+        panic!("ws_send is never refused, though its budget is full");
+    };
     assert!(error.contains("waiting to go out"), "{error}");
     assert!(sent <= 16, "refused after {sent} messages");
 }
