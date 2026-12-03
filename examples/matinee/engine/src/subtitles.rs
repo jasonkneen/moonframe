@@ -5,9 +5,11 @@
 
 #![allow(unsafe_code, reason = "FFmpeg's decoder context")]
 
+// keep-sorted start
 mod ass;
 mod bitmaps;
 mod blend;
+// keep-sorted end
 
 pub use blend::Transfer;
 use {
@@ -79,14 +81,15 @@ impl Subtitles {
         })
     }
 
-    /// Takes one packet of the stream.
-    pub fn feed(&mut self, packet: &ffmpeg::Packet) {
+    /// Takes one packet of the stream, whose timeline starts at `origin`
+    /// seconds.
+    pub fn feed(&mut self, packet: &ffmpeg::Packet, origin: f64) {
         let mut subtitle = ffmpeg::Subtitle::new();
         if !matches!(self.decoder.decode(packet, &mut subtitle), Ok(true)) {
             return;
         }
         let seconds = |at: i64| at as f64 * f64::from(self.base);
-        let Some(at) = packet.pts().or(packet.dts()).map(seconds) else {
+        let Some(at) = packet.pts().or(packet.dts()).map(|at| seconds(at) - origin) else {
             return;
         };
         let start = at + f64::from(subtitle.start()) / 1000.;

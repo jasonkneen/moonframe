@@ -64,6 +64,17 @@ impl Clock {
         *self.lock_audio() = None;
     }
 
+    pub fn has_audio(&self) -> bool {
+        self.lock_audio().is_some()
+    }
+
+    /// The sound ended: the wall clock carries on from where it was.
+    pub fn finish_audio(&self) {
+        let at = self.now();
+        *self.lock_audio() = None;
+        *self.wall.lock().unwrap_or_else(PoisonError::into_inner) = (at, Instant::now());
+    }
+
     pub fn lock_audio(&self) -> std::sync::MutexGuard<'_, Option<(Queue, u32, u16)>> {
         self.audio.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -128,6 +139,17 @@ mod tests {
         assert!((clock.now() - 10.25).abs() < 1e-9);
         clock.jump(3.);
         assert!((clock.now() - 3.).abs() < 1e-9);
+    }
+
+    #[test]
+    fn when_the_sound_ends_the_wall_clock_carries_on() {
+        let clock = Clock::new();
+        clock.use_audio(1000, 1, 10.);
+        clock.pause(false);
+        clock.finish_audio();
+        assert!(!clock.has_audio());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(clock.now() > 10.01);
     }
 
     #[test]

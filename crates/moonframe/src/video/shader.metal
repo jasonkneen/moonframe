@@ -70,9 +70,12 @@ fragment float4 video_fragment(Placed in [[stage_in]],
     if (u.kind == 2) {
         color = demosaic(frame, int2(point), int2(u.red_x, u.red_y));
     } else if (u.kind == 3) {
+        // Nearest reads the very samples a probe reads: the luma under the
+        // point, and the chroma pair its two by two block shares.
         float luma = u.nearest != 0 ? frame.read(uint2(point)).r
                                     : frame.sample(smooth, point / u.picture).r;
-        float2 pair = chroma.sample(smooth, point / u.picture).rg;
+        float2 pair = u.nearest != 0 ? chroma.read(uint2(point) / 2).rg
+                                     : chroma.sample(smooth, point / u.picture).rg;
         float3 yuv = float3(luma * u.y_scale - u.y_offset, pair * u.c_scale - u.c_offset);
         color = float3(dot(float3(u.rows[0]), yuv), dot(float3(u.rows[1]), yuv),
                        dot(float3(u.rows[2]), yuv));

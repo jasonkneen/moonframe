@@ -66,7 +66,7 @@ return component {
 	props = {
 		shelf = "the library's shelf: { name, items, loading? }",
 		tabs = "the top nav's tabs",
-		wall = "what narrows it: { query, chips = { unwatched?, progress?, new? }, letter?, sort ('title', 'added', 'year'), limit }; changes send { wall_query }, { toggle }, { wall_letter }, { select } and { wall_more }",
+		wall = "what narrows it: { query, chips = { unwatched?, progress?, new? }, letter?, sort ('title', 'added', 'year') }; changes send { wall_query }, { toggle }, { wall_letter }, { select }, and wall-previous / wall-next for the library's pages",
 		width = "the window's width",
 	},
 	example = { shelf = { library = "films", name = "Films", items = { { id = "1", title = "Landman", subtitle = "S2:E3 · Sticks and Stones", kind = "Episode", progress = 0.3, duration = 3000, position = 900, year = 2024 } } }, tabs = { { id = "home", label = "Home" }, { id = "films", label = "Films" } }, wall = {}, width = 1280 },
@@ -96,8 +96,15 @@ return component {
 			table.insert(lines, ui.row { style = { gap = GAP }, table.unpack(line) })
 		end
 		local matching = shelf.matching or #items
-		if matching > #items then
-			table.insert(lines, ui.row { ui.button { `Show {math.min(120, matching - #items)} More`, msg = "wall-more" } })
+		local page, pages = (shelf.page or 0) + 1, shelf.pages or 1
+		if pages > 1 then
+			table.insert(lines, ui.row {
+				align = "center",
+				style = { gap = 10 },
+				ui.button { icon = "chevron-left", msg = "wall-previous", variant = "ghost", disabled = page <= 1, tooltip = "Page before" },
+				ui.text { `Page {page} of {pages}`, size = "small", style = { color = "muted-foreground" } },
+				ui.button { icon = "chevron-right", msg = "wall-next", variant = "ghost", disabled = page >= pages, tooltip = "Page after" },
+			})
 		end
 		local counts = shelf.counts or {}
 		local selected: { string } = {}

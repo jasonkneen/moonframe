@@ -57,15 +57,16 @@ return mod {
 		{
 			title = "Go",
 			items = {
-				{ label = "Home", msg = { go = "home" }, to = "home", shortcut = "secondary-0" },
-				{ label = "Films", msg = { go = "movies" }, to = "home", shortcut = "secondary-shift-f" },
-				{ label = "Shows", msg = { go = "tvshows" }, to = "home", shortcut = "secondary-shift-s" },
-				{ label = "Back", msg = "back", to = "home", shortcut = "secondary-[" },
+				-- To the shell, which leaves the player (stopping it) first.
+				{ label = "Home", msg = { go = "home" }, shortcut = "secondary-0" },
+				{ label = "Films", msg = { go = "movies" }, shortcut = "secondary-shift-f" },
+				{ label = "Shows", msg = { go = "tvshows" }, shortcut = "secondary-shift-s" },
+				{ label = "Back", msg = "back", shortcut = "secondary-[" },
 				"-",
 				{ label = "Open File…", msg = "open", to = "player", shortcut = "secondary-o" },
-				{ label = "Refresh", msg = "refresh", to = "home", shortcut = "secondary-r" },
+				{ label = "Refresh", msg = "refresh", shortcut = "secondary-r" },
 				"-",
-				{ label = "Sign Out", msg = "sign-out", to = "home" },
+				{ label = "Sign Out", msg = "sign-out" },
 			},
 		},
 		{ title = "View", items = style_items() },
@@ -81,8 +82,35 @@ return mod {
 	end,
 
 	update = function(state, msg)
+		-- Leaving the player stops it, as its Back button does: the server
+		-- hears where it stopped, and home shows it.
+		local sends: { any } = {}
+		local function leave_player()
+			if state.screen == "player" then
+				table.insert(sends, { to = "provider:engine", msg = "stop" })
+				table.insert(sends, { to = "provider:library", msg = "refresh" })
+				state.screen = "home"
+				return true
+			end
+			return false
+		end
+		if msg == "back" then
+			if not leave_player() then
+				table.insert(sends, { to = "home", msg = "back" })
+			end
+			return state, sends
+		elseif msg == "refresh" or msg == "sign-out" then
+			leave_player()
+			table.insert(sends, { to = "home", msg = msg })
+			return state, sends
+		end
 		if typeof(msg) ~= "table" then
 			return
+		end
+		if msg.go then
+			leave_player()
+			table.insert(sends, { to = "home", msg = { go = msg.go } })
+			return state, sends
 		end
 		if msg.screen == "home" or msg.screen == "player" then
 			state.screen = msg.screen
@@ -91,10 +119,8 @@ return mod {
 		if msg.home_style or msg.library_style then
 			state.home_style = msg.home_style or state.home_style
 			state.library_style = msg.library_style or state.library_style
-			state.screen = "home"
-			local sends: { any } = {
-				{ to = "home", msg = { styles = { home = state.home_style, library = state.library_style } } },
-			}
+			leave_player()
+			table.insert(sends, { to = "home", msg = { styles = { home = state.home_style, library = state.library_style } } })
 			-- A style shows where it applies: Home's on Home.
 			if msg.home_style then
 				table.insert(sends, { to = "home", msg = { go = "home" } })

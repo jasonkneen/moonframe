@@ -87,20 +87,37 @@ def art(server_id, item, kind, tag, width):
     return None
 
 
+# Artwork being downloaded: asked for again meanwhile, it isn't fetched
+# twice.
+fetching = set()
+fetching_lock = threading.Lock()
+
+
 def fetch_one(wanted):
     server_id, item, kind, tag, width, path = wanted
     server = servers.get(server_id)
-    if server is None or os.path.exists(path):
-        return False
+    with fetching_lock:
+        if server is None or os.path.exists(path) or path in fetching:
+            return False
+        fetching.add(path)
+    try:
+        return download(server, item, kind, tag, width, path)
+    finally:
+        with fetching_lock:
+            fetching.discard(path)
+
+
+def download(server, item, kind, tag, width, path):
     try:
         data = server.image(item, kind, tag, width)
     except Exception as error:  # noqa: BLE001 - artwork is best effort
         log.line(f"artwork {item}/{kind}: {error}")
         return False
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path + ".partial", "wb") as file:
+    partial = f"{path}.{threading.get_ident()}.partial"
+    with open(partial, "wb") as file:
         file.write(data)
-    os.replace(path + ".partial", path)
+    os.replace(partial, path)
     return True
 
 
@@ -112,7 +129,9 @@ def fetch_art():
             batch = {wanted_art.get()}
             while not wanted_art.empty():
                 batch.add(wanted_art.get())
-            if any(pool.map(fetch_one, batch)):
+            # Every download of the batch finishes before anything is drawn
+            # again (and asks for what is still missing).
+            if any(list(pool.map(fetch_one, batch))):
                 with lock:
                     rebuild_art()
                 publish()
@@ -349,11 +368,16 @@ def page_of(full):
         picked.sort(key=lambda item: item.get("added") or "", reverse=True)
     elif sort == "year":
         picked.sort(key=lambda item: item.get("year") or 0, reverse=True)
-    limit = int(wall.get("limit") or PAGE)
+    # One page at a time: a library can hold more titles than one publish
+    # may carry.
+    pages = max(1, -(-len(picked) // PAGE))
+    page = min(max(int(wall.get("page") or 0), 0), pages - 1)
     return {
         "library": full["library"],
         "name": full["name"],
-        "items": [brief(item) for item in picked[:limit]],
+        "items": [brief(item) for item in picked[page * PAGE : (page + 1) * PAGE]],
+        "page": page,
+        "pages": pages,
         "matching": len(picked),
         "total": len(items),
         "counts": {
@@ -476,17 +500,15 @@ def prefetch_pages():
 def sign_in(address, user, password):
     if not address.strip() or not user.strip():
         raise jellyfin.Error("type the server's address and your user name")
-    server = jellyfin.Server(address, kept["device"])
+    server, info = jellyfin.reach(address, kept["device"])
     log.line(f"signing in to {server.address} as {user!r}")
-    info = server.public_info()
     name = server.sign_in(user, password)
     remember_server(server, info, name)
 
 
 def quick_connect(address):
-    server = jellyfin.Server(address, kept["device"])
+    server, info = jellyfin.reach(address, kept["device"])
     log.line(f"quick connect with {server.address}")
-    info = server.public_info()
     code, secret = server.quick_connect()
     with lock:
         state["sign_in"] = {"address": server.address, "code": code, "server": info.get("ServerName")}

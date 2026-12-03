@@ -599,6 +599,30 @@ mod tests {
     }
 
     #[test]
+    fn nearest_video_keeps_each_chroma_pair_apart() {
+        // 4 by 2: the left block red, the right block blue; drawn at 100 %
+        // with nearest, no pixel mixes the two.
+        let pixels = [63, 63, 32, 32, 63, 63, 32, 32, 102, 240, 240, 118];
+        let view = VideoView {
+            filter: VideoFilter::Nearest,
+            ..view()
+        };
+        let Some(drawn) = drawn(Format::Nv12, Pattern::Rggb, (4, 2), &pixels, 4, &view) else {
+            return;
+        };
+        let transform = moonframe_frames::Yuv::default().transform(Format::Nv12);
+        let red = transform.rgb(63. / 255., 102. / 255., 240. / 255.);
+        let blue = transform.rgb(32. / 255., 240. / 255., 118. / 255.);
+        // The picture's two rows sit in the middle of the 4 by 4 target.
+        for (column, wanted) in [(0, red), (1, red), (2, blue), (3, blue)] {
+            let pixel = drawn[4 + column];
+            for channel in 0..3 {
+                near(pixel[channel], wanted[channel]);
+            }
+        }
+    }
+
+    #[test]
     fn a_guide_is_drawn_over_the_picture() {
         let pixels = words(&[0; 16 * 16]);
         let view = VideoView {

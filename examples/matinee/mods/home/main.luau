@@ -64,10 +64,15 @@ local function sign_in(state: State, library: any)
 	return ui.column {
 		class = "sign-in",
 		ui.text { "Sign in to Jellyfin", class = "sign-in-title" },
-		ui.text { "Your server's address, as its web page shows it.", class = "faint" },
+		ui.text { "Your server's address, as its web page shows it. HTTPS is tried first.", class = "faint" },
 		ui.input { value = state.address, placeholder = "192.168.1.20:8096", change = "address", submit = "connect" },
 		ui.input { value = state.user, placeholder = "User", change = "user", submit = "connect" },
 		ui.input { value = state.password, placeholder = "Password", secret = true, change = "password", submit = "connect" },
+		string.sub(state.address, 1, 7) == "http://" and ui.text {
+			"Plain HTTP: your password and token would cross the network unencrypted.",
+			tone = "warning",
+			size = "small",
+		},
 		error and ui.text { error, tone = "danger" },
 		ui.row {
 			gap = "small",
@@ -242,8 +247,8 @@ return mod<<State>> {
 			return state, to_library(msg)
 		elseif msg == "sign-out" then
 			return state, to_library("sign-out")
-		elseif msg == "wall-more" then
-			state.wall.limit = (state.wall.limit or 120) + 120
+		elseif msg == "wall-next" or msg == "wall-previous" then
+			state.wall.page = math.max(0, (state.wall.page or 0) + (if msg == "wall-next" then 1 else -1))
 			return wall_changed(state)
 		elseif msg == "wall-clear" then
 			state.wall = { sort = state.wall.sort }
@@ -293,17 +298,20 @@ return mod<<State>> {
 			end
 		elseif msg.wall_query then
 			state.wall.query = msg.value or ""
-			state.wall.limit = nil
+			state.wall.page = nil
 			return wall_changed(state)
 		elseif msg.toggle then
 			state.wall.chips = state.wall.chips or {}
 			state.wall.chips[msg.toggle] = not state.wall.chips[msg.toggle]
+			state.wall.page = nil
 			return wall_changed(state)
 		elseif msg.wall_letter then
 			state.wall.letter = if state.wall.letter == msg.wall_letter then nil else msg.wall_letter
+			state.wall.page = nil
 			return wall_changed(state)
 		elseif msg.select then
 			state.wall.sort = msg.select
+			state.wall.page = nil
 			return wall_changed(state)
 		elseif msg.pick then
 			state.selected = msg.pick.id

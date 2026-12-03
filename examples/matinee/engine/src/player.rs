@@ -11,6 +11,7 @@ use {
     crate::{
         clock::Clock,
         decode::{self, Item, Sound},
+        input,
         output::Output,
         subtitles::{self, Subtitles},
         tracks::{self, Choice},
@@ -37,6 +38,14 @@ pub struct Shared {
     pub clock: Clock,
     pub generation: AtomicU64,
     pub stop: AtomicBool,
+    /// A seek waits: the reader drops what it was handing a full decoder
+    /// (a paused one never drains) and seeks.
+    pub seek_pending: AtomicBool,
+    /// Items on their way to the sound decoder.
+    pub audio_waiting: AtomicU64,
+    /// Where the container's timeline starts (seconds, as `f64` bits):
+    /// subtracted everywhere, so playback runs from zero.
+    origin: AtomicU64,
     pub written: AtomicU64,
     pub dropped: AtomicU64,
     pub ended: AtomicBool,
@@ -54,6 +63,11 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
+    /// Where the container's timeline starts, in seconds.
+    pub fn origin(&self) -> f64 {
+        f64::from_bits(self.origin.load(Ordering::Relaxed))
+    }
+
     pub fn fail(&self, error: String) {
         *lock(&self.error) = Some(error);
     }
@@ -96,13 +110,32 @@ fn spawn(
 
 impl Player {
     /// Opens `file` at `start` seconds, with the tracks `choice` names (the
-    /// file's defaults when `None`).
+    /// file's defaults when `None`), playing once its first frame shows if
+    /// `autoplay`, else paused there.
     pub fn open(
         file: &str,
         headers: Option<&str>,
         start: f64,
         choice: Option<Choice>,
+        autoplay: bool,
     ) -> Result<Self, String> {
+        // Made first: the input's interrupt reads its `stop`, and the
+        // threads read `autoplay` from their start.
+        let shared = Arc::new(Shared {
+            clock: Clock::new(),
+            generation: AtomicU64::new(1),
+            stop: AtomicBool::new(false),
+            seek_pending: AtomicBool::new(false),
+            audio_waiting: AtomicU64::new(0),
+            origin: AtomicU64::new(0f64.to_bits()),
+            written: AtomicU64::new(0),
+            dropped: AtomicU64::new(0),
+            ended: AtomicBool::new(false),
+            autoplay: AtomicBool::new(autoplay),
+            error: Mutex::new(None),
+            format: Mutex::new(""),
+            subtitles: Mutex::new(None),
+        });
         let mut options = ffmpeg::Dictionary::new();
         if file.contains("://") {
             // A server's stream: keep going through a dropped connection.
@@ -117,6 +150,8 @@ impl Player {
             options.set("multiple_requests", "1");
             options.set("probesize", "524288");
             options.set("analyzeduration", "500000");
+            // A server gone quiet fails the read after 15 s (microseconds).
+            options.set("rw_timeout", "15000000");
             if let Some(headers) = headers {
                 options.set("headers", headers);
             }
@@ -128,16 +163,24 @@ impl Player {
             .next()
             .and_then(|last| last.split('?').next())
             .unwrap_or(file);
-        let mut input = ffmpeg::format::input_with_dictionary(&file, options)
-            .map_err(|error| format!("{label}: {error}"))?;
+        let mut opened =
+            input::open(file, options, &shared).map_err(|error| format!("{label}: {error}"))?;
+        let input = &mut opened.input;
+        #[allow(unsafe_code, reason = "a field ffmpeg-next doesn't expose")]
+        // SAFETY: the context is open and owned by `input`.
+        let start_time = unsafe { (*input.as_ptr()).start_time };
+        if start_time != ffmpeg::ffi::AV_NOPTS_VALUE {
+            let origin = start_time as f64 / f64::from(ffmpeg::ffi::AV_TIME_BASE);
+            shared.origin.store(origin.to_bits(), Ordering::Relaxed);
+        }
         let duration = (input.duration() as f64 / f64::from(ffmpeg::ffi::AV_TIME_BASE)).max(0.);
-        let mut choice = choice.unwrap_or_else(|| tracks::default_choice(&input));
+        let mut choice = choice.unwrap_or_else(|| tracks::default_choice(input));
         choice.audio = choice
             .audio
-            .filter(|index| tracks::valid(&input, *index, Type::Audio));
+            .filter(|index| tracks::valid(input, *index, Type::Audio));
         choice.subtitles = choice
             .subtitles
-            .filter(|index| tracks::valid(&input, *index, Type::Subtitle));
+            .filter(|index| tracks::valid(input, *index, Type::Subtitle));
         let video_stream = input
             .streams()
             .best(Type::Video)
@@ -160,25 +203,13 @@ impl Player {
                 "hdr": hdr,
             },
             "audio": null,
-            "tracks": tracks::list(&input),
+            "tracks": tracks::list(input),
             "chosen": { "audio": choice.audio, "subtitles": choice.subtitles },
         });
 
-        let shared = Arc::new(Shared {
-            clock: Clock::new(),
-            generation: AtomicU64::new(1),
-            stop: AtomicBool::new(false),
-            written: AtomicU64::new(0),
-            dropped: AtomicU64::new(0),
-            ended: AtomicBool::new(false),
-            autoplay: AtomicBool::new(false),
-            error: Mutex::new(None),
-            format: Mutex::new(""),
-            subtitles: Mutex::new(None),
-        });
         if let Some(index) = choice.subtitles {
             let size = (video_decoder.width(), video_decoder.height());
-            match Subtitles::open(&input, index, size, transfer) {
+            match Subtitles::open(input, index, size, transfer) {
                 Ok(subtitles) => *lock(&shared.subtitles) = Some(subtitles),
                 Err(error) => {
                     eprintln!("{error}");
@@ -239,7 +270,7 @@ impl Player {
                 audio: audio_link,
                 subtitles: subtitle_index,
             };
-            read(&mut input, &routes, &seek_receiver, shared);
+            read(&mut opened.input, &routes, &seek_receiver, shared);
             Ok(())
         })?);
         Ok(Self {
@@ -258,6 +289,7 @@ impl Player {
     pub fn seek(&self, at: f64) {
         let at = at.clamp(0., self.duration.max(0.));
         self.shared.ended.store(false, Ordering::Release);
+        self.shared.seek_pending.store(true, Ordering::Release);
         let _ = self.seeks.send(at);
     }
 
@@ -290,13 +322,16 @@ impl Routes {
 }
 
 /// Hands `item` to a decoder, waiting while it is full, but never past a
-/// stop.
+/// stop, nor (for a packet, which a seek makes stale) past a seek.
 fn send(sender: &SyncSender<Item>, mut item: Item, shared: &Shared) {
+    let packet = matches!(item, Item::Packet(..));
     loop {
         match sender.try_send(item) {
             Ok(()) | Err(mpsc::TrySendError::Disconnected(_)) => return,
             Err(mpsc::TrySendError::Full(back)) => {
-                if shared.stop.load(Ordering::Acquire) {
+                if shared.stop.load(Ordering::Acquire)
+                    || (packet && shared.seek_pending.load(Ordering::Acquire))
+                {
                     return;
                 }
                 item = back;
@@ -313,15 +348,19 @@ fn read(
     shared: &Shared,
 ) {
     let mut ended = false;
+    // Whether the sound was told it ended before the picture.
+    let mut audio_done = false;
     while !shared.stop.load(Ordering::Acquire) {
+        shared.seek_pending.store(false, Ordering::Release);
         if let Some(at) = seeks.try_iter().last() {
-            let stamp = (at * f64::from(ffmpeg::ffi::AV_TIME_BASE)) as i64;
+            let stamp = ((at + shared.origin()) * f64::from(ffmpeg::ffi::AV_TIME_BASE)) as i64;
             if let Err(error) = input.seek(stamp, ..stamp) {
                 eprintln!("seek to {at}: {error}");
             }
             let generation = shared.generation.fetch_add(1, Ordering::AcqRel) + 1;
             shared.clock.jump(at);
             ended = false;
+            audio_done = false;
             for sender in routes.decoders() {
                 send(sender, Item::Flush { generation, at }, shared);
             }
@@ -336,15 +375,43 @@ fn read(
             Ok(()) => {
                 let stream = packet.stream();
                 if stream == routes.video.0 {
-                    send(&routes.video.1, Item::Packet(packet, generation), shared);
+                    let mut item = Item::Packet(packet, generation);
+                    loop {
+                        match routes.video.1.try_send(item) {
+                            Ok(()) | Err(mpsc::TrySendError::Disconnected(_)) => break,
+                            Err(mpsc::TrySendError::Full(back)) => item = back,
+                        }
+                        // The picture waits on a full queue while the sound
+                        // has nothing queued and nothing on its way: the
+                        // sound ended (or stops a while) before the picture.
+                        // Ended, it hands the clock to the wall.
+                        if let Some((_, sender)) = &routes.audio
+                            && !audio_done
+                            && shared.audio_waiting.load(Ordering::Acquire) == 0
+                            && shared.clock.queued().is_some_and(|queued| queued <= 0.)
+                            && !shared.clock.is_paused()
+                        {
+                            audio_done = true;
+                            shared.audio_waiting.fetch_add(1, Ordering::AcqRel);
+                            send(sender, Item::End(generation), shared);
+                        }
+                        if shared.stop.load(Ordering::Acquire)
+                            || shared.seek_pending.load(Ordering::Acquire)
+                        {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(2));
+                    }
                 } else if let Some((index, sender)) = &routes.audio
                     && stream == *index
                 {
+                    audio_done = false;
+                    shared.audio_waiting.fetch_add(1, Ordering::AcqRel);
                     send(sender, Item::Packet(packet, generation), shared);
                 } else if routes.subtitles == Some(stream)
                     && let Some(subtitles) = lock(&shared.subtitles).as_mut()
                 {
-                    subtitles.feed(&packet);
+                    subtitles.feed(&packet, shared.origin());
                 }
             },
             Err(ffmpeg::Error::Eof) => {

@@ -35,6 +35,40 @@ def address_of(text):
     return text
 
 
+def candidates(text):
+    """Where to look for a server the user typed: as typed when it names a
+    scheme, else HTTPS first (on the port given, or Jellyfin's 8920 and
+    443), plain HTTP (the port given, or 8096) last."""
+    text = text.strip().rstrip("/")
+    if "://" in text:
+        return [address_of(text)]
+    parts = urllib.parse.urlsplit("//" + text)
+    host, port, path = parts.hostname or "", parts.port, parts.path
+    if port:
+        return [f"https://{host}:{port}{path}", f"http://{host}:{port}{path}"]
+    return [f"https://{host}:8920{path}", f"https://{host}{path}", f"http://{host}:8096{path}"]
+
+
+def reach(text, device):
+    """The first of `candidates(text)` that answers as Jellyfin, and what it
+    says of itself: a password then crosses HTTPS whenever the server
+    offers it."""
+    failure = None
+    for address in candidates(text):
+        server = Server(address, device, timeout=4)
+        try:
+            info = server.public_info()
+        except Error as error:
+            failure = error
+            continue
+        server.timeout = TIMEOUT
+        server.forget_connection()
+        if not address.startswith("https://"):
+            log.line(f"{address} answers only over plain HTTP: the password and token cross the network unencrypted")
+        return server, info
+    raise failure or Error(f"can't reach {text}")
+
+
 def discover(wait=1.5):
     """Servers on this network that answer Jellyfin's broadcast (UDP 7359)."""
     found = {}
@@ -60,8 +94,9 @@ class Answer:
 
 
 class Server:
-    def __init__(self, address, device, token=None, user_id=None):
+    def __init__(self, address, device, token=None, user_id=None, timeout=TIMEOUT):
         self.address = address_of(address)
+        self.timeout = timeout
         self.device = device
         self.token = token
         self.user_id = user_id
@@ -74,11 +109,11 @@ class Server:
         if connection is None:
             parts = urllib.parse.urlsplit(self.address)
             kind = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
-            connection = kind(parts.hostname, parts.port, timeout=TIMEOUT)
+            connection = kind(parts.hostname, parts.port, timeout=self.timeout)
             self._connections.connection = connection
         return connection
 
-    def _forget_connection(self):
+    def forget_connection(self):
         connection = getattr(self._connections, "connection", None)
         if connection is not None:
             connection.close()
@@ -95,7 +130,7 @@ class Server:
                 response = connection.getresponse()
                 return Answer(response.status, response.read())
             except (http.client.HTTPException, OSError):
-                self._forget_connection()
+                self.forget_connection()
                 if attempt == 2:
                     raise
         raise OSError("unreachable")
@@ -174,20 +209,31 @@ class Server:
     def latest(self, parent, limit=16):
         return self.call("GET", "/Items/Latest", {"userId": self.user_id, "parentId": parent, "limit": limit, "fields": FIELDS})
 
-    def titles(self, parent, limit=2000):
-        return self.call(
-            "GET",
-            "/Items",
-            {
-                "userId": self.user_id,
-                "parentId": parent,
-                "recursive": "true",
-                "includeItemTypes": "Movie,Series",
-                "sortBy": "SortName",
-                "limit": limit,
-                "fields": FIELDS,
-            },
-        )["Items"]
+    def titles(self, parent, page=1000):
+        """Every title of a library, a page at a time until the server's
+        total is covered."""
+        items, total = [], None
+        while total is None or len(items) < total:
+            answer = self.call(
+                "GET",
+                "/Items",
+                {
+                    "userId": self.user_id,
+                    "parentId": parent,
+                    "recursive": "true",
+                    "includeItemTypes": "Movie,Series",
+                    "sortBy": "SortName",
+                    "startIndex": len(items),
+                    "limit": page,
+                    "fields": FIELDS,
+                },
+            )
+            found = answer.get("Items") or []
+            total = answer.get("TotalRecordCount", len(items) + len(found))
+            items += found
+            if not found:
+                break
+        return items
 
     def next_up_for(self, series):
         """The episode to watch next in a show, if any."""

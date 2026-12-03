@@ -111,7 +111,9 @@ pub fn video(
             },
         }
         while decoder.receive_frame(&mut frame).is_ok() {
-            let Some(at) = seconds(frame.timestamp().or(frame.pts()), base) else {
+            let Some(at) =
+                seconds(frame.timestamp().or(frame.pts()), base).map(|at| at - shared.origin())
+            else {
                 continue;
             };
             // Decoded only to reach the seek's point.
@@ -167,6 +169,8 @@ pub fn audio(
     let mut resampler: Option<ffmpeg::software::resampling::Context> = None;
     let mut frame = AudioFrame::empty();
     let mut out = AudioFrame::empty();
+    // Told the stream ended (it may carry on after a gap).
+    let mut drained = false;
     let mut place = Place {
         generation: shared.generation.load(Ordering::Acquire),
         from: 0.,
@@ -175,22 +179,50 @@ pub fn audio(
         if shared.stop.load(Ordering::Acquire) {
             break;
         }
+        let flushed = matches!(item, Item::Flush { .. });
+        let mut ending = false;
+        if flushed {
+            drained = false;
+        } else {
+            let _ = shared
+                .audio_waiting
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                    count.checked_sub(1)
+                });
+        }
         match place.take(item, || {
             decoder.flush();
             resampler = None;
         }) {
-            None => continue,
+            None => {
+                // After a seek the sound is the clock again, even if it
+                // had ended.
+                if flushed && !shared.clock.has_audio() {
+                    shared.clock.use_audio(rate, channels, place.from);
+                }
+                continue;
+            },
             Some(Some(packet)) => {
+                // Sound again after it was ended (a gap): start afresh.
+                if drained {
+                    decoder.flush();
+                    resampler = None;
+                    drained = false;
+                }
                 if let Err(error) = decoder.send_packet(&packet) {
                     eprintln!("audio decode: {error}");
                 }
             },
             Some(None) => {
                 let _ = decoder.send_eof();
+                ending = true;
+                drained = true;
             },
         }
         while decoder.receive_frame(&mut frame).is_ok() {
-            let Some(at) = seconds(frame.timestamp().or(frame.pts()), base) else {
+            let Some(at) =
+                seconds(frame.timestamp().or(frame.pts()), base).map(|at| at - shared.origin())
+            else {
                 continue;
             };
             if at + 0.05 < place.from {
@@ -232,6 +264,10 @@ pub fn audio(
             if !shared.current(place.generation) {
                 break;
             }
+            // The sound came back after it ended: it is the clock again.
+            if !shared.clock.has_audio() {
+                shared.clock.use_audio(rate, channels, at);
+            }
             let mut audio = shared.clock.lock_audio();
             if let Some((
                 Queue {
@@ -247,6 +283,18 @@ pub fn audio(
                 }
                 queue.extend(samples);
                 *end += out.samples() as f64 / f64::from(rate);
+            }
+        }
+        if ending {
+            // The sound ended before the picture may: once what is queued
+            // has played, the wall clock carries on from there.
+            while shared.clock.queued().is_some_and(|queued| queued > 0.)
+                && shared.current(place.generation)
+            {
+                thread::sleep(Duration::from_millis(10));
+            }
+            if shared.current(place.generation) {
+                shared.clock.finish_audio();
             }
         }
     }

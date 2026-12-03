@@ -22,8 +22,10 @@
 //! `matinee-engine PATH [--for SECONDS] [--volume 0-1]` prints its state
 //! each second.
 
+// keep-sorted start
 mod clock;
 mod decode;
+mod input;
 mod jellyfin;
 mod output;
 mod player;
@@ -31,6 +33,7 @@ mod resume;
 mod subtitles;
 mod tracks;
 mod video;
+// keep-sorted end
 
 use {
     player::{Player, lock},
@@ -117,7 +120,7 @@ impl Engine {
                     self.end_remote();
                     self.title = None;
                     self.prepared = None;
-                    self.open(path, None, number("start"), None);
+                    self.open(path, None, number("start"), None, true);
                 } else if let Some(play) = fields.get("play") {
                     self.play(play, false);
                 } else if let Some(play) = fields.get("prepare") {
@@ -159,13 +162,15 @@ impl Engine {
         }
     }
 
-    /// Opens `path` at `start`, or where it was left.
+    /// Opens `path` at `start`, or where it was left, playing once its
+    /// first frame shows if `autoplay`, else paused there.
     fn open(
         &mut self,
         path: &str,
         headers: Option<&str>,
         start: Option<f64>,
         choice: Option<Choice>,
+        autoplay: bool,
     ) {
         self.remember();
         // The old player lets go of the ring first.
@@ -175,9 +180,14 @@ impl Engine {
         } else {
             None
         };
-        match Player::open(path, headers, start.or(resumed).unwrap_or(0.), choice) {
+        match Player::open(
+            path,
+            headers,
+            start.or(resumed).unwrap_or(0.),
+            choice,
+            autoplay,
+        ) {
             Ok(player) => {
-                player.shared.autoplay.store(true, Ordering::Release);
                 self.player = Some(player);
                 self.apply_volume();
                 self.error = None;
@@ -223,16 +233,13 @@ impl Engine {
         self.end_remote();
         match jellyfin::Session::open(text("server"), text("item")) {
             Ok((url, headers, session)) => {
-                self.open(&url, Some(&headers), Some(start), None);
+                self.open(&url, Some(&headers), Some(start), None, !prepare);
                 self.title = Some(text("title").to_owned()).filter(|title| !title.is_empty());
                 // The server's resume point is where it starts: offer to
                 // start over, as for a file.
                 self.resumed = (start > 0.).then_some(start);
-                if let Some(player) = &self.player {
+                if self.player.is_some() {
                     self.remote = Some(session);
-                    if prepare {
-                        player.shared.autoplay.store(false, Ordering::Release);
-                    }
                 }
                 self.prepared = prepare.then(|| text("item").to_owned());
             },
@@ -278,11 +285,8 @@ impl Engine {
         let paused =
             player.shared.clock.is_paused() && !player.shared.autoplay.load(Ordering::Acquire);
         let resumed = self.resumed;
-        self.open(&file, headers.as_deref(), Some(at), Some(choice));
+        self.open(&file, headers.as_deref(), Some(at), Some(choice), !paused);
         self.resumed = resumed;
-        if paused && let Some(player) = &self.player {
-            player.shared.autoplay.store(false, Ordering::Release);
-        }
     }
 
     fn pause(&mut self, paused: bool) {
@@ -398,7 +402,7 @@ fn main() {
         engine.volume = volume as f32;
     }
     if let Ok(path) = std::env::var("MATINEE_OPEN") {
-        engine.open(&path, None, number("MATINEE_START"), None);
+        engine.open(&path, None, number("MATINEE_START"), None, true);
     } else if let Some(play) = std::env::var("MATINEE_PLAY")
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
@@ -444,7 +448,7 @@ fn main() {
 }
 
 fn play_alone(engine: &mut Engine, path: &str, seconds: Option<f64>) {
-    engine.open(path, None, Some(0.), None);
+    engine.open(path, None, Some(0.), None, true);
     let began = Instant::now();
     loop {
         thread::sleep(Duration::from_secs(1));
