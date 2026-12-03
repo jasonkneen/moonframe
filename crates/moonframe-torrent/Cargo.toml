@@ -1,0 +1,28 @@
+[package]
+description            = "The torrent native provider: Riptide's torrents, from a qBittorrent Web API for now"
+edition.workspace      = true
+license.workspace      = true
+name                   = "moonframe-torrent"
+publish.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+version.workspace      = true
+
+[lints]
+workspace = true
+
+[features]
+# Riptide's own engine (libtorrent, through moonframe-libtorrent) besides
+# qBittorrent's Web API. Off by default: it needs libtorrent installed.
+native = ["dep:getrandom", "dep:moonframe-libtorrent", "dep:sysinfo"]
+
+[dependencies]
+getrandom                     = { optional = true, workspace = true }
+moonframe-core.workspace      = true
+moonframe-libtorrent          = { optional = true, workspace = true }
+moonframe-providers.workspace = true
+serde_json.workspace          = true
+sha1.workspace                = true
+sysinfo                       = { features = ["disk"], optional = true, workspace = true }
+tracing.workspace             = true
+ureq.workspace                = true

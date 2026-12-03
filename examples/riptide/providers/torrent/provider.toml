@@ -1,0 +1,27 @@
+# Riptide's torrents, shared as `app.torrent`. A native provider: Rust built
+# into the app (crates/moonframe-torrent, the `torrent` feature), which
+# documents what it publishes. For now it reads a qBittorrent you already
+# run, over its Web UI's API: turn that on in qBittorrent's Options > Web UI.
+#
+# The password is best left out of this file: set
+# RIPTIDE_QBITTORRENT_PASSWORD before launching (each setting here has
+# such a variable: RIPTIDE_QBITTORRENT_URL, RIPTIDE_QBITTORRENT_USERNAME).
+# With no user name, Riptide asks without signing in, which qBittorrent
+# allows from localhost when "Bypass authentication for clients on
+# localhost" is on.
+#
+# `engine = "native"` (or RIPTIDE_ENGINE=native) runs Riptide's own engine
+# instead, libtorrent in the app, in a build with the `torrent-native`
+# feature: it announces as Riptide (-RT0100-), never as another client, so
+# private trackers must list it first. With it, `api_port = 8090` serves
+# qBittorrent's Web API on 127.0.0.1 for Sonarr, Radarr, Prowlarr, autobrr
+# and cross-seed (point them at it as at a qBittorrent). It needs a password
+# (RIPTIDE_API_PASSWORD, or `api_password`) and does not start without one;
+# it answers only requests addressed to 127.0.0.1 from no other site, and
+# cannot change network settings or save paths.
+interval = 1
+kind     = "native"
+
+[settings]
+url      = "http://localhost:8080"
+username = "admin"

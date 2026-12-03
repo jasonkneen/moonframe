@@ -1,0 +1,18 @@
+{
+ "rid": 2,
+ "server_state": {
+  "dl_info_speed": 5242880
+ },
+ "tags": [
+  "new-tag"
+ ],
+ "torrents": {
+  "dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c": {
+   "dlspeed": 1234567,
+   "progress": 0.5
+  }
+ },
+ "torrents_removed": [
+  "209c8226b299b308beaf2b9cd3fb49212dbd13ec"
+ ]
+}

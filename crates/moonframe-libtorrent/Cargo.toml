@@ -1,0 +1,23 @@
+[package]
+description            = "Riptide's native BitTorrent engine: libtorrent-rasterbar 2.x through a small cxx bridge"
+edition.workspace      = true
+license.workspace      = true
+links                  = "torrent-rasterbar"
+name                   = "moonframe-libtorrent"
+publish.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+version.workspace      = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cxx.workspace = true
+
+[dev-dependencies]
+sha1_smol = "1"
+
+[build-dependencies]
+cxx-build.workspace  = true
+pkg-config.workspace = true

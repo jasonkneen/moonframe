@@ -65,6 +65,8 @@ fn compiled() -> std::collections::BTreeMap<String, bool> {
         "terminal",
         "terminals",
         "tokio",
+        "torrent",
+        "torrent-native",
         "transcripts",
         "updates",
         "usage",

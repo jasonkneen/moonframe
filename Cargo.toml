@@ -20,6 +20,7 @@ members = [
   "crates/moonframe-frames",
   "crates/moonframe-git",
   "crates/moonframe-history",
+  "crates/moonframe-libtorrent",
   "crates/moonframe-mux",
   "crates/moonframe-notes",
   "crates/moonframe-packages",
@@ -34,6 +35,7 @@ members = [
   "crates/moonframe-store",
   "crates/moonframe-terminal",
   "crates/moonframe-terminals",
+  "crates/moonframe-torrent",
   "crates/moonframe-transcripts",
   "crates/moonframe-usage",
   "examples/host",
@@ -83,8 +85,13 @@ tokio      = { default-features = false, version = "1.54" }
 #   [patch."https://github.com/penso/herdr-gpui"]
 #   sheprd-core-client = { path = "../herdr-gpui/crates/sheprd-core-client" }
 core-graphics-types = "0.2"
+# The bridge to libtorrent-rasterbar (moonframe-libtorrent).
+cxx       = "1"
+cxx-build = "1"
 # Running a provider's page render on the main thread, where WebKit lives.
-dispatch2           = { default-features = false, features = ["block2", "objc2", "std"], version = "0.3" }
+dispatch2 = { default-features = false, features = ["block2", "objc2", "std"], version = "0.3" }
+# Session IDs for the Web API Riptide serves (moonframe-torrent).
+getrandom           = "0.3"
 herdr-chat-protocol = { git = "https://github.com/penso/herdr-gpui", package = "sheprd-chat-protocol", rev = "d68e0cc74f2d54a6e6db43b9f1f5640718e70942" }
 herdr-core-client   = { git = "https://github.com/penso/herdr-gpui", package = "sheprd-core-client", rev = "d68e0cc74f2d54a6e6db43b9f1f5640718e70942" }
 herdr-credentials   = { git = "https://github.com/penso/herdr-gpui", package = "sheprd-credentials", rev = "d68e0cc74f2d54a6e6db43b9f1f5640718e70942" }
@@ -134,6 +141,7 @@ moonframe-pi        = { path = "crates/moonframe-pi" }
 moonframe-planner   = { path = "crates/moonframe-planner" }
 moonframe-procs     = { path = "crates/moonframe-procs" }
 # The guest SDK, outside the workspace: provider crates build it alone.
+moonframe-libtorrent       = { path = "crates/moonframe-libtorrent" }
 moonframe-projects         = { path = "crates/moonframe-projects" }
 moonframe-provider         = { path = "crates/moonframe-provider" }
 moonframe-providers        = { path = "crates/moonframe-providers" }
@@ -143,6 +151,7 @@ moonframe-speech           = { path = "crates/moonframe-speech" }
 moonframe-store            = { path = "crates/moonframe-store" }
 moonframe-terminal         = { default-features = false, path = "crates/moonframe-terminal" }
 moonframe-terminals        = { path = "crates/moonframe-terminals" }
+moonframe-torrent          = { path = "crates/moonframe-torrent" }
 moonframe-transcripts      = { path = "crates/moonframe-transcripts" }
 moonframe-usage            = { path = "crates/moonframe-usage" }
 notify                     = "9"
@@ -155,6 +164,7 @@ objc2-foundation           = { default-features = false, features = ["NSArray", 
 objc2-user-notifications   = { default-features = false, features = ["UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNUserNotificationCenter", "block2", "std"], version = "0.3" }
 objc2-vision               = { default-features = false, features = ["VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "std"], version = "0.3" }
 objc2-web-kit              = { default-features = false, features = ["WKWebView", "objc2-app-kit", "std"], version = "0.3" }
+pkg-config                 = "0.3"
 portable-pty               = "0.9"
 # Checks the qr-code component's Luau encoder in tests (moonframe-core).
 qrcode            = { default-features = false, version = "0.14" }
@@ -170,6 +180,7 @@ rustix             = { default-features = false, features = ["fs", "std"], versi
 secrecy            = "0.10"
 serde              = { features = ["derive"], version = "1" }
 serde_json         = "1"
+sha1               = "0.11"
 sha2               = "0.11"
 sysinfo            = { default-features = false, features = ["network", "system"], version = "0.40" }
 tempfile           = "3"

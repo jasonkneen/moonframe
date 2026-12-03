@@ -185,6 +185,13 @@ transcripts = ["dep:moonframe-transcripts"]
 # herdr-core and tmux run, and the coding agents in them, for an agent
 # workspace such as Moonmux. Off by default; the starter turns it on.
 terminals = ["dep:moonframe-terminals"]
+# The `torrent` native provider (`app.torrent`): Riptide's torrents, read
+# from a qBittorrent Web API. Off by default; the starter turns it on.
+torrent = ["dep:moonframe-torrent"]
+# Riptide's own BitTorrent engine besides qBittorrent: libtorrent through
+# moonframe-libtorrent. Off everywhere: it needs libtorrent-rasterbar 2.x
+# installed (`brew install libtorrent-rasterbar`).
+torrent-native = ["moonframe-torrent/native", "torrent"]
 # Socket providers (`kind = "socket"`): a program that runs on its own. Off
 # by default; the starter turns it on.
 socket = ["moonframe-providers/socket"]
@@ -278,6 +285,7 @@ moonframe-speech              = { optional = true, workspace = true }
 moonframe-store.workspace     = true
 moonframe-terminal            = { optional = true, workspace = true }
 moonframe-terminals           = { optional = true, workspace = true }
+moonframe-torrent             = { optional = true, workspace = true }
 moonframe-transcripts         = { optional = true, workspace = true }
 moonframe-usage               = { optional = true, workspace = true }
 notify.workspace              = true
