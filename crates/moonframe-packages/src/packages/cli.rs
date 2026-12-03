@@ -31,7 +31,8 @@ Commands:
 NAME is a package's id, as `list` shows it, or its last part.
 
 Options:
-  --yes                   install providers without asking
+  --yes                   install providers, and allow the capabilities
+                          they list, without asking
 
 Packages are cloned into packages/ in the user's folder and listed in its
 packages.toml. Each is laid between the built-in app and the user's own
@@ -39,8 +40,10 @@ folder, so a mod of yours replaces a package's of the same name. A package
 is one mod, with main.luau at its root, or laid out like the app folder:
 mods/, providers/, components/, style.luau. Packages ship source only,
 never provider.wasm or other binaries, so all they run can be reviewed
-first: a wasm provider ships its crate, which the app builds. The window
-picks up every change as it happens.
+first: a wasm provider ships its crate, which the app builds. Each
+capability a wasm provider lists (http, moonframe.view, ...) is asked about
+once, and the answers kept in capabilities.toml, where false turns one off.
+The window picks up every change as it happens.
 
 To publish a package, push its repository anywhere git can clone from and
 share `moonframe mod install <where>`.";
@@ -56,7 +59,7 @@ pub fn run(user: &Path, args: &[String]) -> ExitCode {
     let writers = super::writers(user);
     let approve_any = {
         let writers = writers.clone();
-        move |contents: &Contents| approve(contents, &writers, yes)
+        move |contents: &Contents| approve(contents, &writers, yes, user)
     };
     // An app runs in a profile of its own; over the user's app it would
     // only add mods its shell has no place for.
@@ -66,7 +69,7 @@ pub fn run(user: &Path, args: &[String]) -> ExitCode {
              profile of its own",
             name = super::printable(&app.name)
         )),
-        None => approve(contents, &writers, yes),
+        None => approve(contents, &writers, yes, user),
     };
     let done = match words.as_slice() {
         [] | ["help" | "-h" | "--help"] => {
@@ -176,8 +179,21 @@ pub fn update(user: &Path, name: Option<&str>, approve: super::Approve) -> Resul
 /// Keychain, SSH); other mods,
 /// components, and styles are Luau the app runs sandboxed. An app's
 /// approval covers the packages it ships beside it, which its updates
-/// change with it.
-pub fn approve(contents: &Contents, writers: &[String], yes: bool) -> Result<(), String> {
+/// change with it. Then asks which capabilities its wasm providers may use
+/// (`http`, ...), keeping the answers in `user`, the folder it goes in.
+pub fn approve(
+    contents: &Contents,
+    writers: &[String],
+    yes: bool,
+    user: &Path,
+) -> Result<(), String> {
+    if contents.asking != super::contents::Asking::Recheck {
+        trust(contents, writers, yes)?;
+    }
+    super::consent::choose(contents, user, yes, &mut super::consent::ask_in_terminal())
+}
+
+fn trust(contents: &Contents, writers: &[String], yes: bool) -> Result<(), String> {
     let mut trusted = Vec::new();
     let mut writing = Vec::new();
     for (from, part) in contents.parts() {
@@ -202,7 +218,7 @@ pub fn approve(contents: &Contents, writers: &[String], yes: bool) -> Result<(),
     }
     if !writing.is_empty() {
         println!(
-            "This package replaces mods that built-in providers trust (to start coding agents, commit and push, save files, read Keychain sign-ins, or connect over SSH):"
+            "This package replaces mods that providers trust (to start coding agents, commit and push, save files, read Keychain sign-ins, connect over SSH, or grant web hosts):"
         );
         for name in &writing {
             println!("  {name}");

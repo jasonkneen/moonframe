@@ -50,7 +50,9 @@ pub fn install(user: &Path, source: &str, approve: Approve) -> Result<(String, C
         if let Some(reference) = &source.reference {
             checkout(&incoming, Some(reference))?;
         }
-        let contents = Contents::read(&incoming, source.name())?;
+        let mut contents = Contents::read(&incoming, source.name())?;
+        contents.asking = super::contents::Asking::Fresh;
+        contents.placed(&target);
         approve(&contents)?;
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
@@ -81,6 +83,26 @@ pub fn install(user: &Path, source: &str, approve: Approve) -> Result<(String, C
 
 /// Uses `folder` in place as a package, so edits show as they are made.
 pub fn link(user: &Path, folder: &str, approve: Approve) -> Result<(String, Contents), String> {
+    link_as(user, folder, approve, super::contents::Asking::Fresh)
+}
+
+/// Links a package an app ships beside it, which was approved with the
+/// app: its providers' capabilities are asked about only where the app's
+/// approval, in this same command, did not answer them.
+pub fn link_shipped(
+    user: &Path,
+    folder: &str,
+    approve: Approve,
+) -> Result<(String, Contents), String> {
+    link_as(user, folder, approve, super::contents::Asking::Shipped)
+}
+
+fn link_as(
+    user: &Path,
+    folder: &str,
+    approve: Approve,
+    asking: super::contents::Asking,
+) -> Result<(String, Contents), String> {
     let folder = expand_home(folder);
     let folder = folder
         .canonicalize()
@@ -102,7 +124,9 @@ pub fn link(user: &Path, folder: &str, approve: Approve) -> Result<(String, Cont
         n += 1;
         id = format!("local/{name}-{n}");
     }
-    let contents = Contents::read(&folder, name)?;
+    let mut contents = Contents::read(&folder, name)?;
+    contents.asking = asking;
+    contents.placed(&folder);
     approve(&contents)?;
     list.package.insert(id.clone(), Entry {
         url,
@@ -142,14 +166,33 @@ pub(crate) fn update(
             let folder = entry.folder(user, &id);
             let name = package_name(&id);
             let updated = if entry.link {
-                Ok(Updated::Linked)
+                // Used in place, so edits reach it without an update: its
+                // providers' capabilities are checked again, never its code.
+                recheck(&folder, name, approve).map(|()| Updated::Linked)
             } else {
                 let links = list.links_inside(&folder);
-                update_one(&folder, name, entry.reference.as_deref(), &links, approve)
+                match update_one(&folder, name, entry.reference.as_deref(), &links, approve) {
+                    // Nothing new to fetch; what it may do is still asked
+                    // about where unanswered (installed before answers were
+                    // kept) or changed.
+                    Ok(Updated::Current(at)) => {
+                        recheck(&folder, name, approve).map(|()| Updated::Current(at))
+                    },
+                    other => other,
+                }
             };
             (id, updated)
         })
         .collect())
+}
+
+/// Asks about the capabilities of the package at `folder` that are not
+/// answered about the reach they have now; never about its code.
+fn recheck(folder: &Path, name: &str, approve: Approve) -> Result<(), String> {
+    let mut contents = Contents::read(folder, name)?;
+    contents.asking = super::contents::Asking::Recheck;
+    contents.placed(folder);
+    approve(&contents)
 }
 
 fn update_one(
@@ -186,6 +229,7 @@ fn update_one(
     let approved = Contents::read(&incoming, name)
         .and_then(|mut contents| {
             contents.add_links(&incoming, links)?;
+            contents.placed(folder);
             Ok(contents)
         })
         .and_then(|contents| approve(&contents));

@@ -45,7 +45,8 @@ Commands:
 Options:
   --as NAME               the profile's name, for install and link (default:
                           the name in the app's moonframe.toml)
-  --yes                   install providers without asking
+  --yes                   install providers, and allow the capabilities
+                          they list, without asking
   --force                 remove a profile holding files of your own
 
 Run a profile with `moonframe --profile NAME`; `moonframe --profile NAME
@@ -144,7 +145,12 @@ fn fail(problem: String) -> ExitCode {
 /// Asks as `moonframe mod` does, and refuses anything but an app.
 /// `writers` are the mods built-in providers trust with privileged
 /// messages in the profile (git's commit and push, and the like).
-fn approve_app(contents: &Contents, writers: &[String], yes: bool) -> Result<(), String> {
+fn approve_app(
+    contents: &Contents,
+    writers: &[String],
+    yes: bool,
+    profile: &Path,
+) -> Result<(), String> {
     if contents.app.is_none() {
         return Err(
             "this is a package of mods, not an app (it has no moonframe.toml): \
@@ -153,15 +159,20 @@ fn approve_app(contents: &Contents, writers: &[String], yes: bool) -> Result<(),
                 .to_owned(),
         );
     }
-    packages::approve(contents, writers, yes)
+    packages::approve(contents, writers, yes, profile)
 }
 
 /// Asks as `moonframe mod` does, and refuses a second app.
-fn approve_mod(contents: &Contents, writers: &[String], yes: bool) -> Result<(), String> {
+fn approve_mod(
+    contents: &Contents,
+    writers: &[String],
+    yes: bool,
+    profile: &Path,
+) -> Result<(), String> {
     if contents.app.is_some() {
         return Err("an app cannot require another app".to_owned());
     }
-    packages::approve(contents, writers, yes)
+    packages::approve(contents, writers, yes, profile)
 }
 
 /// Clones the app into a profile being made, moves the profile into place
@@ -177,7 +188,7 @@ fn install(user: &Path, source: &str, name: Option<&str>, yes: bool) -> Result<(
     // A new profile: the writers are the built-in ones.
     let writers = packages::writers(&incoming);
     let installed = packages::install(&incoming, source, &|contents| {
-        approve_app(contents, &writers, yes)?;
+        approve_app(contents, &writers, yes, &incoming)?;
         match name {
             Some(_) => Ok(()),
             None => refuse_taken(user, &app_name(contents)),
@@ -221,7 +232,7 @@ fn link(user: &Path, folder: &str, name: Option<&str>, yes: bool) -> Result<(), 
     let profile = paths::profile(user, &name);
     let writers = packages::writers(&profile);
     let linked = packages::link(&profile, folder, &|contents| {
-        approve_app(contents, &writers, yes)
+        approve_app(contents, &writers, yes, &profile)
     });
     let (id, contents) = match linked {
         Ok(linked) => linked,
@@ -293,8 +304,9 @@ fn install_requires(
                 }
                 let shown = path.display().to_string();
                 println!("Linking {shown}, which it requires…");
-                packages::link(profile, &shown, &|contents| {
-                    approve_mod(contents, &writers, yes)
+                // Approved with the app, which asked about its capabilities.
+                packages::link_shipped(profile, &shown, &|contents| {
+                    approve_mod(contents, &writers, yes, profile)
                 })
                 .map(Some)
             },
@@ -304,7 +316,7 @@ fn install_requires(
                 }
                 println!("Cloning {source}, which it requires…");
                 packages::install(profile, source, &|contents| {
-                    approve_mod(contents, &writers, yes)
+                    approve_mod(contents, &writers, yes, profile)
                 })
                 .map(Some)
             },
@@ -363,8 +375,8 @@ fn update(user: &Path, name: &str, yes: bool) -> Result<(), String> {
     let updated = packages::print_update(&profile, None, &|contents| {
         // The app may change its requirements; its kind may not change.
         match contents.app {
-            Some(_) => packages::approve(contents, &writers, yes),
-            None => approve_mod(contents, &writers, yes),
+            Some(_) => packages::approve(contents, &writers, yes, &profile),
+            None => approve_mod(contents, &writers, yes, &profile),
         }
     });
     // What the app requires now, which may be new.

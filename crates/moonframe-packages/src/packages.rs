@@ -19,6 +19,7 @@
 
 // keep-sorted start
 mod cli;
+mod consent;
 mod contents;
 mod create;
 mod git;
@@ -31,7 +32,7 @@ pub use {
     cli::{approve, run, update as print_update},
     contents::Contents,
     create::git_init,
-    install::{install, installed, link},
+    install::{install, installed, link, link_shipped},
     manifest::{App, valid_name, valid_scheme},
     source::beside,
 };
@@ -191,6 +192,20 @@ impl List {
 /// A broken `packages.toml` is logged and loads none. An app package is
 /// laid on its own, above the others, when `apps` allows one (in a
 /// profile); otherwise it is left out.
+/// The folder of every package installed or linked in `user`, enabled or
+/// not, apps among them: where a provider an installed package brought
+/// runs from.
+pub fn package_folders(user: &Path) -> Vec<PathBuf> {
+    List::read(user)
+        .map(|list| {
+            list.package
+                .iter()
+                .map(|(id, entry)| entry.folder(user, id))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub fn enabled_layers(user: &Path, apps: bool) -> (Vec<PathBuf>, Option<AppLayer>) {
     let list = match List::read(user) {
         Ok(list) => list,
@@ -339,8 +354,8 @@ const GATED: &[(&str, &str, &[&str])] = &[
 
 /// Every mod a built-in or profile provider here may trust with a privileged
 /// message: the names under each [`GATED`] provider's keys, plus any
-/// [`GATE_KEYS`] found in the user's or installed packages' `providers/*`
-/// manifests, enabled or not (one can be enabled without asking). Which layer
+/// [`GATE_KEYS`] (and `[http] grants`) found in the user's or installed
+/// packages' `providers/*` manifests, enabled or not (one can be enabled without asking). Which layer
 /// wins depends on what is installed, so all of them count.
 pub fn writers(user: &Path) -> Vec<String> {
     let mut manifests: Vec<(String, &[&str])> = GATED
@@ -370,10 +385,20 @@ pub fn writers(user: &Path) -> Vec<String> {
         .iter()
         .filter_map(|(text, keys)| {
             let manifest = text.parse::<toml::Table>().ok()?;
-            let settings = manifest.get("settings")?.as_table()?.clone();
+            let settings = manifest
+                .get("settings")
+                .and_then(toml::Value::as_table)
+                .cloned()
+                .unwrap_or_default();
+            // The mods that may grant its `http` hosts (`app:allow-http`).
+            let grants = manifest
+                .get("http")
+                .and_then(|http| http.get("grants"))
+                .cloned();
             Some(
                 keys.iter()
-                    .filter_map(move |key| settings.get(*key).cloned()),
+                    .filter_map(move |key| settings.get(*key).cloned())
+                    .chain(grants),
             )
         })
         .flatten()

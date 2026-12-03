@@ -18,12 +18,42 @@ pub struct Contents {
     pub app: Option<App>,
     pub(super) mods: Vec<String>,
     providers: Vec<(String, Provider)>,
+    /// Each wasm provider's capabilities the user is asked about, with
+    /// what each lets it do.
+    pub(super) asks: Vec<(String, Vec<(String, String)>)>,
+    /// Which answers already given stand for it (see [`Asking`]).
+    pub(super) asking: Asking,
+    /// Where it is, or will be once installed: what its providers'
+    /// answers are kept under (see [`Contents::placed`]).
+    pub(super) at: PathBuf,
     components: Vec<String>,
     style: bool,
     /// What an app ships beside it and requires (`./shared`), by the
     /// requirement: approved with the app, since a new version of the app
     /// brings a new version of them.
     beside: Vec<(String, Contents)>,
+}
+
+/// Which answers already given about its providers' capabilities stand
+/// for a package, so it is not asked again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Asking {
+    // keep-sorted start
+    /// A package newly installed or linked: none does, so a provider of the
+    /// same name as one answered before never inherits its answer.
+    Fresh,
+    /// A linked package, checked again by `update`: an answer about the
+    /// same reach stands, and its code is not asked about again (it is the
+    /// user's own folder, used in place).
+    Recheck,
+    /// A package an app ships beside it, linked once the app was approved:
+    /// only what that approval answered, in this same command, stands.
+    Shipped,
+    /// A new version of a package installed before: an answer about the
+    /// same reach stands.
+    #[default]
+    Update,
+    // keep-sorted end
 }
 
 /// How a provider in a package would run.
@@ -72,6 +102,15 @@ impl Contents {
         Ok(contents)
     }
 
+    /// Notes that it is, or will be once installed, at `at`, and what it
+    /// ships beside it at their places inside it.
+    pub(super) fn placed(&mut self, at: &Path) {
+        self.at = at.to_owned();
+        for (source, shipped) in &mut self.beside {
+            shipped.at = at.join(source);
+        }
+    }
+
     /// Adds the linked packages at `links` inside `folder` that it does not
     /// already ship beside it: an update must not change what they run
     /// unasked just because it stopped requiring them.
@@ -114,7 +153,21 @@ impl Contents {
             path.join("provider.toml").is_file()
         }) {
             let dir = folder.join("providers").join(&provider);
-            let how = match Manifest::load(&provider, &dir) {
+            // Read knowing every capability name it lists: the host's own
+            // ones are not known here, yet each must be asked about.
+            let listed = listed_capabilities(&dir);
+            let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
+            let manifest = Manifest::load_declared(&provider, &dir, &listed);
+            if let Ok(manifest) = &manifest {
+                // Every wasm provider, even one that asks for nothing yet:
+                // what it lists later, unanswered, is then off.
+                if manifest.kind == Kind::Wasm {
+                    contents
+                        .asks
+                        .push((provider.clone(), moonframe_providers::asked(manifest)));
+                }
+            }
+            let how = match manifest {
                 Ok(Manifest {
                     kind: Kind::Process { command },
                     ..
@@ -197,6 +250,22 @@ impl Contents {
                 .map(|(source, contents)| (Some(source.as_str()), contents)),
         )
     }
+}
+
+/// The capability names a provider.toml in `dir` lists, as written.
+fn listed_capabilities(dir: &Path) -> Vec<String> {
+    fs::read_to_string(dir.join("provider.toml"))
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .and_then(|table| table.get("capabilities").cloned())
+        .and_then(|capabilities| capabilities.as_array().cloned())
+        .map(|names| {
+            names
+                .iter()
+                .filter_map(|name| name.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Files a package may hold that are not text: images, which a reviewer can
