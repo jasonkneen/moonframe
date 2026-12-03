@@ -7,6 +7,9 @@
 //! or compiled in (the moonframe crate's `embed` and `launch` find it).
 
 mod editable;
+mod variant;
+
+pub use variant::{Variant, set_variant, variant};
 
 use {
     crate::packages,
@@ -364,6 +367,11 @@ impl Folders {
     /// and the user's folder. In a profile, under the profile's packages,
     /// its app, the user's stylesheet, and the profile's folder.
     pub fn roots(&self) -> Roots {
+        self.with_variant(self.own_roots())
+    }
+
+    /// [`Folders::roots`] before a variant run changes them.
+    fn own_roots(&self) -> Roots {
         if cfg!(feature = "sealed")
             && let Some(bundled) = &self.bundled
         {

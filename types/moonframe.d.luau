@@ -4214,6 +4214,14 @@ export type ZoomMsg = {
 	scale: number,
 }
 
+-- What `{ to = "app:variants", msg = ... }` opens: one version of the app
+-- from a variants folder `moonframe variants` drew, live in a window of
+-- its own that keeps nothing. Developer Mode only.
+export type VariantsMsg = {
+	try: string,
+	variant: string,
+}
+
 -- What `{ to = "app:share", msg = ... }` offers to the system's share menu
 -- (macOS), at the pointer. Files must be the app's (its folders, the image
 -- cache `~/.cache/<app>/images` or the share cache `~/.cache/<app>/share`)
@@ -4380,7 +4388,7 @@ export type DevtoolsMsg =
 -- `"app:zoom"` (`msg` a `ZoomMsg`), `"app:allow-http"` (`msg` an `AllowHttpMsg`), `"app:allow-files"` (`msg` an `AllowFilesMsg`),
 -- `"app:edit"` (`msg` an `EditMsg`), `"app:window"` (`msg` a `WindowMsg`),
 -- `"app:devtools"` (`msg` a `DevtoolsMsg`), `"app:capture"` (`msg` a `CaptureMsg`), `"app:share"` (`msg` a `ShareMsg`), `"app:selection"` (`msg` a `SelectionMsg`), `"app:accessibility"` (`msg` an `AccessibilityMsg`), `"app:status-item"` (`msg` a
--- `StatusItemMsg`), `"app:hotkey"` (`msg` a `HotkeyMsg`), `"app:corner"` (`msg` a `CornerMsg`), `"app:pdf"` (`msg` a `PdfMsg`), `"app:text"` (`msg` a `TextMsg`) and `"app:open"` (`msg` a web address, opened in the system's browser, or one `mailto:` address without headers, opened in its mail app).
+-- `StatusItemMsg`), `"app:hotkey"` (`msg` a `HotkeyMsg`), `"app:corner"` (`msg` a `CornerMsg`), `"app:pdf"` (`msg` a `PdfMsg`), `"app:text"` (`msg` a `TextMsg`), `"app:variants"` (`msg` a `VariantsMsg`) and `"app:open"` (`msg` a web address, opened in the system's browser, or one `mailto:` address without headers, opened in its mail app).
 export type Send = {
 	to: string,
 	msg: Data,
@@ -7854,6 +7862,19 @@ type UseUsageBarProps = {
 	read warn: number?,
 	read danger: number?,
 }
+type UseVariantGridVariant = any
+type UseVariantGridProps = {
+	read ask: string?,
+	read dir: string?,
+	read size: { number }?,
+	read variants: { UseVariantGridVariant },
+	read width: number?,
+	read measure: any,
+	read zoomed: number?,
+	read hidden: { [string]: boolean }?,
+	read dark: boolean?,
+	read to: string?,
+}
 type UseVectorscopeProps = {
 	read points: { number },
 	read size: number?,
@@ -8217,6 +8238,7 @@ type UseProps = {
 	["typing-indicator"]: UseTypingIndicatorProps,
 	["update-pill"]: UseUpdatePillProps,
 	["usage-bar"]: UseUsageBarProps,
+	["variant-grid"]: UseVariantGridProps,
 	["vectorscope"]: UseVectorscopeProps,
 	["vertical-bar"]: UseVerticalBarProps,
 	["video-viewer"]: UseVideoViewerProps,

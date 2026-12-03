@@ -305,6 +305,17 @@ mockup *args:
     cd {{quote(invocation_directory())}}
     exec "$bin" mockup {{args}}
 
+# Versions of the whole app side by side: new, check, draw, page (--open in
+# Sheprd), open (a Variants tab), watch, try, apply; `just variants help`.
+variants *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo build --quiet --release -p moonframe-app --features capture
+    bin="$(cd "${CARGO_TARGET_DIR:-target}" && pwd)/release/moonframe"
+    # DIR and --into are read from where `just` was run, not from here.
+    cd {{quote(invocation_directory())}}
+    exec "$bin" variants {{args}}
+
 # Format Rust (nightly rustfmt) and TOML (taplo).
 format:
     cargo +{{nightly_toolchain}} fmt --all

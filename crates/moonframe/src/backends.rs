@@ -11,4 +11,8 @@ impl Backends {
     pub(crate) fn for_app(_name: &str) -> Self {
         Self
     }
+
+    pub(crate) fn local(_name: &str) -> Self {
+        Self
+    }
 }

@@ -212,6 +212,16 @@ impl Roots {
         }
     }
 
+    /// These roots with `top` laid over every layer as an app folder: its
+    /// mods, components and providers replace theirs by name, its
+    /// `main.luau` replaces the shell and its `style.luau` merges over
+    /// theirs. What a variant run (`moonframe variants`) shows.
+    #[must_use]
+    pub fn over(mut self, top: PathBuf) -> Self {
+        self.layers.push(Layer::new(top, Role::App));
+        self
+    }
+
     /// These roots with the layer at `from` read from `to` instead: to load
     /// a copy of a folder as it was, without touching the folder.
     pub fn moved(&self, from: &Path, to: &Path) -> Self {

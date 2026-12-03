@@ -250,6 +250,10 @@ macOS, ctrl elsewhere) then a key, joined by `-`.
   every window, 0.8 to 2, kept across launches and read as `app.zoom`:
   text, controls and every length a mod gives grow; what the app tells
   mods about sizes stays in their own pixels.
+- **Variants:** `{ to = "app:variants", msg = { try = "/abs/x.variants",
+  variant = "b" } }` opens one version of the app from a folder
+  `moonframe variants` drew live, in a window of its own that keeps
+  nothing; only in Developer Mode (the `variant-grid` component's Try live).
 - **Text edits:** `{ to = "app:edit", msg = { field = "notes", wrap = {
   "**", "**" } } }` edits the mod's `ui.input` with that `id` around its
   selection, keeping undo and focus: `wrap` puts the two around it (or

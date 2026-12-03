@@ -27,6 +27,7 @@ mod selection;
 mod share;
 mod status_item;
 mod text;
+mod variants;
 mod window;
 mod zoom;
 // keep-sorted end
@@ -50,6 +51,7 @@ pub use {
     share::Share,
     status_item::{StatusEntry, StatusIcon, StatusItem, StatusLook},
     text::{Selected, TextOf, TextRequest},
+    variants::TryVariant,
     window::{ScratchWindow, WindowRequest},
     zoom::{MAX_ZOOM, MIN_ZOOM},
 };
@@ -151,6 +153,9 @@ pub enum Request {
     /// `app:zoom`: the page zoom of every window, 0.8 to 2 (1 is 100%);
     /// kept across launches and shared as `app.zoom`.
     Zoom(f32),
+    /// `app:variants`: opens one version of the app from a variants
+    /// folder live, in a window of its own (Developer Mode only).
+    Variants(TryVariant),
 }
 
 /// What `app:sound` plays.
@@ -278,6 +283,7 @@ requests! {
     "pdf" => |msg| pdf::pdf(msg).map(Request::Pdf),
     "text" => |msg| text::text(msg).map(Request::Text),
     "zoom" => |msg| zoom::zoom(msg).map(Request::Zoom),
+    "variants" => |msg| variants::variants(msg).map(Request::Variants),
 }
 
 /// Longest address `app:open` opens.

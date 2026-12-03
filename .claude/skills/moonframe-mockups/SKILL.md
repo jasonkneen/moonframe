@@ -1,11 +1,25 @@
 ---
 name: moonframe-mockups
-description: Show the user ideas for a UI as mockups drawn with Moonframe's own components, side by side, before building anything, so they can pick one (or ask for more) first. Use when the user asks for ideas, options, mockups, variants, alternatives, "a few ways to", "what could X look like" or "show me before you change it" for any UI in Moonframe (a panel, sidebar, status bar, dialog, card, a whole mod's look), for a screen or app not built yet on Moonframe, in the starter app or in an app running as a profile. Shows them in a Sheprd browser tab when running in Herdr, else in a Mockups tab of the user's window. Not for a change the user has already described exactly: make that with the moonframe skill.
+description: Show the user ideas for a UI before building anything, so they can pick one (or ask for more) first, as mockups drawn with Moonframe's own components, or as whole-app variants (versions of the real app, each drawn as it runs, in a grid of tiles like a browser's tab overview). Use when the user asks for ideas, options, mockups, variants, variations ("give me 10 variations"), alternatives, versions side by side, "a few ways to", "what could X look like", "show me before you change it", or to compare branches or worktrees of an app, for any UI in Moonframe (a panel, sidebar, status bar, dialog, card, a whole mod's look, a whole app), for a screen or app not built yet on Moonframe, in the starter app or in an app running as a profile. Shows them in a Sheprd browser tab when running in Herdr, and in a tab of the user's window. Not for a change the user has already described exactly: make that with the moonframe skill.
 ---
 
-# Mockups: ideas before a change
+# Mockups and variants: ideas before a change
 
-The user wants to see options before saying yes to one. Write the ideas
+The user wants to see options before saying yes to one. Two ways to show
+them; pick by what changes:
+
+| The ideas change | Use | Shown as |
+| --- | --- | --- |
+| one piece of UI: a card, a row, a status bar, a dialog | **mockups** (sections 1 to 6) | live components, side by side |
+| the app as a whole: layout, shell, several mods, style.luau, or many ideas at once ("10 variations") | **variants** (section 7) | a picture of the real app per variant, in a grid of tiles |
+| two branches or worktrees of the same app | **variants**, with `app = "PATH"` | the same grid |
+
+When unsure, mockups for one element, variants for anything the user would
+judge by looking at the whole window.
+
+## Mockups
+
+Write the ideas
 as **one Luau file** built from the components Moonframe already has,
 let `moonframe mockup` check and draw it, and wait for their pick. Only
 then build the real thing, with the **moonframe** skill (or
@@ -136,3 +150,121 @@ Don't change anything real before they pick.
 Do the same when the user drops the idea ("none of these", "never
 mind"): `moonframe mockup close` if a tab is open, and change nothing
 else.
+
+## 7. Variants: versions of the whole app
+
+A variant is the real app with **only the files it changes** laid over it:
+a folder per variant, laid out like the app's folder. Each is run as the
+real app, hidden, with its providers and data, at one window size, and
+drawn to a picture in light and dark; nothing of the user's state is read
+or written, and terminals are only the run's own shells. The pictures are
+shown in a grid of tiles, as a browser shows all its tabs: a click zooms
+one, with **Pick**, **Try live** and **More like these**.
+
+### Write them
+
+```sh
+moonframe variants new design/<what>.variants --count 10 --ask "a denser sidebar"
+```
+
+makes `variants.toml` and the folders `a/` to `j/`. Then, for each variant:
+
+```text
+design/sidebar.variants/
+  variants.toml      ask, size, and one [[variant]] per version, in order
+  a/                 empty: the app as it is ("Now"), to compare against
+  b/mods/sidebar/main.luau     a copy of the real file, changed
+  c/style.luau                 merged over the app's, as the user's is
+  c/mods/sidebar/main.luau
+  d/components/row.luau        replaces the component by name
+  ...
+```
+
+```toml
+ask = "a denser sidebar"
+size = [1280, 800]         # the window each variant is drawn at
+# delay = 2500             # ms to wait for providers before drawing
+
+[[variant]]
+name = "Now"
+note = "The app as it is."
+
+[[variant]]
+name = "Two lines"
+note = "Title and branch per row; fits 30% more."
+# folder = "b"             # the default: the variant's letter
+
+[[variant]]
+name = "Branch feat/rail"
+note = "The rail from the other worktree."
+app = "../../../worktree-rail/app"            # another checkout's app folder
+# binary = "../../../worktree-rail/target/debug/moonframe"   # its own build, for Rust changes
+```
+
+- Copy the real files into the variant's folder and change the copies;
+  never touch the real ones. A variant's `main.luau` replaces the shell and
+  its `style.luau` merges over the app's (so it holds only the rules it
+  changes). A mod or provider replaces the one of the same name **whole**:
+  copy its entire folder, not only the file you change. A component
+  replaces the one of the same name.
+- Make them **really differ**: when asked for 10, give 10 ideas (layout,
+  density, hierarchy, color, what shows at all), not one idea at 10
+  paddings. Name each in two or three words and say in the `note` what it
+  tries and what it gives up.
+- Keep **"Now" first** when changing something that exists.
+- Keep them **inert**, as mockups: no sends that commit, push, install or
+  post, since each runs the app's real providers.
+- For a profile's app, put `--profile NAME` before `variants`: each runs
+  that app. For an app on the library, its own executable.
+
+### Check, draw, show
+
+```sh
+just variants check design/sidebar.variants   # in the moonframe repository
+moonframe variants check DIR                  # the installed app (or --profile NAME first)
+```
+
+Fix every problem it lists against a variant (problems every variant has
+are the app's own). Then draw and show:
+
+```sh
+just variants page DIR --open   # the grid in a Sheprd tab, beside your terminal
+just variants open DIR          # the grid in a Variants tab of the user's window
+```
+
+Running in Herdr, do both. Drawing needs a build with the `capture` feature,
+which `just variants` makes; an installed `moonframe` without it says so.
+`--only b,c` draws only those, `--light` or `--dark` one appearance,
+`--jobs N` how many run at once. Read a few of `DIR/shots/*.png` yourself
+before showing them: a picture of an error or an empty window is a bug in
+the variant, not an idea.
+
+While iterating, run `just variants watch DIR` in a terminal of its own:
+each variant whose files change is drawn again, and the open page and the
+Variants tab follow.
+
+Then tell the user one line per variant and that they can pick, hide tiles
+they rule out, try one live, or ask for more like the ones left. Stop and
+wait.
+
+### Their answer
+
+- **Pick** sends (in Sheprd) or copies "Apply variant D ...". Apply it:
+
+  ```sh
+  moonframe variants apply DIR d --dry-run   # where each file would go
+  moonframe variants apply DIR d             # copies them over the app's
+  ```
+
+  Each file replaces the one the app reads now; a new file goes beside
+  them, or `--into FOLDER` says where. A variant's `style.luau` is not
+  copied (it merged over the app's): move its rules into the app's
+  stylesheet by hand. A variant with `app` or `binary`
+  is another checkout: merge that branch instead. Then `just check`.
+- **Try live** opens that variant in a window of its own, to click around
+  in: `moonframe variants try DIR d`. Edits to its folder show there live.
+- **More like these** lists the tiles left showing: add new variants after
+  the last letter (keep earlier letters stable), then draw `--only` them.
+- When done: `moonframe variants close` if the Variants tab is open (never
+  delete `mods/variants` by hand), and delete the variants folder unless
+  the user wants to keep it.

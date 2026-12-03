@@ -325,7 +325,12 @@ impl MoonframeApp {
         flush_on_quit(cx);
         Self::watch_closing(window, cx);
         Self::watch_displays(cx);
-        let settings = folders.settings().into_iter().next();
+        // A variant run saves no choice of the user's.
+        let settings = folders
+            .settings()
+            .into_iter()
+            .next()
+            .filter(|_| !crate::variants::running());
         // Watch before reading, so a swap during startup cannot be missed.
         let omarchy = omarchy::watching(cx);
         themes::omarchy::load();

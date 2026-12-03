@@ -64,6 +64,12 @@ impl Look {
                 None => Appearance::System,
             },
         };
+        // A variant run is drawn in the appearance it was told.
+        let appearance = match crate::variants::dark_asked() {
+            Some(true) => Appearance::Dark,
+            Some(false) => Appearance::Light,
+            None => appearance,
+        };
         Self {
             light_scheme: slot(settings::LIGHT_THEME, false),
             dark_scheme: slot(settings::DARK_THEME, true),

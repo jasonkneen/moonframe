@@ -41,6 +41,9 @@ Usage: moonframe [OPTIONS] [DIR]
        moonframe [--profile NAME] mockup check|render|page|open|close FILE
                                          draw ideas for a UI with the app's own
                                          components; see `mockup help`
+       moonframe [--profile NAME] variants new|check|draw|page|open|watch|try|apply DIR
+                                         versions of the whole app side by side, each
+                                         drawn as the real app; see `variants help`
        moonframe init [DIR] [--name NAME] [--path CHECKOUT]
                                          start an app of your own on the Moonframe
                                          library, or add one to a crate; see `init help`
@@ -108,6 +111,8 @@ struct Args {
     doctor: Option<Vec<String>>,
     /// The words after `mockup`, to draw ideas from the components.
     mockup: Option<Vec<String>>,
+    /// The words after `variants`, to compare versions of the whole app.
+    variants: Option<Vec<String>>,
     /// The words after `init`, to start an app on the library.
     init: Option<Vec<String>>,
     /// The words after `bundle`, to bundle an app on the library.
@@ -147,6 +152,8 @@ fn parse_args(
     let mut history = None;
     let mut doctor = None;
     let mut mockup = None;
+    let mut variants = None;
+    let mut child = crate::variants::Child::default();
     let mut bundle = None;
     let mut panes = None;
     let mut profile = None;
@@ -174,6 +181,9 @@ fn parse_args(
                 profile = Some(name);
             },
             "-h" | "--help" => return Ok(None),
+            flag if crate::variants::Child::owns(flag) => {
+                child.take(flag, args.next())?;
+            },
             flag if flag.starts_with('-') => return Err(format!("unknown option: {flag}")),
             "mod" | "mods" if builtin.is_none() => {
                 packages = Some(args.by_ref().collect());
@@ -188,6 +198,19 @@ fn parse_args(
                     .is_some_and(|word| crate::mockup::COMMANDS.contains(&word.as_str()))
                 {
                     mockup = Some(rest);
+                } else {
+                    builtin = Some(PathBuf::from(&arg));
+                    args = rest.into_iter();
+                }
+            },
+            // Like `app`, a folder's name too: the command only before its words.
+            "variants" | "variant" if builtin.is_none() => {
+                let rest: Vec<String> = args.by_ref().collect();
+                if rest
+                    .first()
+                    .is_some_and(|word| crate::variants::COMMANDS.contains(&word.as_str()))
+                {
+                    variants = Some(rest);
                 } else {
                     builtin = Some(PathBuf::from(&arg));
                     args = rest.into_iter();
@@ -232,6 +255,7 @@ fn parse_args(
             || history.is_some()
             || doctor.is_some()
             || mockup.is_some()
+            || variants.is_some()
             || catalogue
             || component.is_some()
             || preview_only
@@ -241,6 +265,7 @@ fn parse_args(
             "this build does not include development tools or package installation".to_owned(),
         );
     }
+    child.start();
     // An app on the library: DIR is its own folder, over the toolbox.
     let (builtin, host, checkout) = match host {
         Some(source) => {
@@ -278,6 +303,7 @@ fn parse_args(
         history,
         doctor,
         mockup,
+        variants,
         init,
         bundle,
         panes,
@@ -603,6 +629,12 @@ pub(crate) fn main(mut launch: Moonframe) -> ExitCode {
         let own = folders.own();
         return on_a_view_stack(move || crate::mockup::run(&roots, own.as_deref(), &words));
     }
+    if cfg!(feature = "studio")
+        && let Some(words) = args.variants
+    {
+        let roots = launch.entries.apply(folders.roots());
+        return crate::variants::run(&roots, folders.own().as_deref(), &words);
+    }
     if args.check {
         let roots = launch.entries.apply(folders.roots());
         return on_a_view_stack(move || check(roots, launch.providers.capabilities));
@@ -637,7 +669,7 @@ pub(crate) fn main(mut launch: Moonframe) -> ExitCode {
         args.release.or(chosen).unwrap_or_default(),
         Ordering::Relaxed,
     );
-    let _ = crate::TITLE.set(folders.title());
+    let _ = crate::TITLE.set(crate::variants::title(folders.title()));
     #[cfg(feature = "updates")]
     {
         let _ = crate::update::SOURCE.set(folders.updates());
@@ -675,11 +707,15 @@ pub(crate) fn main(mut launch: Moonframe) -> ExitCode {
     let panel = launch.panel.take();
     // Where the main window was, read before the window opens; only with
     // the user's folder, as the rest of what the app keeps.
-    let placement = folders.user.as_ref().map(|_| {
-        let path = crate::placement::file(folders.profile.as_deref());
-        let saved = crate::placement::load(&path);
-        (path, saved)
-    });
+    let placement = folders
+        .user
+        .as_ref()
+        .filter(|_| !crate::variants::running())
+        .map(|_| {
+            let path = crate::placement::file(folders.profile.as_deref());
+            let saved = crate::placement::load(&path);
+            (path, saved)
+        });
     let application =
         gpui_kit::application().with_assets(crate::assets::Assets::new(launch.assets));
     crate::app::links::listen(&application, folders.schemes());
@@ -709,12 +745,18 @@ pub(crate) fn main(mut launch: Moonframe) -> ExitCode {
         // from herdr-core when it runs here, else SQLite, each profile
         // its own. Only with the user's folder: `--no-user` runs
         // (checks, screenshots) start fresh and keep nothing.
-        let backends = Arc::new(Backends::for_app(&paths::namespace(
-            folders.profile.as_deref(),
-        )));
+        // A variant run (`moonframe variants`) keeps nothing, and its
+        // terminals are its own shells, never the app's kept ones.
+        let namespace = paths::namespace(folders.profile.as_deref());
+        let backends = Arc::new(if crate::variants::running() {
+            Backends::local(&namespace)
+        } else {
+            Backends::for_app(&namespace)
+        });
         let persist = folders
             .user
             .as_ref()
+            .filter(|_| !crate::variants::running())
             .and_then(|_| crate::persist::open(&backends, folders.profile.as_deref()));
         // The shell says what window it wants, so it loads first.
         let mut workspace = crate::capabilities::open(
@@ -770,7 +812,9 @@ pub(crate) fn main(mut launch: Moonframe) -> ExitCode {
         // A panel hangs under its item: no place to remember.
         let placement = placement.filter(|_| chrome.remember && !panel);
         // The shell's size if it asks, kept within the screen.
-        let (width, height) = chrome.size.unwrap_or((1280., 820.));
+        let (width, height) = crate::variants::size_asked()
+            .or(chrome.size)
+            .unwrap_or((1280., 820.));
         let screen = cx.primary_display().map(|display| display.bounds().size);
         let (width, height) = match screen {
             Some(screen) => (
@@ -800,7 +844,7 @@ pub(crate) fn main(mut launch: Moonframe) -> ExitCode {
             window_min_size: Some(size(px(640.), px(400.))),
             app_id: Some(crate::app_id()),
             focus: !background && !panel,
-            show: !panel,
+            show: !panel && !crate::variants::hidden(),
             ..framed(chrome)
         };
         let opened = cx.open_window(options, |window, cx| {

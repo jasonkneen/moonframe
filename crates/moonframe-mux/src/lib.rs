@@ -90,6 +90,13 @@ pub const STARTER: &str = "moonframe";
 /// herdr-core.
 pub struct Backends {
     namespace: String,
+    /// Only shells of this process, which end with it: no tmux server or
+    /// herdr-core document outlives the run or is shared with another.
+    #[cfg_attr(
+        not(any(feature = "terminal", feature = "herdr-core")),
+        allow(dead_code)
+    )]
+    local: bool,
     #[cfg(feature = "herdr-core")]
     herdr_core: Found<HerdrCore>,
     #[cfg(feature = "terminal")]
@@ -113,10 +120,21 @@ impl Backends {
     pub fn for_app(namespace: &str) -> Self {
         Self {
             namespace: namespace.to_owned(),
+            local: false,
             #[cfg(feature = "herdr-core")]
             herdr_core: Found::default(),
             #[cfg(feature = "terminal")]
             tmux: Found::default(),
+        }
+    }
+
+    /// [`Backends::for_app`] with only local shells and no herdr-core
+    /// document: a throwaway run (a variant drawn to compare) that must not
+    /// reach the terminals or state of the app it copies.
+    pub fn local(namespace: &str) -> Self {
+        Self {
+            local: true,
+            ..Self::for_app(namespace)
         }
     }
 
@@ -127,6 +145,9 @@ impl Backends {
 
     #[cfg(feature = "herdr-core")]
     fn core(&self) -> Option<Arc<HerdrCore>> {
+        if self.local {
+            return None;
+        }
         self.herdr_core
             .get(|| HerdrCore::connect().map(|core| core.for_app(&self.namespace)))
     }
@@ -145,6 +166,9 @@ impl Backends {
     /// tmux, when it is installed. Blocks on first use.
     #[cfg(feature = "terminal")]
     pub fn tmux(&self) -> Option<Arc<dyn Backend>> {
+        if self.local {
+            return None;
+        }
         self.tmux
             .get(|| Tmux::find().map(|tmux| tmux.on_socket(&self.namespace)))
             .map(|tmux| tmux as Arc<dyn Backend>)

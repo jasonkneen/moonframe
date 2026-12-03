@@ -86,6 +86,12 @@ before a change, use the **moonframe-mockups** skill
 the app's components, checked and shown by `moonframe mockup` (PNGs in a
 Sheprd tab, or live in a Mockups tab), applied only once the user picks one.
 
+**"Give me 10 variations."** For versions of the whole app (its layout,
+several mods, the style, or two branches), use the same skill's
+**variants**: a folder per variant with only the files it changes, each
+drawn as the real app by `moonframe variants` and shown in a grid of tiles
+(a Sheprd tab and a Variants tab), then `variants apply` for the pick.
+
 **"Add X here."** Read `~/.cache/moonframe/selection.md`
 (see "Here: the user's selection"). Open the file at the line it gives,
 use a component if one fits, `just check`, and tell the user what you added
