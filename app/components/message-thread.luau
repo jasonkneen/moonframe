@@ -53,6 +53,7 @@ local STATES: { [string]: { icon: string, label: string } } = {
 	pending = { icon = "clock", label = "Pending" },
 	sent = { icon = "check", label = "Sent" },
 	delivered = { icon = "circle-check", label = "Delivered" },
+	read = { icon = "check-check", label = "Read" },
 	failed = { icon = "circle-alert", label = "Not delivered" },
 }
 

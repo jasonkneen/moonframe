@@ -25,6 +25,24 @@ type State = {
 	details_member_query: string,
 }
 
+-- Element ids allow 1..64 of letters, digits, `-` and `_`; `channel-details`
+-- appends suffixes up to `-member-search` (14 chars), so cap the prefix at 50.
+local function details_id(raw: string): string
+	local safe = string.gsub(raw, "[^%w%-]", function(c: string): string
+		return string.format("_%02x", string.byte(c))
+	end)
+	local full = `chorus-details-{safe}`
+	if #full <= 50 then
+		return full
+	end
+	local hash = 5381
+	for i = 1, #raw do
+		hash = (hash * 33 + string.byte(raw, i)) % 4294967296
+	end
+	local tag = string.format("-%08x", hash)
+	return string.sub(full, 1, 50 - #tag) .. tag
+end
+
 local function send_provider(payload: any): { { to: string, msg: any } }
 	return { { to = "provider:chorus", msg = payload } }
 end
@@ -276,7 +294,7 @@ return mod<<State>> {
 			grow = true,
 			gap = "none",
 			channel_details {
-				id = `chorus-details-{ch.id}`,
+				id = details_id(ch.id),
 				name = ch.name,
 				kind = ch.kind,
 				tab = state.details_tab,

@@ -682,3 +682,106 @@ do {
     }
     save(cx, "examples/chorus/icon.png")
 }
+
+// Relay: a 1-to-1 encrypted messenger with incoming and outgoing chat bubbles,
+// a voice-note waveform, read ticks, and an emerald verified lock badge.
+do {
+    let cx = body([0x38bdf8, 0x2563eb, 0x1e3a8a])
+    let ink = 0x1e3a8a as UInt32
+
+    func bubblePath(_ rect: CGRect, tailLeft: Bool) -> CGPath {
+        let r: CGFloat = 68
+        let tr: CGFloat = 18
+        let minX = rect.minX, maxX = rect.maxX, minY = rect.minY, maxY = rect.maxY
+        let bl = tailLeft ? tr : r
+        let br = tailLeft ? r : tr
+        let p = CGMutablePath()
+        p.move(to: CGPoint(x: minX + bl, y: minY))
+        p.addLine(to: CGPoint(x: maxX - br, y: minY))
+        p.addArc(tangent1End: CGPoint(x: maxX, y: minY), tangent2End: CGPoint(x: maxX, y: minY + br), radius: br)
+        p.addLine(to: CGPoint(x: maxX, y: maxY - r))
+        p.addArc(tangent1End: CGPoint(x: maxX, y: maxY), tangent2End: CGPoint(x: maxX - r, y: maxY), radius: r)
+        p.addLine(to: CGPoint(x: minX + r, y: maxY))
+        p.addArc(tangent1End: CGPoint(x: minX, y: maxY), tangent2End: CGPoint(x: minX, y: maxY - r), radius: r)
+        p.addLine(to: CGPoint(x: minX, y: minY + bl))
+        p.addArc(tangent1End: CGPoint(x: minX, y: minY), tangent2End: CGPoint(x: minX + bl, y: minY), radius: bl)
+        p.closeSubpath()
+        return p
+    }
+
+    // Incoming message bubble (upper-left, crisp white card).
+    let incoming = CGRect(x: 186, y: 522, width: 492, height: 220)
+    cx.saveGState()
+    cx.setShadow(offset: CGSize(width: 0, height: -10), blur: 24, color: color(0x0f172a, 0.32))
+    cx.addPath(bubblePath(incoming, tailLeft: true))
+    cx.setFillColor(color(0xffffff, 0.98))
+    cx.fillPath()
+    cx.restoreGState()
+    // Incoming bubble lines.
+    fill(cx, CGRect(x: 242, y: 656, width: 296, height: 26), 13, color(ink, 0.72))
+    fill(cx, CGRect(x: 242, y: 604, width: 376, height: 22), 11, color(ink, 0.28))
+    fill(cx, CGRect(x: 242, y: 560, width: 214, height: 22), 11, color(ink, 0.22))
+
+    // Outgoing message bubble (lower-right, frosted ice-blue card with voice waveform + double-tick).
+    let outgoing = CGRect(x: 346, y: 236, width: 492, height: 220)
+    cx.saveGState()
+    cx.setShadow(offset: CGSize(width: 0, height: -10), blur: 24, color: color(0x0f172a, 0.34))
+    cx.addPath(bubblePath(outgoing, tailLeft: false))
+    cx.setFillColor(color(0xdbeafe, 0.96))
+    cx.fillPath()
+    cx.restoreGState()
+    // Play circle + voice-note waveform bars inside the outgoing bubble.
+    fill(cx, CGRect(x: 396, y: 312, width: 76, height: 76), 38, color(0x2563eb))
+    // White play triangle.
+    let tri = CGMutablePath()
+    tri.move(to: CGPoint(x: 425, y: 370))
+    tri.addLine(to: CGPoint(x: 425, y: 330))
+    tri.addLine(to: CGPoint(x: 458, y: 350))
+    tri.closeSubpath()
+    cx.addPath(tri)
+    cx.setFillColor(color(0xffffff))
+    cx.fillPath()
+    // Waveform bars.
+    let heights: [CGFloat] = [28, 52, 74, 46, 86, 64, 38, 70, 56, 34, 62, 42]
+    for (i, h) in heights.enumerated() {
+        let bx = 496 + CGFloat(i) * 24
+        let by = 350 - h / 2
+        fill(cx, CGRect(x: bx, y: by, width: 13, height: h), 6.5, color(0x2563eb, i < 7 ? 0.92 : 0.34))
+    }
+    // Double-check read receipt ticks in bottom-right of outgoing bubble.
+    cx.saveGState()
+    cx.setLineCap(.round)
+    cx.setLineJoin(.round)
+    cx.setLineWidth(10)
+    cx.setStrokeColor(color(0x2563eb, 0.9))
+    // First checkmark.
+    cx.move(to: CGPoint(x: 722, y: 277))
+    cx.addLine(to: CGPoint(x: 735, y: 263))
+    cx.addLine(to: CGPoint(x: 760, y: 291))
+    // Second parallel checkmark tail (classic WhatsApp/Telegram double-tick).
+    cx.move(to: CGPoint(x: 752, y: 263))
+    cx.addLine(to: CGPoint(x: 777, y: 291))
+    cx.strokePath()
+    cx.restoreGState()
+
+    // Verified end-to-end encryption badge (emerald circle + crisp white padlock, top-right).
+    let badgeRect = CGRect(x: 686, y: 668, width: 158, height: 158)
+    cx.saveGState()
+    cx.setShadow(offset: CGSize(width: 0, height: -8), blur: 18, color: color(0x064e3b, 0.42))
+    fill(cx, badgeRect, 79, color(0x10b981))
+    cx.restoreGState()
+    // Padlock shackle.
+    cx.saveGState()
+    cx.setLineCap(.round)
+    cx.setLineWidth(13)
+    cx.setStrokeColor(color(0xffffff))
+    cx.addArc(center: CGPoint(x: 765, y: 766), radius: 22, startAngle: 0, endAngle: .pi, clockwise: false)
+    cx.strokePath()
+    cx.restoreGState()
+    // Padlock body.
+    fill(cx, CGRect(x: 731, y: 716, width: 68, height: 54), 14, color(0xffffff))
+    // Keyhole dot.
+    fill(cx, CGRect(x: 757, y: 735, width: 16, height: 16), 8, color(0x059669))
+
+    save(cx, "examples/relay/icon.png")
+}
