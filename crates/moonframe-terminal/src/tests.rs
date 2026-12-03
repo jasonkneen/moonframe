@@ -286,3 +286,57 @@ fn a_shell_says_which_folder_it_is_in_until_its_session_goes() {
     drop(session);
     assert_eq!(folder.get(), None);
 }
+
+#[test]
+fn a_hidden_session_wakes_only_for_what_its_shell_reports() {
+    struct Quiet;
+    impl crate::Pane for Quiet {
+        fn write(&self, _: &[u8]) {}
+
+        fn resize(&self, _: Size) {}
+
+        fn exited(&self) -> bool {
+            false
+        }
+    }
+
+    for engine in [Engine::Alacritty, Engine::Ghostty]
+        .into_iter()
+        .filter(|engine| engine.available())
+    {
+        let (feed, output) = std::sync::mpsc::channel::<Vec<u8>>();
+        let (wake, woken) = std::sync::mpsc::channel();
+        let opened = crate::Opened {
+            pane: Box::new(Quiet),
+            output: Box::new(output.into_iter()),
+        };
+        let session = Session::start(
+            opened,
+            engine,
+            Size::default(),
+            Arc::new(move || {
+                let _ = wake.send(());
+            }),
+        )
+        .unwrap();
+        session.set_shown(false);
+        feed.send(b"busy output".to_vec()).unwrap();
+        // The screen still follows, ready for when the tab shows again...
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while text(&session.screen(), 0) != "busy output" && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(text(&session.screen(), 0), "busy output", "{engine:?}");
+        // ...without waking the window.
+        assert!(
+            woken.recv_timeout(Duration::from_millis(200)).is_err(),
+            "{engine:?}: hidden output woke the window"
+        );
+        // What the shell reports still does: a hidden tab shows it.
+        feed.send(b"\x1b]0;built\x07".to_vec()).unwrap();
+        woken.recv_timeout(Duration::from_secs(5)).unwrap();
+        session.set_shown(true);
+        feed.send(b" more".to_vec()).unwrap();
+        woken.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+}

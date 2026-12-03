@@ -6,6 +6,10 @@
 //! window's, which reads the latest [`Screen`] and writes keys straight to
 //! the pane. The emulator thread drains every chunk waiting before it
 //! publishes, so a burst of output costs one snapshot.
+//!
+//! A session not on screen ([`Session::set_shown`]) keeps its screen
+//! current but wakes the window only for what the shell reports or its
+//! end: a busy terminal in a hidden tab must not redraw the window.
 
 use {
     crate::{Ansi, Engine, Opened, Pane, Screen, Signal, Size, signals::Scanner},
@@ -14,6 +18,7 @@ use {
         path::PathBuf,
         sync::{
             Arc, Mutex, Weak,
+            atomic::{AtomicBool, Ordering},
             mpsc::{self, Receiver, Sender},
         },
         thread,
@@ -32,6 +37,7 @@ pub struct Session {
     screen: Arc<Mutex<Screen>>,
     signals: Arc<Mutex<VecDeque<Signal>>>,
     size: Mutex<Size>,
+    shown: Arc<AtomicBool>,
 }
 
 /// Asks a session's program which folder it is in; see [`Session::folder`].
@@ -81,6 +87,7 @@ impl Session {
         let (commands, received) = mpsc::channel();
         let screen = Arc::new(Mutex::new(Screen::default()));
         let signals = Arc::new(Mutex::new(VecDeque::new()));
+        let shown = Arc::new(AtomicBool::new(true));
 
         let sender = commands.clone();
         let program = Arc::downgrade(&pane);
@@ -107,6 +114,7 @@ impl Session {
             answers: (!pane.answers_queries()).then(|| Arc::downgrade(&pane)),
             screen: screen.clone(),
             signals: signals.clone(),
+            shown: shown.clone(),
             wake,
         };
         thread::Builder::new()
@@ -121,7 +129,15 @@ impl Session {
             screen,
             signals,
             size: Mutex::new(size),
+            shown,
         })
+    }
+
+    /// Whether a window shows it (as it starts, it does). Hidden, new
+    /// output still reaches its screen, read when it shows again, but
+    /// only what the shell reports and its end wake the window.
+    pub fn set_shown(&self, shown: bool) {
+        self.shown.store(shown, Ordering::Relaxed);
     }
 
     pub fn engine(&self) -> Engine {
@@ -252,6 +268,7 @@ struct Emulate {
     answers: Option<Weak<dyn Pane>>,
     screen: Arc<Mutex<Screen>>,
     signals: Arc<Mutex<VecDeque<Signal>>>,
+    shown: Arc<AtomicBool>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -265,6 +282,7 @@ impl Emulate {
         let mut exited = false;
         let mut disconnected = false;
         while let Ok(first) = self.received.recv() {
+            let mut ended = false;
             for command in std::iter::once(first).chain(self.received.try_iter()) {
                 match command {
                     Command::Output(bytes) => {
@@ -277,6 +295,7 @@ impl Emulate {
                     Command::Ended { exited: confirmed } => {
                         exited = confirmed;
                         disconnected = !confirmed;
+                        ended = true;
                     },
                 }
             }
@@ -286,6 +305,7 @@ impl Emulate {
             {
                 pane.write(&replies);
             }
+            let reported = !found.is_empty();
             self.keep(&mut found);
             let mut screen = emulator.screen();
             screen.exited = exited;
@@ -293,7 +313,9 @@ impl Emulate {
             if let Ok(mut shared) = self.screen.lock() {
                 *shared = screen;
             }
-            (self.wake)();
+            if reported || ended || self.shown.load(Ordering::Relaxed) {
+                (self.wake)();
+            }
         }
     }
 
