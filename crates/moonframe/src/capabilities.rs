@@ -47,6 +47,7 @@ fn compiled() -> std::collections::BTreeMap<String, bool> {
         "map-vector",
         "markdown",
         "math",
+        "media",
         "messaging",
         "notes",
         "pi",

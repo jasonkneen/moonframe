@@ -298,6 +298,12 @@ pub fn set_payload(dir: &Path) {
     }
 }
 
+/// The bundle's `payload` folder, if any: for a native provider that runs
+/// a program the bundle carries.
+pub fn payload() -> Option<&'static Path> {
+    PAYLOAD.get().map(PathBuf::as_path)
+}
+
 /// The folder the app was started from, which process providers see as
 /// `MOONFRAME_LAUNCH_DIR`; set once at launch with [`set_launch_dir`].
 static LAUNCH_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();

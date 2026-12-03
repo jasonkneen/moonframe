@@ -1,0 +1,28 @@
+[package]
+description            = "Plays and exports an edit document: what sounds and shows at each moment, the playback clock, and the `media` provider that drives the engine (crates/moonframe-media/engine)"
+edition.workspace      = true
+license.workspace      = true
+name                   = "moonframe-media"
+publish.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+version.workspace      = true
+
+[lints]
+workspace = true
+
+[features]
+# The `media` native provider: starts the engine and relays its lines. The
+# engine itself links FFmpeg and builds on its own (engine/), so nothing
+# here does.
+native = ["dep:moonframe-core", "dep:moonframe-providers", "dep:serde_json", "dep:tracing"]
+
+[dependencies]
+moonframe-core      = { optional = true, workspace = true }
+moonframe-edit      = { workspace = true }
+moonframe-providers = { optional = true, workspace = true }
+serde_json          = { optional = true, workspace = true }
+tracing             = { optional = true, workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

@@ -6662,6 +6662,7 @@ dependencies = [
  "moonframe-frames",
  "moonframe-git",
  "moonframe-history",
+ "moonframe-media",
  "moonframe-mux",
  "moonframe-notes",
  "moonframe-packages",
@@ -6872,6 +6873,17 @@ name = "moonframe-host-example"
 version = "1.10.0"
 dependencies = [
  "moonframe",
+]
+
+[[package]]
+name = "moonframe-media"
+version = "1.10.0"
+dependencies = [
+ "moonframe-core",
+ "moonframe-edit",
+ "moonframe-providers",
+ "serde_json",
+ "tracing",
 ]
 
 [[package]]

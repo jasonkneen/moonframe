@@ -49,6 +49,7 @@ default = [
   "map",
   "markdown",
   "math",
+  "media",
   "messaging",
   "notes",
   "pi",
@@ -116,6 +117,7 @@ map-benchmark = ["moonframe/map-benchmark"]
 map-vector    = ["moonframe/map-vector"]
 markdown      = ["moonframe/markdown"]
 math          = ["moonframe/math"]
+media         = ["moonframe/media"]
 messaging     = ["moonframe/messaging"]
 notes         = ["moonframe/notes"]
 pi            = ["moonframe/pi"]

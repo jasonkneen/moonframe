@@ -1,0 +1,26 @@
+[package]
+description = "Moonframe's media engine: probes media, plays an edit document into ui.video's ring with its sound, and exports it to .mp4"
+edition     = "2024"
+license     = "MIT"
+name        = "moonframe-media-engine"
+publish     = false
+version     = "0.1.0"
+
+[lints.rust]
+unsafe_code           = "deny"
+unused_qualifications = "deny"
+
+[lints.clippy]
+expect_used = "deny"
+unwrap_used = "deny"
+
+[dependencies]
+cpal             = "0.18"
+ffmpeg-next      = { default-features = false, features = ["codec", "format", "software-resampling", "software-scaling"], version = "7.1" }
+moonframe-edit   = { default-features = false, path = "../../moonframe-edit" }
+moonframe-frames = { path = "../../moonframe-frames" }
+moonframe-media  = { path = ".." }
+serde_json       = "1"
+
+# Its own workspace: it links FFmpeg, which the app never does.
+[workspace]

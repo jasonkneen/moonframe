@@ -1,0 +1,2 @@
+# Its own workspace: FFmpeg links there, never in the app.
+target/
