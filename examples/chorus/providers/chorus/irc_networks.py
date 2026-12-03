@@ -15,6 +15,10 @@ import re
 from irc_backend import IrcBackend, parse_server, split_channels
 
 
+# The only ids that ever name a file: what `network_id` makes, nothing a message invents.
+_ID_RE = re.compile(r"^irc-[a-z0-9-]{1,40}-[0-9]{1,5}-[0-9a-f]{6}$")
+
+
 def network_id(host, port):
     """A stable id per server address: host and port, plus a digest so that
     `irc.example.net` and `irc-example.net` never share one."""
@@ -43,7 +47,15 @@ class IrcNetworks:
     # -- saved settings -----------------------------------------------------------------------
 
     def _path(self, nid):
+        if not isinstance(nid, str) or not _ID_RE.match(nid):
+            raise ValueError(f"not a network id: {nid!r}")
         return os.path.join(self.folder, f"{nid}.json")
+
+    def known(self, nid):
+        """True for an open network or a saved one; never for a path a message made up."""
+        if not isinstance(nid, str) or not _ID_RE.match(nid):
+            return False
+        return nid in self.nets or any(saved == nid for saved, _settings in self.offline())
 
     def _migrate(self, legacy_file):
         if not legacy_file or not os.path.exists(legacy_file):
@@ -84,12 +96,16 @@ class IrcNetworks:
         return saved[0] if saved else {}
 
     def forget(self, nid):
+        """Disconnect and delete a known network's settings; returns False for anything else."""
+        if not self.known(nid):
+            return False
         self.remove(nid, forget=True)
         try:
             os.remove(self._path(nid))
         except OSError:
             pass
         self.blank.saved = self.last_saved()
+        return True
 
     # -- what is on screen, and what the dialog is about --------------------------------------
 

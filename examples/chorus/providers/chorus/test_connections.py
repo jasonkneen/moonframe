@@ -222,6 +222,17 @@ class TestConnections(unittest.TestCase):
         self.rt.handle_message({"cmd": "forget_irc", "network": nid})
         self.assertFalse(any(t["id"] == nid for f in self.rt.snapshot()["rail"]["items"] for t in f.get("items", [])))
 
+    def test_forget_only_ever_deletes_a_known_network_file(self):
+        victim = os.path.join(self.tmp.name, "settings.json")
+        with open(victim, "w", encoding="utf-8") as fh:
+            fh.write("{}")
+        os.makedirs(os.path.join(self.tmp.name, "irc"), exist_ok=True)
+        for bad in (victim[:-5], "../settings", "../../settings", "irc-x-1-zzzzzz", "", None, 7):
+            self.rt.handle_message({"cmd": "forget_irc", "network": bad})
+            self.rt.handle_message({"cmd": "disconnect_irc", "network": bad, "forget": True})
+        self.assertTrue(os.path.exists(victim), "a made-up id must never reach the disk")
+        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "state.json")))
+
     def test_inbox_badge_counts_beyond_the_rows_shown(self):
         self.both()
         self.libera.state.bot_line("maya", "PRIVMSG fabien :one")

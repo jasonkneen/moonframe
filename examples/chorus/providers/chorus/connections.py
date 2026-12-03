@@ -93,9 +93,9 @@ def handle(rt, msg):
         nid = str(msg.get("network") or rt.ircs.active_id or "")
         label = rt.ircs.nets[nid].network if nid in rt.ircs.nets else "IRC"
         forget = cmd == "forget_irc" or bool(msg.get("forget"))
-        if forget:
-            rt.ircs.forget(nid)
-        else:
+        if forget and not rt.ircs.forget(nid):
+            return True  # not a network Chorus knows: never touch the disk for it
+        if not forget:
             rt.ircs.remove(nid)
         if rt.active_backend == "irc":
             fall_back(rt)
