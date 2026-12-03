@@ -37,6 +37,7 @@ default = [
   "dock",
   "docs",
   "documents",
+  "files",
   "forge",
   "ghostty",
   "git",
@@ -56,11 +57,13 @@ default = [
   "projects",
   "prose",
   "restart",
+  "secrets",
   "share",
   "shell",
   "socket",
   "speech",
   "status-item",
+  "storage",
   "studio",
   "terminals",
   "tokio",
@@ -95,6 +98,7 @@ displays           = ["moonframe/displays"]
 dock               = ["moonframe/dock"]
 docs               = ["moonframe/docs"]
 documents          = ["moonframe/documents"]
+files              = ["moonframe/files"]
 forge              = ["moonframe/forge"]
 ghostty            = ["moonframe/ghostty"]
 git                = ["moonframe/git"]
@@ -122,11 +126,13 @@ prose         = ["moonframe/prose"]
 restart       = ["moonframe/restart"]
 rune          = ["dep:moonframe-rune", "moonframe-rune/chat-ui", "moonframe-rune/ghostty"]
 sealed        = ["moonframe/sealed"]
+secrets       = ["moonframe/secrets"]
 share         = ["moonframe/share"]
 shell         = ["moonframe/shell"]
 socket        = ["moonframe/socket"]
 speech        = ["moonframe/speech"]
 status-item   = ["moonframe/status-item"]
+storage       = ["moonframe/storage"]
 studio        = ["moonframe/studio"]
 syntax        = ["moonframe/syntax"]
 system        = ["moonframe/system"]

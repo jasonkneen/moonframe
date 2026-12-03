@@ -7,8 +7,15 @@
 //!   thread of its own: the response comes to the provider's `receive` as
 //!   `{ "http": { "id": n, "tag", "status", ... } }`, or with `error`. Its
 //!   time runs to 5 minutes, for a long poll (a chat server's events).
+//! - `stream` is `send` for a body that keeps coming (server-sent events,
+//!   lines of JSON): each piece arrives as it comes (stream.rs), for up to
+//!   an hour.
+//! - `websocket` opens a websocket, `ws_send` sends on it (websocket.rs).
+//! - `cancel { id }` stops a `send`, a `stream` or a websocket: nothing
+//!   more of it reaches the provider.
 //!
-//! A provider has at most [`MAX_IN_FLIGHT`] requests going at once. No
+//! A provider has at most [`MAX_IN_FLIGHT`] requests and websockets going
+//! at once. No
 //! cookies are kept, no proxy of the system's is used, certificates are
 //! always verified (rustls, with Mozilla's roots: webpki-roots), and a redirect
 //! drops `Authorization`. Logs name the provider, the method and the host,
@@ -16,6 +23,8 @@
 
 mod guard;
 mod request;
+mod stream;
+mod websocket;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
@@ -25,9 +34,11 @@ use {
     crate::{Data, Message},
     guard::{Guard, Reach, Refused},
     request::{Answer, MAX_RESPONSE, Request, Timeouts},
+    serde_json::{Value, json},
     std::{
+        collections::BTreeMap,
         sync::{
-            Arc,
+            Arc, Mutex, PoisonError,
             atomic::{AtomicBool, AtomicUsize, Ordering},
             mpsc,
         },
@@ -56,6 +67,87 @@ pub(crate) struct Client {
     next: u64,
     stop: Arc<AtomicBool>,
     max_response: usize,
+    /// What is going, by id: what `cancel` and `ws_send` reach.
+    jobs: Jobs,
+}
+
+/// The requests and websockets going, by id.
+type Jobs = Arc<Mutex<BTreeMap<u64, Job>>>;
+
+/// One going: whether it was cancelled, and a websocket's way out.
+struct Job {
+    cancelled: Arc<AtomicBool>,
+    outgoing: Option<mpsc::Sender<websocket::Outgoing>>,
+}
+
+/// How the answers to one `send`, `stream` or websocket reach the
+/// provider: as the app's own messages, `{ http = { id, tag, ... } }`,
+/// until it is cancelled or the provider stops. It forgets its job as it
+/// drops.
+pub(crate) struct Reply {
+    id: u64,
+    tag: Option<String>,
+    inbox: mpsc::Sender<Message>,
+    stop: Arc<AtomicBool>,
+    cancelled: Arc<AtomicBool>,
+    jobs: Jobs,
+}
+
+impl Reply {
+    /// Whether nothing more of it is wanted.
+    fn over(&self) -> bool {
+        self.stop.load(Ordering::Relaxed) || self.cancelled.load(Ordering::Relaxed)
+    }
+
+    /// Hands the provider `answer`, with the id and tag; false once nothing
+    /// more is wanted.
+    fn send(&self, mut answer: Value) -> bool {
+        if self.over() {
+            return false;
+        }
+        answer["id"] = self.id.into();
+        if let Some(tag) = &self.tag {
+            answer["tag"] = tag.clone().into();
+        }
+        let data = crate::from_json(&json!({ "http": answer })).unwrap_or_else(|error| {
+            Data::map([(
+                "http".to_owned(),
+                Data::map([
+                    ("id".to_owned(), Data::Integer(self.id as i64)),
+                    ("error".to_owned(), Data::from(error.to_string())),
+                ]),
+            )])
+        });
+        // The app's own message (no mod's name), as only the host sends these.
+        self.inbox
+            .send(Message {
+                from: String::new(),
+                data,
+                origin: None,
+            })
+            .is_ok()
+    }
+}
+
+impl Reply {
+    /// Hands the provider its last `answer`, having first forgotten the
+    /// job, so nothing can reach it once the provider hears it ended.
+    fn end(&self, answer: Value) -> bool {
+        self.jobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.id);
+        self.send(answer)
+    }
+}
+
+impl Drop for Reply {
+    fn drop(&mut self) {
+        self.jobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.id);
+    }
 }
 
 impl Client {
@@ -75,7 +167,7 @@ impl Client {
                 grants,
                 public: moonframe_core::public_address,
                 #[cfg(test)]
-                names: std::collections::BTreeMap::new(),
+                names: BTreeMap::new(),
             },
             inbox,
             stop,
@@ -103,6 +195,7 @@ impl Client {
             next: 0,
             stop,
             max_response: MAX_RESPONSE,
+            jobs: Jobs::default(),
         }
     }
 
@@ -112,23 +205,79 @@ impl Client {
             return Err(format!("http's arguments exceed {MAX_ARGS} bytes"));
         }
         match method {
+            "cancel" => self.cancel(args),
             "fetch" => self.fetch(args),
             "send" => self.send(args),
+            "stream" => self.stream(args),
+            "websocket" => self.websocket(args),
+            "ws_send" => self.ws_send(args),
             other => Err(format!(
-                "`http` has no method `{other}`; it has `fetch` and `send`"
+                "`http` has no method `{other}`; it has `fetch`, `send`, `stream`, `websocket`, `ws_send` and `cancel`"
             )),
         }
     }
 
+    /// A new id, and the [`Reply`] its answers go through.
+    fn reply(
+        &mut self,
+        tag: Option<String>,
+        outgoing: Option<mpsc::Sender<websocket::Outgoing>>,
+    ) -> Reply {
+        self.next += 1;
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.jobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(self.next, Job {
+                cancelled: cancelled.clone(),
+                outgoing,
+            });
+        Reply {
+            id: self.next,
+            tag,
+            inbox: self.inbox.clone(),
+            stop: self.stop.clone(),
+            cancelled,
+            jobs: self.jobs.clone(),
+        }
+    }
+
+    /// `cancel { id }`: answers `{ cancelled }`, false when nothing of
+    /// that id is going.
+    fn cancel(&mut self, args: &str) -> Result<String, String> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Cancel {
+            id: u64,
+        }
+        let Cancel { id } =
+            serde_json::from_str(args).map_err(|error| format!("`cancel`'s arguments: {error}"))?;
+        let job = self
+            .jobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id);
+        if let Some(job) = &job {
+            job.cancelled.store(true, Ordering::Relaxed);
+        }
+        Ok(json!({ "cancelled": job.is_some() }).to_string())
+    }
+
     fn check(&self, args: &str, timeouts: Timeouts) -> Result<Request, String> {
         let request = Request::read(args, timeouts)?;
-        if !self.reach.allows_host(&request.host) {
-            return Err(format!(
-                "`{}` is not among the hosts this provider may reach: list it in `[http] hosts`, or have a mod grant it",
-                request.host
-            ));
-        }
+        self.allows(&request.host)?;
         Ok(request)
+    }
+
+    /// Why `host` may not be reached, if it may not.
+    fn allows(&self, host: &str) -> Result<(), String> {
+        if self.reach.allows_host(host) {
+            Ok(())
+        } else {
+            Err(format!(
+                "`{host}` is not among the hosts this provider may reach: list it in `[http] hosts`, or have a mod grant it"
+            ))
+        }
     }
 
     /// Takes one of the provider's places for a request, or says none is
@@ -175,51 +324,25 @@ impl Client {
     fn send(&mut self, args: &str) -> Result<String, String> {
         let request = self.check(args, request::SEND)?;
         let place = self.place()?;
-        self.next += 1;
-        let id = self.next;
-        let tag = request.tag.clone();
+        let reply = self.reply(request.tag.clone(), None);
+        let id = reply.id;
         let (agent, provider, max) = (
             self.agent.clone(),
             self.reach.provider.clone(),
             self.max_response,
         );
-        let (inbox, stop) = (self.inbox.clone(), self.stop.clone());
         std::thread::Builder::new()
             .name("provider-http".to_owned())
             .spawn(move || {
                 let answered = run(&agent, &provider, request, max);
                 drop(place);
-                if stop.load(Ordering::Relaxed) {
-                    return;
-                }
-                let mut answer = match answered {
+                reply.end(match answered {
                     Ok(answer) => answer.json(),
-                    Err(error) => serde_json::json!({ "error": error }),
-                };
-                answer["id"] = id.into();
-                if let Some(tag) = tag {
-                    answer["tag"] = tag.into();
-                }
-                let data = match crate::from_json(&serde_json::json!({ "http": answer })) {
-                    Ok(data) => data,
-                    Err(error) => Data::map([(
-                        "http".to_owned(),
-                        Data::map([
-                            ("id".to_owned(), Data::Integer(id as i64)),
-                            ("error".to_owned(), Data::from(error.to_string())),
-                        ]),
-                    )]),
-                };
-                // The app's own message (no mod's name), as only the host
-                // sends these.
-                let _ = inbox.send(Message {
-                    from: String::new(),
-                    data,
-                    origin: None,
+                    Err(error) => json!({ "error": error }),
                 });
             })
             .map_err(|error| format!("cannot start a request: {error}"))?;
-        Ok(serde_json::json!({ "id": id }).to_string())
+        Ok(json!({ "id": id }).to_string())
     }
 }
 
@@ -231,8 +354,12 @@ impl Drop for Place {
     }
 }
 
-/// Makes `request`, reading at most `max` bytes of the response's body.
-fn run(agent: &Agent, provider: &str, request: Request, max: usize) -> Result<Answer, String> {
+/// Makes `request`, up to its response's head.
+fn respond(
+    agent: &Agent,
+    provider: &str,
+    request: &Request,
+) -> Result<ureq::http::Response<ureq::Body>, String> {
     tracing::debug!(provider, method = %request.method, host = %request.host, "http request");
     let mut builder = ureq::http::Request::builder()
         .method(request.method.as_str())
@@ -241,15 +368,17 @@ fn run(agent: &Agent, provider: &str, request: Request, max: usize) -> Result<An
         builder = builder.header(name, value);
     }
     let built = builder
-        .body(request.body)
+        .body(request.body.clone())
         .map_err(|error| format!("the request: {error}"))?;
     let built = agent
         .configure_request(built)
         .timeout_global(Some(request.timeout))
         .build();
-    let mut response = agent.run(built).map_err(|error| problem(&error))?;
-    let status = response.status().as_u16();
-    let url = ureq::ResponseExt::get_uri(&response).to_string();
+    agent.run(built).map_err(|error| problem(&error))
+}
+
+/// The status, final address and headers of `response`.
+fn head(response: &ureq::http::Response<ureq::Body>) -> (u16, String, Vec<(String, String)>) {
     let headers = response
         .headers()
         .iter()
@@ -260,6 +389,30 @@ fn run(agent: &Agent, provider: &str, request: Request, max: usize) -> Result<An
             )
         })
         .collect();
+    (
+        response.status().as_u16(),
+        ureq::ResponseExt::get_uri(response).to_string(),
+        headers,
+    )
+}
+
+/// Makes `request`, reading at most `max` bytes of the response's body.
+fn run(agent: &Agent, provider: &str, request: Request, max: usize) -> Result<Answer, String> {
+    let mut response = respond(agent, provider, &request)?;
+    let (status, url, headers) = head(&response);
+    read_body(&mut response, provider, &request, status, url, headers, max)
+}
+
+/// The rest of a response whose head was read.
+fn read_body(
+    response: &mut ureq::http::Response<ureq::Body>,
+    provider: &str,
+    request: &Request,
+    status: u16,
+    url: String,
+    headers: Vec<(String, String)>,
+    max: usize,
+) -> Result<Answer, String> {
     let body = response
         .body_mut()
         .with_config()
@@ -305,7 +458,7 @@ fn problem(error: &ureq::Error) -> String {
 impl Client {
     pub(super) fn for_test(
         access: crate::HttpAccess,
-        names: std::collections::BTreeMap<String, Vec<std::net::IpAddr>>,
+        names: BTreeMap<String, Vec<std::net::IpAddr>>,
         inbox: mpsc::Sender<Message>,
         max_response: usize,
     ) -> Self {

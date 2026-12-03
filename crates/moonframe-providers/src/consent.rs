@@ -155,9 +155,10 @@ pub(crate) fn apply(manifest: &mut Manifest, refused: &[String]) {
 }
 
 /// The capabilities of a wasm provider an installer asks about, each with
-/// what it lets the provider do. `system` (this machine's load) is not
-/// asked about; nor are a process's or a native's, which have the user's
-/// access anyway.
+/// what it lets the provider do. `system` (this machine's load), `storage`
+/// and `secrets` (its own data and sign-ins, which reach nothing of the
+/// user's) are not asked about; nor are a process's or a native's, which
+/// have the user's access anyway.
 pub fn asked(manifest: &Manifest) -> Vec<(String, String)> {
     if manifest.kind != Kind::Wasm {
         return Vec::new();
@@ -165,7 +166,12 @@ pub fn asked(manifest: &Manifest) -> Vec<(String, String)> {
     manifest
         .capabilities
         .iter()
-        .filter(|capability| **capability != Capability::System)
+        .filter(|capability| {
+            !matches!(
+                capability,
+                Capability::System | Capability::Storage | Capability::Secrets
+            )
+        })
         .map(|capability| {
             let what = match capability {
                 Capability::Http => http(manifest),
@@ -176,7 +182,17 @@ pub fn asked(manifest: &Manifest) -> Vec<(String, String)> {
                     "reads your mods' views and clicks or types in them".to_owned()
                 },
                 Capability::Host(name) => format!("calls the app's `{name}`"),
-                Capability::System => String::new(),
+                Capability::Files => match &manifest.files {
+                    Some(access) => format!(
+                        "reads files and folders you pick, when {} hands them over",
+                        match access.grants.as_slice() {
+                            [one] => format!("the mod {one}"),
+                            many => format!("the mods {}", many.join(", ")),
+                        }
+                    ),
+                    None => "reads files you pick".to_owned(),
+                },
+                Capability::System | Capability::Storage | Capability::Secrets => String::new(),
             };
             (capability.name().to_owned(), what)
         })

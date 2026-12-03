@@ -71,6 +71,43 @@ impl Reach {
     }
 }
 
+impl Reach {
+    /// The addresses of `name` (a host name or IP address, without
+    /// brackets), looked up on a thread of its own so a lookup that never
+    /// answers is given up after `wait`. A websocket's connection is made
+    /// to one of these, once each is checked.
+    pub(super) fn look_up(
+        &self,
+        name: &str,
+        port: u16,
+        wait: std::time::Duration,
+    ) -> Result<Vec<std::net::SocketAddr>, String> {
+        #[cfg(test)]
+        if let Some(addresses) = self.names.get(name) {
+            return Ok(addresses
+                .iter()
+                .map(|ip| std::net::SocketAddr::new(*ip, port))
+                .collect());
+        }
+        let (found, find) = std::sync::mpsc::channel();
+        let target = (name.to_owned(), port);
+        std::thread::Builder::new()
+            .name("provider-lookup".to_owned())
+            .spawn(move || {
+                let addresses = std::net::ToSocketAddrs::to_socket_addrs(&target)
+                    .map(Iterator::collect::<Vec<_>>);
+                let _ = found.send(addresses);
+            })
+            .map_err(|error| format!("cannot look `{name}` up: {error}"))?;
+        match find.recv_timeout(wait) {
+            Ok(Ok(addresses)) if !addresses.is_empty() => Ok(addresses),
+            Ok(Ok(_)) => Err(format!("`{name}` has no address")),
+            Ok(Err(error)) => Err(format!("cannot look `{name}` up: {error}")),
+            Err(_) => Err(format!("looking `{name}` up timed out")),
+        }
+    }
+}
+
 /// The resolver every connection of a provider's requests goes through.
 #[derive(Clone)]
 pub(super) struct Guard(pub(super) Arc<Reach>);

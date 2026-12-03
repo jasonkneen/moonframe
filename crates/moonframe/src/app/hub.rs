@@ -298,6 +298,17 @@ impl Hub {
             .allow_http(from, &request.provider, &request.host, request.allow)
     }
 
+    /// Hands a provider files for its `files` capability
+    /// (`app:allow-files`), for the mod `from`, which the user gave them.
+    pub(super) fn allow_files(
+        &self,
+        from: &str,
+        provider: &str,
+        paths: &[PathBuf],
+    ) -> Result<Vec<PathBuf>, Error> {
+        self.providers.allow_files(from, provider, paths)
+    }
+
     /// Starts the provider `name` again (`app:restart`, or Retry).
     pub(super) fn restart(&mut self, name: &str) -> Result<(), Error> {
         self.latest.remove(name);

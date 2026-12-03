@@ -3,6 +3,8 @@
 //! `other.test` are this machine, `intranet.test` a private address and
 //! `plain.test` a public one, neither ever connected to.
 
+mod streaming;
+
 use {
     super::*,
     crate::HttpAccess,
@@ -105,7 +107,7 @@ fn client_with(hosts: &[&str], max_response: usize) -> (Client, mpsc::Receiver<M
     )
 }
 
-fn json(text: &str) -> serde_json::Value {
+fn json(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
 }
 
@@ -192,7 +194,7 @@ fn a_host_off_the_list_or_off_the_internet_is_refused_before_connecting() {
         client
             .call("delete", "{}")
             .unwrap_err()
-            .contains("`fetch` and `send`")
+            .contains("it has `fetch`")
     );
 }
 
@@ -364,7 +366,7 @@ fn this_machine_and_its_network_need_local() {
         },
         grants: crate::HttpGrants::default(),
         public: moonframe_core::public_address,
-        names: std::collections::BTreeMap::new(),
+        names: BTreeMap::new(),
     };
     for ip in [
         "127.0.0.1",

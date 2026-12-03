@@ -1,4 +1,4 @@
-capabilities = ["http"]
+capabilities = ["http", "storage"]
 interval     = 60
 kind         = "wasm"
 

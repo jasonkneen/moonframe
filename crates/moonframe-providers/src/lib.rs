@@ -46,10 +46,14 @@
 // keep-sorted start
 #[cfg(feature = "tokio")]
 mod asynchronous;
+mod builtin;
 #[cfg_attr(not(feature = "wasm"), allow(dead_code))]
 mod capability;
 mod consent;
 mod editable;
+mod file_access;
+#[cfg(feature = "files")]
+mod files;
 mod fingerprint;
 mod fixed;
 #[cfg(feature = "http")]
@@ -70,8 +74,12 @@ mod process;
 pub mod program;
 mod run_state;
 mod running;
+#[cfg(feature = "secrets")]
+mod secrets;
 #[cfg(all(unix, feature = "socket"))]
 mod socket;
+#[cfg(feature = "storage")]
+mod storage;
 mod stream;
 #[cfg(feature = "system")]
 mod system;
@@ -88,10 +96,12 @@ pub use {
     tokio,
 };
 pub use {
+    builtin::BUILTIN,
     capability::{
         Bounds, Caller, Capabilities, HostCallLimits, HostCapability, MOONFRAME_CAPABILITIES,
     },
     consent::{CapabilityChoices, Choices, FILE as CAPABILITIES_FILE, asked},
+    file_access::{FileAccess, FileGrants},
     http_access::{HTTP, HttpAccess, HttpGrants, host_name},
     json::{MAX_ENTRIES, from_json, to_json},
     manifest::{Capability, Kind, Manifest, PREBUILT, Publish, Restart, Start},
@@ -428,13 +438,9 @@ pub(crate) struct Context {
     /// All older wasm builds of this folder that could still save state.
     #[cfg_attr(not(feature = "wasm"), allow(dead_code))]
     pub(crate) wasm_build: Option<kept::Build>,
-    /// A wasm provider with the `http` capability: its own messages, where
-    /// `send`'s answers go, and the hosts mods granted.
-    #[cfg_attr(not(feature = "http"), allow(dead_code))]
-    pub(crate) http: Option<(mpsc::Sender<Message>, HttpGrants)>,
-    /// Capabilities its provider.toml lists that the user turned off.
+    /// What Moonframe's own capabilities need for it (a wasm provider's).
     #[cfg_attr(not(feature = "wasm"), allow(dead_code))]
-    pub(crate) refused: Vec<String>,
+    pub(crate) builtin: builtin::Setup,
     publisher: Publisher,
 }
 
@@ -629,8 +635,8 @@ impl Providers {
                     continue;
                 },
             };
-            let refused = consent::turned_off(&self.options.capability_choices, &name, &manifest);
-            consent::apply(&mut manifest, &refused);
+            let (sender, messages) = mpsc::channel();
+            let builtin = builtin::Setup::new(&self.options, &name, &mut manifest, &sender);
             let previous = Running::live(self.running.remove(&name));
             let replaces = previous
                 .as_ref()
@@ -643,7 +649,6 @@ impl Providers {
             }));
             tracing::info!(provider = %name, dir = %dir.display(), "starting");
             let follows_project = matches!(manifest.kind, Kind::Process { .. } | Kind::Native);
-            let (sender, messages) = mpsc::channel();
             let stop = Arc::new(AtomicBool::new(false));
             let ready = Arc::new(AtomicBool::new(false));
             let left = Arc::new(AtomicBool::new(false));
@@ -657,8 +662,6 @@ impl Providers {
             }
             .map(|time| (time, left.clone()));
             let publisher = Publisher::new(name.clone(), self.events.clone(), manifest.publish);
-            let http = (manifest.kind == Kind::Wasm && manifest.http.is_some())
-                .then(|| (sender.clone(), self.options.http_grants.clone()));
             let context = Context {
                 ready: ready.clone(),
                 capabilities: self.options.capabilities.clone(),
@@ -729,8 +732,7 @@ impl Providers {
                 events: self.events.clone(),
                 replaces,
                 kept: self.kept.clone(),
-                http,
-                refused,
+                builtin,
                 publisher,
             };
             let native = self.natives.get(name.as_str()).cloned();

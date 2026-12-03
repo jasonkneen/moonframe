@@ -4105,6 +4105,18 @@ export type PickBlockMsg = {
 	reply: Data,
 }
 
+-- What `{ to = "app:allow-files", msg = ... }` hands over: files and
+-- folders the user picked (`app:pick`) or dropped for this mod, which a
+-- provider with the `files` capability may then read until the app quits,
+-- when this mod is one its `[files] grants` names. Any other path is
+-- refused. With `reply`, the mod hears it back with `paths` (as kept) or
+-- `error`. Needs the `files` feature.
+export type AllowFilesMsg = {
+	provider: string,
+	paths: { string },
+	reply: Data?,
+}
+
 -- What `{ to = "app:allow-http", msg = ... }` grants: a provider with the
 -- `http` capability may reach `host` (a name, or an http(s) address whose
 -- host is taken), when this mod is one its `[http] grants` names; kept for
@@ -4273,7 +4285,7 @@ export type DevtoolsMsg =
 -- in the Dock, changed at once until the app quits; macOS only),
 -- `"app:notify"` (`msg` a `NotifyMsg`), `"app:pick"` (`msg` a `PickMsg`),
 -- `"app:pick-block"` (`msg` a `PickBlockMsg`),
--- `"app:zoom"` (`msg` a `ZoomMsg`), `"app:allow-http"` (`msg` an `AllowHttpMsg`),
+-- `"app:zoom"` (`msg` a `ZoomMsg`), `"app:allow-http"` (`msg` an `AllowHttpMsg`), `"app:allow-files"` (`msg` an `AllowFilesMsg`),
 -- `"app:edit"` (`msg` an `EditMsg`), `"app:window"` (`msg` a `WindowMsg`),
 -- `"app:devtools"` (`msg` a `DevtoolsMsg`), `"app:capture"` (`msg` a `CaptureMsg`), `"app:share"` (`msg` a `ShareMsg`), `"app:selection"` (`msg` a `SelectionMsg`), `"app:accessibility"` (`msg` an `AccessibilityMsg`), `"app:status-item"` (`msg` a
 -- `StatusItemMsg`), `"app:hotkey"` (`msg` a `HotkeyMsg`), `"app:corner"` (`msg` a `CornerMsg`), `"app:pdf"` (`msg` a `PdfMsg`), `"app:text"` (`msg` a `TextMsg`) and `"app:open"` (`msg` a web address, opened in the system's browser, or one `mailto:` address without headers, opened in its mail app).

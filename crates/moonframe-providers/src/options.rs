@@ -23,6 +23,12 @@ pub struct ProviderOptions {
     /// What the user turned off as packages were installed
     /// (`capabilities.toml`); the default turns nothing off.
     pub capability_choices: crate::CapabilityChoices,
+    /// Files mods handed providers' `files` this run (`app:allow-files`).
+    pub file_grants: crate::FileGrants,
+    /// Where providers' `storage` and `secrets` keep theirs (secrets only
+    /// where the system has no keyring for them); none keeps them for this
+    /// run only.
+    pub data_dir: Option<PathBuf>,
 }
 
 /// Checks a miniapp entry at `path` as a host would load it under

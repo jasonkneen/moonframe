@@ -1,0 +1,269 @@
+//! `stream`, `cancel` and websockets against servers on this machine.
+
+use {
+    super::*,
+    tungstenite::{
+        Message as Frame,
+        protocol::{CloseFrame, frame::coding::CloseCode},
+    },
+};
+
+/// The `http` part of each message the provider heard, until `done` or an
+/// error, or `wait` passes.
+fn heard(messages: &mpsc::Receiver<Message>, wait: Duration) -> Vec<Value> {
+    let mut got = Vec::new();
+    let deadline = Instant::now() + wait;
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        let Ok(message) = messages.recv_timeout(left) else {
+            break;
+        };
+        let http = crate::to_json(&message.data)["http"].clone();
+        let end = http.get("done").is_some() || http.get("error").is_some();
+        got.push(http);
+        if end {
+            break;
+        }
+    }
+    got
+}
+
+/// A server that answers with a head and then `body`'s parts, `gap` apart,
+/// without a length: it ends as it closes.
+fn trickle(status: &'static str, parts: &'static [&'static str], gap: Duration) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let Ok(mut client) = client else {
+                continue;
+            };
+            std::thread::spawn(move || {
+                read_request(&mut client);
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+                );
+                if client.write_all(head.as_bytes()).is_err() {
+                    return;
+                }
+                for part in parts {
+                    std::thread::sleep(gap);
+                    if client.write_all(part.as_bytes()).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+#[test]
+fn a_stream_arrives_event_by_event() {
+    let port = trickle(
+        "200 OK",
+        &[
+            "event: hello\ndata: one\n\n",
+            "data: two\n",
+            "data: lines\n\n",
+        ],
+        Duration::from_millis(30),
+    );
+    let (mut client, messages) = client(&["api.test"]);
+    let args = json!({ "url": format!("http://api.test:{port}/events"), "tag": "events" });
+    let id = json(&client.call("stream", &args.to_string()).unwrap())["id"].clone();
+    let got = heard(&messages, Duration::from_secs(10));
+    assert_eq!(got.len(), 4, "{got:?}");
+    assert_eq!(
+        (got[0]["status"].clone(), got[0]["streaming"].clone()),
+        (json!(200), json!(true))
+    );
+    assert_eq!(got[0]["headers"]["content-type"], "text/event-stream");
+    assert_eq!(got[1]["data"], "one");
+    assert_eq!(got[1]["event"], "hello");
+    assert_eq!(got[2]["data"], "two\nlines");
+    assert_eq!(got[3]["done"], true);
+    assert!(
+        got.iter()
+            .all(|piece| piece["id"] == id && piece["tag"] == "events")
+    );
+
+    let lines = trickle("200 OK", &["{\"a\":1}\n{\"b\":2}\n"], Duration::ZERO);
+    let args = json!({ "url": format!("http://api.test:{lines}/"), "format": "lines" });
+    client.call("stream", &args.to_string()).unwrap();
+    let got = heard(&messages, Duration::from_secs(10));
+    assert_eq!(got[1]["data"], "{\"a\":1}");
+    assert_eq!(got[2]["data"], "{\"b\":2}");
+
+    let error = client
+        .call(
+            "send",
+            &json!({ "url": "http://api.test/", "format": "lines" }).to_string(),
+        )
+        .unwrap_err();
+    assert!(error.contains("`format` is for `stream`"), "{error}");
+}
+
+#[test]
+fn a_failed_stream_comes_whole() {
+    let (port, _) = server(|_| answer("401 Unauthorized", "", b"{\"error\":\"token\"}"));
+    let (mut client, messages) = client(&["api.test"]);
+    let args = json!({ "url": format!("http://api.test:{port}/events") });
+    client.call("stream", &args.to_string()).unwrap();
+    let got = heard(&messages, Duration::from_secs(10));
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(
+        (
+            got[0]["status"].clone(),
+            got[0]["body"].clone(),
+            got[0]["done"].clone()
+        ),
+        (json!(401), json!("{\"error\":\"token\"}"), json!(true))
+    );
+}
+
+#[test]
+fn a_cancelled_stream_says_nothing_more_and_frees_its_place() {
+    let port = trickle(
+        "200 OK",
+        &["data: first\n\n", "data: second\n\n", "data: third\n\n"],
+        Duration::from_millis(700),
+    );
+    let (mut client, messages) = client(&["api.test"]);
+    let args = json!({ "url": format!("http://api.test:{port}/") });
+    let id = json(&client.call("stream", &args.to_string()).unwrap())["id"].clone();
+    let first = heard(&messages, Duration::from_millis(1000));
+    assert!(
+        first.iter().any(|piece| piece["data"] == "first"),
+        "{first:?}"
+    );
+    let cancel = json!({ "id": id });
+    assert_eq!(
+        json(&client.call("cancel", &cancel.to_string()).unwrap()),
+        json!({ "cancelled": true })
+    );
+    assert_eq!(
+        json(&client.call("cancel", &cancel.to_string()).unwrap()),
+        json!({ "cancelled": false })
+    );
+    assert!(heard(&messages, Duration::from_secs(1)).is_empty());
+    // Its thread ends at the next piece; its place is free again.
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(client.in_flight.load(Ordering::Acquire), 0);
+}
+
+/// A websocket server that echoes text, then sends bytes and closes.
+#[allow(clippy::result_large_err, reason = "tungstenite's own callback type")]
+fn echo() -> (u16, mpsc::Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (heard, said) = mpsc::channel();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let Ok(client) = client else {
+                continue;
+            };
+            let heard = heard.clone();
+            std::thread::spawn(move || {
+                let callback =
+                    |request: &tungstenite::handshake::server::Request,
+                     mut response: tungstenite::handshake::server::Response| {
+                        let _ = heard.send(format!(
+                            "token={}",
+                            request
+                                .headers()
+                                .get("authorization")
+                                .and_then(|value| value.to_str().ok())
+                                .unwrap_or("")
+                        ));
+                        response
+                            .headers_mut()
+                            .insert("sec-websocket-protocol", "chat.v1".parse().unwrap());
+                        Ok(response)
+                    };
+                let Ok(mut socket) = tungstenite::accept_hdr(client, callback) else {
+                    return;
+                };
+                while let Ok(frame) = socket.read() {
+                    if let Frame::Text(text) = frame {
+                        let _ = heard.send(text.to_string());
+                        let _ = socket.send(Frame::text(format!("echo: {text}")));
+                        let _ = socket.send(Frame::binary(vec![1, 2, 3]));
+                        let _ = socket.close(Some(CloseFrame {
+                            code: CloseCode::Normal,
+                            reason: "bye".into(),
+                        }));
+                    }
+                }
+            });
+        }
+    });
+    (port, said)
+}
+
+#[test]
+fn a_websocket_carries_messages_both_ways() {
+    let (port, said) = echo();
+    let (mut client, messages) = client(&["api.test"]);
+    let args = json!({
+        "url": format!("ws://api.test:{port}/socket"),
+        "headers": { "Authorization": "Bearer t0k" },
+        "protocols": ["chat.v1"],
+        "tag": "live",
+    });
+    let id = json(&client.call("websocket", &args.to_string()).unwrap())["id"].clone();
+    let open = heard(&messages, Duration::from_secs(5));
+    assert_eq!(
+        (
+            open[0]["websocket"].clone(),
+            open[0]["protocol"].clone(),
+            open[0]["tag"].clone()
+        ),
+        (json!("open"), json!("chat.v1"), json!("live"))
+    );
+    assert_eq!(said.recv().unwrap(), "token=Bearer t0k");
+    let send = json!({ "id": id, "text": "hi" });
+    client.call("ws_send", &send.to_string()).unwrap();
+    let got = heard(&messages, Duration::from_secs(5));
+    assert_eq!(said.recv().unwrap(), "hi");
+    assert_eq!(got[0]["text"], "echo: hi");
+    assert_eq!(got[1]["base64"], "AQID");
+    assert_eq!(
+        (
+            got[2]["done"].clone(),
+            got[2]["code"].clone(),
+            got[2]["reason"].clone()
+        ),
+        (json!(true), json!(1000), json!("bye"))
+    );
+    let error = client.call("ws_send", &send.to_string()).unwrap_err();
+    assert!(error.contains("no websocket"), "{error}");
+}
+
+#[test]
+fn a_websocket_is_checked_as_a_request_is() {
+    let (mut client, messages) = client(&["api.test", "intranet.test", "plain.test"]);
+    for (url, problem) in [
+        ("wss://nowhere.test/", "not among the hosts"),
+        ("https://api.test/", "wss (or ws)"),
+        ("ws://me:pw@api.test/", "user name or password"),
+    ] {
+        let error = client
+            .call("websocket", &json!({ "url": url }).to_string())
+            .unwrap_err();
+        assert!(error.contains(problem), "{url}: {error}");
+    }
+    for (url, problem) in [
+        ("ws://intranet.test/", "private network"),
+        ("ws://plain.test/", "use https"),
+    ] {
+        client
+            .call("websocket", &json!({ "url": url }).to_string())
+            .unwrap();
+        let got = heard(&messages, Duration::from_secs(5));
+        let error = got[0]["error"].as_str().unwrap_or_default();
+        assert!(
+            error.contains("refused") && error.contains(problem),
+            "{url}: {got:?}"
+        );
+    }
+}

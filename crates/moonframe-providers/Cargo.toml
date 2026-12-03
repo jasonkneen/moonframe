@@ -11,11 +11,21 @@ version.workspace      = true
 workspace = true
 
 [features]
+# The `files` capability: wasm providers read the files the user picked or
+# dropped, once a mod their `[files] grants` names hands them over
+# (`app:allow-files`).
+files = ["dep:base64", "wasm"]
+# The `secrets` capability: a wasm provider's own sign-in secrets, in the
+# system's keyring (a private file in a macOS development build).
+secrets = ["dep:herdr-credentials", "dep:secrecy", "dep:sha2", "wasm"]
 # `restart = "on-failure"`: a process that goes by itself starts again.
 # Without it the manifest still loads, and the process stays gone.
 restart = []
 # Socket providers (`kind = "socket"`). Without it one fails as it starts.
 socket = []
+# The `storage` capability: a wasm provider's own data, in an SQLite file
+# of its own.
+storage = ["dep:rusqlite", "dep:sha2", "wasm"]
 # Native providers written with `async fn` (`AsyncNative`), on a tokio
 # runtime the app's views can use too.
 tokio = ["dep:tokio"]
@@ -25,26 +35,33 @@ system = ["dep:sysinfo"]
 # The `http` capability: wasm providers reach the hosts their provider.toml
 # names, or a mod grants them, over https (`app:allow-http`). Without it a
 # provider that lists it loads, and each of its requests is refused.
-http = ["dep:base64", "dep:ureq", "wasm"]
+http = ["dep:base64", "dep:rustls", "dep:tungstenite", "dep:ureq", "dep:webpki-roots", "wasm"]
 # Wasm providers (`kind = "wasm"`), run sandboxed on wasmtime. Without it
 # one publishes nothing and fails only when a mod messages it.
 wasm = ["dep:wasmtime", "dep:wasmtime-wasi", "system"]
 
 [dependencies]
 base64                       = { optional = true, workspace = true }
+herdr-credentials            = { optional = true, workspace = true }
 moonframe-core.workspace     = true
 moonframe-provider.workspace = true
+rusqlite                     = { optional = true, workspace = true }
+rustls                       = { optional = true, workspace = true }
+secrecy                      = { optional = true, workspace = true }
 serde.workspace              = true
 serde_json.workspace         = true
+sha2                         = { optional = true, workspace = true }
 sysinfo                      = { optional = true, workspace = true }
 thiserror.workspace          = true
 tokio                        = { features = ["rt-multi-thread", "time"], optional = true, workspace = true }
 toml.workspace               = true
 tracing.workspace            = true
+tungstenite                  = { optional = true, workspace = true }
 ureq                         = { optional = true, workspace = true }
 url.workspace                = true
 wasmtime                     = { optional = true, workspace = true }
 wasmtime-wasi                = { optional = true, workspace = true }
+webpki-roots                 = { optional = true, workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

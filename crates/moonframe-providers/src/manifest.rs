@@ -59,6 +59,8 @@ pub struct Manifest {
     pub restart: Restart,
     /// Where the `http` capability may reach: its `[http]` table.
     pub http: Option<crate::HttpAccess>,
+    /// Which mods may hand the `files` capability files: its `[files]`.
+    pub files: Option<crate::FileAccess>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,8 +122,14 @@ pub enum Restart {
 pub enum Capability {
     /// This machine's CPU, memory, and network load.
     System,
+    /// Files the user picked, handed over by a mod its `[files]` names.
+    Files,
     /// Requests to the hosts its `[http]` table allows.
     Http,
+    /// Its own sign-in secrets, in the system's keyring.
+    Secrets,
+    /// Its own data, kept on this computer.
+    Storage,
     Host(String),
 }
 
@@ -129,7 +137,10 @@ impl Capability {
     pub fn name(&self) -> &str {
         match self {
             Self::System => "system",
+            Self::Files => "files",
             Self::Http => crate::http_access::HTTP,
+            Self::Secrets => "secrets",
+            Self::Storage => "storage",
             Self::Host(name) => name,
         }
     }
@@ -161,6 +172,7 @@ struct File {
     #[serde(default)]
     settings: toml::Table,
     http: Option<crate::http_access::HttpFile>,
+    files: Option<crate::file_access::FilesFile>,
 }
 
 impl Manifest {
@@ -180,8 +192,7 @@ impl Manifest {
     /// Moonframe's own), as a check run outside the host does.
     pub fn load_declared(name: &str, dir: &Path, capabilities: &[&str]) -> Result<Self, Error> {
         Self::load_known(name, dir, &|capability| {
-            capability == "system"
-                || capability == crate::http_access::HTTP
+            crate::BUILTIN.contains(&capability)
                 || capabilities.contains(&capability)
                 || crate::MOONFRAME_CAPABILITIES.contains(&capability)
         })
@@ -349,6 +360,19 @@ impl Manifest {
             },
             None => None,
         };
+        let declares_files = file.capabilities.iter().any(|name| name == "files");
+        let files = match file.files {
+            Some(table) if declares_files => Some(crate::FileAccess::read(table).map_err(problem)?),
+            Some(_) => {
+                return Err(problem(
+                    "`[files]` is for a provider with `capabilities = [\"files\"]`".to_owned(),
+                ));
+            },
+            None if declares_files => {
+                return Err(problem(crate::file_access::NEEDS_GRANTS.to_owned()));
+            },
+            None => None,
+        };
         let settings =
             serde_json::to_value(file.settings).map_err(|error| problem(error.to_string()))?;
         Ok(Self {
@@ -359,6 +383,9 @@ impl Manifest {
                 .capabilities
                 .into_iter()
                 .map(|name| match name.as_str() {
+                    "files" => Capability::Files,
+                    "secrets" => Capability::Secrets,
+                    "storage" => Capability::Storage,
                     "system" => Capability::System,
                     crate::http_access::HTTP => Capability::Http,
                     _ => Capability::Host(name),
@@ -371,6 +398,7 @@ impl Manifest {
             stop_grace: Duration::from_secs_f64(stop_grace),
             restart: file.restart,
             http,
+            files,
         })
     }
 }

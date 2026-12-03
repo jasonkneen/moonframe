@@ -66,6 +66,11 @@ pub(super) const SEND: Timeouts = Timeouts {
     default: Duration::from_secs(30),
     most: Duration::from_secs(300),
 };
+/// A stream runs until the server ends it, up to an hour.
+pub(super) const STREAM: Timeouts = Timeouts {
+    default: Duration::from_secs(600),
+    most: Duration::from_secs(3600),
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -85,6 +90,18 @@ struct Args {
     /// Handed back with `send`'s answer, to tell answers apart.
     #[serde(default)]
     tag: Option<String>,
+    /// How `stream` splits the body: `sse` (the default) or `lines`.
+    #[serde(default)]
+    format: Option<String>,
+}
+
+/// How `stream` splits a body into the messages it sends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Format {
+    /// Server-sent events: each event's `event`, `data` and `id`.
+    Sse,
+    /// Each line, as newline-delimited JSON or a log is.
+    Lines,
 }
 
 /// A request to make, checked.
@@ -98,6 +115,8 @@ pub(super) struct Request {
     pub(super) body: Vec<u8>,
     pub(super) timeout: Duration,
     pub(super) tag: Option<String>,
+    /// `stream`'s; none for the other methods.
+    pub(super) format: Option<Format>,
 }
 
 impl Request {
@@ -125,36 +144,7 @@ impl Request {
             );
         }
         let host = crate::host_name(url.as_str())?;
-        if args.headers.len() > MAX_HEADERS
-            || args
-                .headers
-                .iter()
-                .map(|(name, value)| name.len() + value.len())
-                .sum::<usize>()
-                > MAX_HEADER_BYTES
-        {
-            return Err(format!(
-                "`headers`: at most {MAX_HEADERS}, of {MAX_HEADER_BYTES} bytes all told"
-            ));
-        }
-        let mut headers = Vec::with_capacity(args.headers.len());
-        for (name, value) in args.headers {
-            let lower = name.to_ascii_lowercase();
-            if HOST_HEADERS.contains(&lower.as_str()) {
-                return Err(format!("the header `{name}` is the host's to set"));
-            }
-            if name.is_empty()
-                || !name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
-            {
-                return Err(format!("`{name}` is not a header name"));
-            }
-            if value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
-                return Err(format!("the header `{name}` has a line break in its value"));
-            }
-            headers.push((name, value));
-        }
+        let headers = headers(args.headers)?;
         let body = match (args.body, args.body_base64) {
             (Some(_), Some(_)) => {
                 return Err("give `body` or `body_base64`, not both".to_owned());
@@ -191,9 +181,56 @@ impl Request {
             body,
             timeout,
             tag: args.tag,
+            format: match (args.format.as_deref(), timeouts == STREAM) {
+                (None | Some("sse"), true) => Some(Format::Sse),
+                (Some("lines"), true) => Some(Format::Lines),
+                (Some(other), true) => {
+                    return Err(format!("`format` is `sse` or `lines`, not `{other}`"));
+                },
+                (None, false) => None,
+                (Some(_), false) => return Err("`format` is for `stream`".to_owned()),
+            },
         })
     }
 }
+
+/// Request headers as a provider gave them, checked: none of the host's
+/// own, names that are names, values without line breaks.
+pub(super) fn headers(given: BTreeMap<String, String>) -> Result<Vec<(String, String)>, String> {
+    if given.len() > MAX_HEADERS
+        || given
+            .iter()
+            .map(|(name, value)| name.len() + value.len())
+            .sum::<usize>()
+            > MAX_HEADER_BYTES
+    {
+        return Err(format!(
+            "`headers`: at most {MAX_HEADERS}, of {MAX_HEADER_BYTES} bytes all told"
+        ));
+    }
+    let mut headers = Vec::with_capacity(given.len());
+    for (name, value) in given {
+        let lower = name.to_ascii_lowercase();
+        if HOST_HEADERS.contains(&lower.as_str()) || lower.starts_with("sec-websocket-") {
+            return Err(format!("the header `{name}` is the host's to set"));
+        }
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+        {
+            return Err(format!("`{name}` is not a header name"));
+        }
+        if value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
+            return Err(format!("the header `{name}` has a line break in its value"));
+        }
+        headers.push((name, value));
+    }
+    Ok(headers)
+}
+
+/// Longest `tag`, for the other requests that take one.
+pub(super) const TAG_MOST: usize = MAX_TAG;
 
 /// What came back.
 #[derive(Debug, PartialEq)]

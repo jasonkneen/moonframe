@@ -1252,6 +1252,11 @@ end,
   `allow = false` takes it back. `reply` comes back with `host` (as kept)
   or `error`: send the provider its first request after that. An entry's
   provider takes grants only from mods of its namespace. `http` feature.
+- `app:allow-files`, `msg` `{ provider = "importer", paths = { ... },
+  reply = <msg>? }`: hands a provider with the `files` capability files
+  and folders the user picked (`app:pick`) or dropped for this mod, when
+  this mod is one its `[files] grants = ["importer"]` names; any other path
+  is refused. It reads them until the app quits. `files` feature.
 - `app:restart`, `msg` a provider's name: starts it again, for a Retry
   button. A process provider with `restart = "on-failure"` does this by
   itself, and `app.links.<name>.connected` says whether it is there.
@@ -2461,18 +2466,26 @@ terminal log. There are four kinds:
     and hosts the mods `grants = ["signin"]` names grant with
     `app:allow-http`, such as a server the user typed at sign-in. `fetch { method?, url, headers?,
     body? | body_base64?, timeout? }` answers `{ status, url, headers, body |
-    body_base64 }` within 30 s; `send` (same, plus `tag`, up to 5 min for a
+    body_base64 }` within 30 s; `stream` (SSE or lines, up to an hour: each
+    piece arrives at `receive`), `websocket { url, headers?, protocols? }`
+    then `ws_send { id, text | base64 }`, and `cancel { id }`; `send` (same, plus `tag`, up to 5 min for a
     long poll) answers `{ id }` at once and the response arrives at
     `receive` as `{ http = { id, tag, status, ... } }` or `{ http = { id,
     error } }`. https only, certificates always verified; this machine and
     private networks refused after every redirect unless `local = true`,
     which also allows plain http to them; 8 requests at once, 1 MiB
     bodies out, 4 MiB in; no cookie jar; `http` feature, on in the
-    starter; see docs/wasm-providers.md). Installing a package asks the
-    user about each capability but `system` (again when its reach changes),
-    and `on = false` in the profile's `capabilities.toml` takes it away: its calls answer that it
-    is turned off and namespaced APIs the embedding host
+    starter; see docs/wasm-providers.md), `"storage"` (its own keys and
+    JSON values, kept across launches: `get`, `set`, `delete`, `keys`,
+    `clear`), `"secrets"` (its own sign-in secrets in the system's keyring:
+    `get`, `set`, `delete`, `names`), `"files"` (reads files the user
+    picked, once a mod its `[files] grants` names hands them over with
+    `app:allow-files`: `read`, `list`), and namespaced APIs the embedding host
     registers with `Moonframe::capability` (or `capability_async`, on `.tokio`).
+    Installing a package asks the user about each capability but `system`,
+    `storage` and `secrets` (again when its reach changes), and `on = false`
+    in the profile's `capabilities.toml` takes it away: its calls answer that
+    it is turned off.
     Both WIT worlds import `host-call(capability, method, args)`; use the serde
     helper `moonframe_provider::host_call` from `crates/moonframe-provider`.
     Unknown manifest names fail; undeclared calls never reach the host.
