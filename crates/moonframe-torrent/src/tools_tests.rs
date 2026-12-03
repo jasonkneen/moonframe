@@ -369,3 +369,19 @@ fn only_mods_among_the_writers_change_torrents() {
         assert!(!crate::view_only(&message), "{message}");
     }
 }
+
+#[test]
+fn a_v2_only_torrent_is_named_by_its_truncated_v2_hash() {
+    use sha2::{Digest, Sha256};
+    let info = b"d9:file treed1:ad0:d6:lengthi5e11:pieces root32:0123456789abcdef0123456789abcdefeee12:meta versioni2e4:name1:a12:piece lengthi16384ee";
+    let mut bytes = b"d4:info".to_vec();
+    bytes.extend_from_slice(info);
+    bytes.push(b'e');
+    let read = metainfo::read(&bytes).unwrap();
+    let want: String = Sha256::digest(info)[..20]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(read.hash, want);
+    assert_eq!(read.size, 5);
+}

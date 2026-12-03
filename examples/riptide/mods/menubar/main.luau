@@ -25,6 +25,13 @@ local WORDS = {
 	off = "VPN guard off",
 }
 
+-- What each menu line asks of the provider.
+local ACTIONS: { [any]: any } = {
+	["stop-all"] = { stop = "all" },
+	["start-all"] = { start = "all" },
+	["alt-speeds"] = { alt_speeds = true },
+}
+
 -- The item for the provider's data (nil until it first publishes), and a
 -- key that changes when what it shows does.
 local function item(torrent: any): (any, string)
@@ -42,11 +49,11 @@ local function item(torrent: any): (any, string)
 		table.insert(items, { label = `{vpn.interface} · {vpn.address}{vpn.port and " · port " .. vpn.port or ""}` })
 	end
 	table.insert(items, "-")
-	table.insert(items, { label = "Stop Every Torrent", msg = { forward = { stop = "all" } } })
-	table.insert(items, { label = "Start Every Torrent", msg = { forward = { start = "all" } } })
+	table.insert(items, { label = "Stop Every Torrent", msg = "stop-all" })
+	table.insert(items, { label = "Start Every Torrent", msg = "start-all" })
 	table.insert(items, {
 		label = "Alternative Speeds",
-		msg = { forward = { alt_speeds = true } },
+		msg = "alt-speeds",
 		checked = status ~= nil and status.alt_speeds == true,
 	})
 	table.insert(items, "-")
@@ -74,9 +81,11 @@ return mod {
 	update = function(state: State, msg: any)
 		if msg == "show" then
 			return state, { { to = "app:command", msg = "activate" } }
-		elseif type(msg) == "table" and msg.forward then
-			-- Menu bar lines reach mods only: pass it on to the provider.
-			return state, { { to = "provider:torrent", msg = msg.forward } }
+		elseif ACTIONS[msg] then
+			-- Menu bar lines reach mods only: send the provider the action
+			-- the line names, and only one of these few, never a message
+			-- passed in (this mod is among the provider's writers).
+			return state, { { to = "provider:torrent", msg = ACTIONS[msg] } }
 		elseif type(msg) == "table" and msg.topic == "provider/torrent" then
 			local look, shown = item(msg.value)
 			if shown ~= state.shown then

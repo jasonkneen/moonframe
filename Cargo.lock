@@ -7203,6 +7203,7 @@ dependencies = [
  "moonframe-providers",
  "serde_json",
  "sha1",
+ "sha2 0.11.1",
  "sysinfo 0.40.1",
  "tracing",
  "ureq",

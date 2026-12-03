@@ -5,6 +5,7 @@
 
 use {
     sha1::{Digest, Sha1},
+    sha2::Sha256,
     std::collections::BTreeMap,
 };
 
@@ -164,7 +165,9 @@ pub(crate) struct Metainfo {
     pub private: bool,
     pub source: String,
     pub trackers: Vec<String>,
-    /// The v1 info hash as hex; empty for a v2-only torrent.
+    /// The torrent's ID as qBittorrent and libtorrent give it, as hex: the
+    /// v1 info hash, or for a v2-only torrent the first 20 bytes of its
+    /// v2 (SHA-256) one.
     pub hash: String,
     pub piece_length: i64,
     pub comment: String,
@@ -220,7 +223,8 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Metainfo, String> {
     let v1 = info.get("pieces").is_some();
     let hash = match info_span {
         Some((start, end)) if v1 => hex(&Sha1::digest(&bytes[start..end])),
-        _ => String::new(),
+        Some((start, end)) => hex(&Sha256::digest(&bytes[start..end])[..20]),
+        None => String::new(),
     };
     Ok(Metainfo {
         name,
