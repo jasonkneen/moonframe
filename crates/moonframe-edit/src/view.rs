@@ -41,7 +41,11 @@ impl Tool {
     }
 
     pub fn from_name(name: &str) -> Self {
-        if name == "blade" { Self::Blade } else { Self::Select }
+        if name == "blade" {
+            Self::Blade
+        } else {
+            Self::Select
+        }
     }
 }
 
@@ -150,6 +154,9 @@ impl TimelineView {
             return;
         }
         let was_empty = self.doc.tracks.iter().all(|t| t.clips.is_empty());
+        // A gesture's rows and clips belong to the old document.
+        self.gesture = None;
+        self.hover = None;
         self.rows = Rows::of(&doc);
         self.selected.retain(|id| doc.clip(id).is_some());
         self.doc = Arc::new(doc);
@@ -224,7 +231,11 @@ impl TimelineView {
     pub fn zoom_by(&mut self, factor: f32, cx: &mut Context<Self>) {
         let width = f32::from(self.bounds.get().size.width);
         let x = self.camera.x(self.playhead);
-        let x = if x >= HEADER && x <= width { x } else { HEADER };
+        let x = if x >= HEADER && x <= width {
+            x
+        } else {
+            HEADER
+        };
         self.camera.zoom_at(self.camera.pps * factor, x);
         cx.emit(TimelineEvent::Zoom(self.camera.pps));
         cx.notify();

@@ -27,6 +27,6 @@ pub mod view;
 
 pub use {
     editor::{Editor, Step},
-    model::{Clip, Document, Marker, Media, Track, TrackKind},
+    model::{Clip, Document, EPSILON, Marker, Media, Track, TrackKind},
     ops::{Edge, Op, apply, apply_all},
 };

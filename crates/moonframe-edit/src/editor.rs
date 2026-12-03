@@ -31,7 +31,10 @@ const DEPTH: usize = 200;
 
 impl Editor {
     pub fn new(document: Document) -> Self {
-        Self { document, ..Self::default() }
+        Self {
+            document,
+            ..Self::default()
+        }
     }
 
     /// Applies `ops` as one step, all or none. `label` names it in the
@@ -41,13 +44,22 @@ impl Editor {
             return Ok(());
         }
         let back = apply_all(&mut self.document, ops)?;
-        let forth = Op::Restore { tracks: self.document.tracks.clone(), markers: self.document.markers.clone() };
+        let forth = Op::Restore {
+            tracks: self.document.tracks.clone(),
+            markers: self.document.markers.clone(),
+            media: self.document.media.clone(),
+        };
         let label = match label {
             Some(label) => label.to_owned(),
             None if ops.len() == 1 => ops[0].summary(),
             None => format!("{} and {} more", ops[0].summary(), ops.len() - 1),
         };
-        self.undo.push(Step { label, by: by.to_owned(), back, forth });
+        self.undo.push(Step {
+            label,
+            by: by.to_owned(),
+            back,
+            forth,
+        });
         if self.undo.len() > DEPTH {
             self.undo.remove(0);
         }

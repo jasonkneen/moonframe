@@ -48,8 +48,17 @@ impl TracksHost {
     fn new(init: &ViewInit, _: &mut Window, cx: &mut Context<Self>) -> Self {
         let view = cx.new(TimelineView::new);
         let messenger: Messenger = init.messenger();
-        let events = cx.subscribe(&view, move |_, _, event: &TimelineEvent, _| messenger.send(message(event)));
-        let mut host = Self { view, document: Data::Nil, peaks: Data::Nil, problem: None, camera_seq: None, _events: events };
+        let events = cx.subscribe(&view, move |_, _, event: &TimelineEvent, _| {
+            messenger.send(message(event))
+        });
+        let mut host = Self {
+            view,
+            document: Data::Nil,
+            peaks: Data::Nil,
+            problem: None,
+            camera_seq: None,
+            _events: events,
+        };
         host.set_props(init.props(), cx);
         host
     }
@@ -58,13 +67,22 @@ impl TracksHost {
 fn message(event: &TimelineEvent) -> Data {
     let one = |key: &str, value: Data| Data::map([(key.to_owned(), value)]);
     match event {
-        TimelineEvent::Select(ids) => one("selected", Data::List(ids.iter().cloned().map(Data::String).collect())),
+        TimelineEvent::Select(ids) => one(
+            "selected",
+            Data::List(ids.iter().cloned().map(Data::String).collect()),
+        ),
         TimelineEvent::Seek(t) => one("seek", Data::Number(*t)),
         TimelineEvent::Edit { ops, label } => {
             let ops = serde_json::to_value(ops).unwrap_or_default();
             let ops = moonframe_providers::from_json(&ops).unwrap_or_default();
-            one("edit", Data::map([("ops".to_owned(), ops), ("label".to_owned(), Data::String(label.clone()))]))
-        }
+            one(
+                "edit",
+                Data::map([
+                    ("ops".to_owned(), ops),
+                    ("label".to_owned(), Data::String(label.clone())),
+                ]),
+            )
+        },
         TimelineEvent::Play => one("play", Data::Bool(true)),
         TimelineEvent::Open(id) => one("open", Data::String(id.clone())),
         TimelineEvent::Tool(tool) => one("tool", Data::String(tool.name().to_owned())),
@@ -72,35 +90,29 @@ fn message(event: &TimelineEvent) -> Data {
     }
 }
 
-/// The document a mod gave, read through JSON. Luau has one kind of
-/// table, so an empty `media` comes as a list; it is a map here.
+/// The document a mod gave, read through JSON.
 pub(crate) fn document(data: &Data) -> Result<Document, String> {
-    let mut json = moonframe_providers::to_json(data);
-    if let Some(media) = json.get_mut("media")
-        && media.as_array().is_some_and(Vec::is_empty)
-    {
-        *media = serde_json::Value::Object(serde_json::Map::new());
-    }
-    for track in json.get_mut("tracks").and_then(|t| t.as_array_mut()).into_iter().flatten() {
-        for clip in track.get_mut("clips").and_then(|c| c.as_array_mut()).into_iter().flatten() {
-            if let Some(color) = clip.get_mut("color")
-                && color.as_array().is_some_and(Vec::is_empty)
-            {
-                *color = serde_json::Value::Object(serde_json::Map::new());
-            }
-        }
-    }
-    Document::from_value(json)
+    Document::from_value(moonframe_providers::to_json(data))
 }
 
 fn peaks(data: &Data) -> HashMap<String, Peaks> {
-    let Data::Map(map) = data else { return HashMap::new() };
+    let Data::Map(map) = data else {
+        return HashMap::new();
+    };
     map.iter()
         .filter_map(|(media, entry)| {
             let rate = entry.get("rate").and_then(Data::as_f64)? as f32;
-            let Some(Data::List(values)) = entry.get("values") else { return None };
-            let values = values.iter().map(|v| v.as_f64().unwrap_or(0.0) as f32).collect();
-            Some((media.clone(), Peaks { rate, values: Arc::new(values) }))
+            let Some(Data::List(values)) = entry.get("values") else {
+                return None;
+            };
+            let values = values
+                .iter()
+                .map(|v| v.as_f64().unwrap_or(0.0) as f32)
+                .collect();
+            Some((media.clone(), Peaks {
+                rate,
+                values: Arc::new(values),
+            }))
         })
         .collect()
 }
@@ -137,7 +149,10 @@ impl HostView for TracksHost {
             self.peaks = new_peaks.clone();
             peaks(&new_peaks)
         });
-        let camera = given.get("camera").filter(|c| c.get("seq") != self.camera_seq.as_ref()).cloned();
+        let camera = given
+            .get("camera")
+            .filter(|c| c.get("seq") != self.camera_seq.as_ref())
+            .cloned();
         if let Some(camera) = &camera {
             self.camera_seq = camera.get("seq").cloned();
         }
@@ -147,16 +162,20 @@ impl HostView for TracksHost {
             Some(Data::String(name)) => Tool::from_name(name),
             _ => Tool::Select,
         };
-        let (snap, follow, needs) = (flag(given, "snap", true), flag(given, "follow", true), flag(given, "scroll_needs_focus", false));
+        let (snap, follow, needs) = (
+            flag(given, "snap", true),
+            flag(given, "follow", true),
+            flag(given, "scroll_needs_focus", false),
+        );
         let mut problem = self.problem.clone();
         self.view.update(cx, |view, cx| {
             match read {
                 Some(Ok(doc)) => {
                     problem = None;
                     view.set_document(doc, cx);
-                }
+                },
                 Some(Err(why)) => problem = Some(why),
-                None => {}
+                None => {},
             }
             if let Some(peaks) = peaks {
                 view.set_peaks(peaks, cx);
@@ -199,7 +218,11 @@ impl Render for TracksHost {
                 .text_xs()
                 .child(problem)
         });
-        div().relative().size_full().child(self.view.clone()).children(problem)
+        div()
+            .relative()
+            .size_full()
+            .child(self.view.clone())
+            .children(problem)
     }
 }
 
@@ -238,7 +261,10 @@ mod tests {
     #[test]
     fn an_edit_reads_back_as_operations() {
         let event = TimelineEvent::Edit {
-            ops: vec![moonframe_edit::Op::Split { clip: "v1".into(), at: 1.0 }],
+            ops: vec![moonframe_edit::Op::Split {
+                clip: "v1".into(),
+                at: 1.0,
+            }],
             label: "Split".into(),
         };
         let data = message(&event);

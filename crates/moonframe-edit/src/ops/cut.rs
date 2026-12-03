@@ -55,17 +55,33 @@ fn halves(clip: &Clip, at: f64, id: String, link: Option<String>) -> (Clip, Clip
         .gain
         .iter()
         .filter(|p| p.at >= into - EPSILON)
-        .map(|p| crate::model::GainPoint { at: p.at - into, db: p.db })
+        .map(|p| crate::model::GainPoint {
+            at: p.at - into,
+            db: p.db,
+        })
         .collect();
     (first, second)
 }
 
 fn fresh_link(doc: &Document) -> String {
-    let taken = |id: &str| doc.tracks.iter().flat_map(|t| &t.clips).any(|c| c.link.as_deref() == Some(id));
-    (1..).map(|n| format!("l{n}")).find(|id| !taken(id)).unwrap_or_else(|| "l".to_owned())
+    let taken = |id: &str| {
+        doc.tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .any(|c| c.link.as_deref() == Some(id))
+    };
+    (1..)
+        .map(|n| format!("l{n}"))
+        .find(|id| !taken(id))
+        .unwrap_or_else(|| "l".to_owned())
 }
 
-pub(super) fn cut_range(doc: &mut Document, from: f64, to: f64, only: Option<&[String]>) -> Result<(), String> {
+pub(super) fn cut_range(
+    doc: &mut Document,
+    from: f64,
+    to: f64,
+    only: Option<&[String]>,
+) -> Result<(), String> {
     let (from, to) = (doc.snap(from.max(0.0)), doc.snap(to));
     if to <= from + EPSILON {
         return Err(format!("{} is not after {}", time(to), time(from)));
@@ -139,7 +155,8 @@ pub(super) fn cut_range(doc: &mut Document, from: f64, to: f64, only: Option<&[S
         }
         doc.tracks[t].clips = kept;
     }
-    doc.markers.retain(|m| m.at < from - EPSILON || m.at >= to - EPSILON);
+    doc.markers
+        .retain(|m| m.at < from - EPSILON || m.at >= to - EPSILON);
     for marker in &mut doc.markers {
         if marker.at >= to - EPSILON {
             marker.at -= gap;

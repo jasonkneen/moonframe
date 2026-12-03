@@ -76,17 +76,27 @@ pub(crate) enum Gesture {
 pub(crate) fn chips(top: f32, height: f32) -> [(Toggle, (f32, f32, f32, f32)); 2] {
     let (w, h) = (18.0, 16.0);
     let y = top + (height - h) / 2.0;
-    [(Toggle::Off, (HEADER - 8.0 - 2.0 * w - 4.0, y, w, h)), (Toggle::Lock, (HEADER - 8.0 - w, y, w, h))]
+    [
+        (Toggle::Off, (HEADER - 8.0 - 2.0 * w - 4.0, y, w, h)),
+        (Toggle::Lock, (HEADER - 8.0 - w, y, w, h)),
+    ]
 }
 
 fn local(view: &TimelineView, position: Point<Pixels>) -> (f32, f32) {
     let origin = view.bounds.get().origin;
-    (f32::from(position.x - origin.x), f32::from(position.y - origin.y))
+    (
+        f32::from(position.x - origin.x),
+        f32::from(position.y - origin.y),
+    )
 }
 
 pub(crate) fn hit(view: &TimelineView, (x, y): (f32, f32)) -> Hit {
     if y < RULER {
-        return if x >= HEADER { Hit::Ruler } else { Hit::Nothing };
+        return if x >= HEADER {
+            Hit::Ruler
+        } else {
+            Hit::Nothing
+        };
     }
     let Some(row) = view.rows.at(y, view.camera.top) else {
         return Hit::Nothing;
@@ -117,7 +127,10 @@ pub(crate) fn hit(view: &TimelineView, (x, y): (f32, f32)) -> Hit {
         } else {
             continue;
         };
-        return Hit::Clip { id: clip.id.clone(), zone };
+        return Hit::Clip {
+            id: clip.id.clone(),
+            zone,
+        };
     }
     Hit::Lane(row)
 }
@@ -126,10 +139,13 @@ pub(crate) fn cursor(view: &TimelineView) -> CursorStyle {
     match &view.gesture {
         Some(Gesture::Trim { .. }) => return CursorStyle::ResizeLeftRight,
         Some(Gesture::Move { moved: true, .. }) => return CursorStyle::ClosedHand,
-        _ => {}
+        _ => {},
     }
     match &view.hover {
-        Some(Hit::Clip { zone: Zone::Start | Zone::End, .. }) if view.tool == Tool::Select => CursorStyle::ResizeLeftRight,
+        Some(Hit::Clip {
+            zone: Zone::Start | Zone::End,
+            ..
+        }) if view.tool == Tool::Select => CursorStyle::ResizeLeftRight,
         Some(Hit::Clip { .. }) if view.tool == Tool::Blade => CursorStyle::Crosshair,
         Some(Hit::Toggle { .. }) | Some(Hit::Ruler) => CursorStyle::PointingHand,
         _ => CursorStyle::Arrow,
@@ -169,7 +185,12 @@ fn pull(view: &TimelineView, edges: &[f64], targets: &[f64]) -> f64 {
     best.unwrap_or(0.0)
 }
 
-pub(crate) fn down(view: &mut TimelineView, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<TimelineView>) {
+pub(crate) fn down(
+    view: &mut TimelineView,
+    event: &MouseDownEvent,
+    window: &mut Window,
+    cx: &mut Context<TimelineView>,
+) {
     view.focus.focus(window, cx);
     cx.stop_propagation();
     let at = local(view, event.position);
@@ -178,9 +199,11 @@ pub(crate) fn down(view: &mut TimelineView, event: &MouseDownEvent, window: &mut
         Hit::Ruler => {
             view.gesture = Some(Gesture::Scrub);
             seek(view, view.camera.t(at.0), cx);
-        }
+        },
         Hit::Toggle { row, which } => {
-            let track = &doc.tracks[row];
+            let Some(track) = doc.tracks.get(row) else {
+                return;
+            };
             let (key, now) = match which {
                 Toggle::Lock => ("locked", track.locked),
                 Toggle::Off if track.kind == TrackKind::Audio => ("muted", track.muted),
@@ -196,21 +219,30 @@ pub(crate) fn down(view: &mut TimelineView, event: &MouseDownEvent, window: &mut
                 (_, false) => "Hide",
                 (_, true) => "Show",
             };
-            view.edit(vec![Op::SetTrack { track: track.id.clone(), props }], format!("{verb} {}", track.id), cx);
-        }
-        Hit::Header(_) | Hit::Nothing => {}
+            view.edit(
+                vec![Op::SetTrack {
+                    track: track.id.clone(),
+                    props,
+                }],
+                format!("{verb} {}", track.id),
+                cx,
+            );
+        },
+        Hit::Header(_) | Hit::Nothing => {},
         Hit::Lane(_) => {
             view.select(Vec::new(), cx);
             view.gesture = Some(Gesture::Scrub);
             seek(view, view.camera.t(at.0), cx);
-        }
+        },
         Hit::Clip { id, zone } => {
             if event.click_count >= 2 {
                 cx.emit(TimelineEvent::Open(id));
                 return;
             }
-            let Some((row, clip)) = doc.clip(&id) else { return };
-            if doc.tracks[row].locked {
+            let Some((row, clip)) = doc.clip(&id) else {
+                return;
+            };
+            if doc.tracks.get(row).is_none_or(|t| t.locked) {
                 view.select(vec![id], cx);
                 return;
             }
@@ -264,33 +296,47 @@ pub(crate) fn down(view: &mut TimelineView, event: &MouseDownEvent, window: &mut
                         targets,
                         ids,
                     });
-                }
+                },
                 Zone::Start | Zone::End => {
-                    let edge = if zone == Zone::Start { Edge::Start } else { Edge::End };
+                    let edge = if zone == Zone::Start {
+                        Edge::Start
+                    } else {
+                        Edge::End
+                    };
                     let linked = doc.linked(&id);
                     let frame = doc.frame();
                     // The edge stays within the media of every linked clip
                     // and leaves each at least a frame long.
                     let (mut lo, mut hi) = (0.0f64, f64::INFINITY);
                     for other in &linked {
-                        let Some((_, c)) = doc.clip(other) else { continue };
-                        let length = c.media.as_ref().and_then(|m| doc.media.get(m)).and_then(|m| m.duration);
+                        let Some((_, c)) = doc.clip(other) else {
+                            continue;
+                        };
+                        let length = c
+                            .media
+                            .as_ref()
+                            .and_then(|m| doc.media.get(m))
+                            .and_then(|m| m.duration);
                         match edge {
                             Edge::Start => {
                                 if c.media.is_some() {
                                     lo = lo.max(c.start - c.source_in());
                                 }
                                 hi = hi.min(c.end() - frame);
-                            }
+                            },
                             Edge::End => {
                                 lo = lo.max(c.start + frame);
                                 if let Some(length) = length {
                                     hi = hi.min(c.start + (length - c.source_in()));
                                 }
-                            }
+                            },
                         }
                     }
-                    let to = if edge == Edge::Start { clip.start } else { clip.end() };
+                    let to = if edge == Edge::Start {
+                        clip.start
+                    } else {
+                        clip.end()
+                    };
                     view.gesture = Some(Gesture::Trim {
                         targets: targets(view, &linked),
                         id,
@@ -299,9 +345,9 @@ pub(crate) fn down(view: &mut TimelineView, event: &MouseDownEvent, window: &mut
                         range: (lo, hi),
                         ripple: event.modifiers.alt,
                     });
-                }
+                },
             }
-        }
+        },
     }
     cx.notify();
 }
@@ -359,8 +405,18 @@ fn dragged(view: &mut TimelineView, event: &MouseMoveEvent, cx: &mut Context<Tim
         Some(Gesture::Scrub) => {
             seek(view, t, cx);
             return;
-        }
-        Some(Gesture::Move { primary, ids, grab, press, delta, moved, from_row, row, targets }) => {
+        },
+        Some(Gesture::Move {
+            primary,
+            ids,
+            grab,
+            press,
+            delta,
+            moved,
+            from_row,
+            row,
+            targets,
+        }) => {
             if !*moved && (at.0 - press.0).hypot(at.1 - press.1) < SLOP {
                 return;
             }
@@ -380,52 +436,105 @@ fn dragged(view: &mut TimelineView, event: &MouseMoveEvent, cx: &mut Context<Tim
             // Only a clip moving alone changes track, to one of its kind.
             let alone = ids.len() == 1;
             if let (true, Some(r)) = (alone, probe_row)
-                && doc.tracks[r].kind == doc.tracks[*from_row].kind
-                && !doc.tracks[r].locked
+                && let (Some(to), Some(from)) = (doc.tracks.get(r), doc.tracks.get(*from_row))
+                && to.kind == from.kind
+                && !to.locked
             {
                 *row = r;
             }
             let _ = primary;
-        }
-        Some(Gesture::Trim { to, range, targets, .. }) => {
+        },
+        Some(Gesture::Trim {
+            to, range, targets, ..
+        }) => {
             let raw = doc.snap(t);
             let snapped = raw + pull_by(&[raw], targets);
             *to = snapped.clamp(range.0, range.1.max(range.0));
-        }
+        },
         None => return,
     }
     cx.notify();
 }
 
 fn released(view: &mut TimelineView, _: &MouseUpEvent, cx: &mut Context<TimelineView>) {
-    let Some(gesture) = view.gesture.take() else { return };
+    let Some(gesture) = view.gesture.take() else {
+        return;
+    };
     let doc = view.doc.clone();
     match gesture {
-        Gesture::Scrub => {}
-        Gesture::Move { primary, ids, delta, moved, from_row, row, .. } => {
+        Gesture::Scrub => {},
+        Gesture::Move {
+            primary,
+            ids,
+            delta,
+            moved,
+            from_row,
+            row,
+            ..
+        } => {
             if !moved || (delta.abs() < EPSILON && row == from_row) {
                 cx.notify();
                 return;
             }
-            let ops = moves(&doc, &primary, &ids, delta, (row != from_row).then(|| doc.tracks[row].id.clone()));
-            let label = if ops.len() > 1 { "Move clips" } else { "Move clip" };
+            let track = if row == from_row {
+                None
+            } else {
+                doc.tracks.get(row).map(|t| t.id.clone())
+            };
+            let ops = moves(&doc, &primary, &ids, delta, track);
+            let label = if ops.len() > 1 {
+                "Move clips"
+            } else {
+                "Move clip"
+            };
             view.edit(ops, label.to_owned(), cx);
-        }
-        Gesture::Trim { id, edge, to, ripple, .. } => {
-            let Some((_, clip)) = doc.clip(&id) else { return };
-            let now = if edge == Edge::Start { clip.start } else { clip.end() };
+        },
+        Gesture::Trim {
+            id,
+            edge,
+            to,
+            ripple,
+            ..
+        } => {
+            let Some((_, clip)) = doc.clip(&id) else {
+                return;
+            };
+            let now = if edge == Edge::Start {
+                clip.start
+            } else {
+                clip.end()
+            };
             if (to - now).abs() > EPSILON {
-                let label = if ripple { "Ripple trim" } else { "Trim" };
-                view.edit(vec![Op::Trim { clip: id, edge, to, ripple }], label.to_owned(), cx);
+                let label = if ripple {
+                    "Ripple trim"
+                } else {
+                    "Trim"
+                };
+                view.edit(
+                    vec![Op::Trim {
+                        clip: id,
+                        edge,
+                        to,
+                        ripple,
+                    }],
+                    label.to_owned(),
+                    cx,
+                );
             }
-        }
+        },
     }
     cx.notify();
 }
 
 /// One `Move` per moving clip not linked to one already moved (the
 /// operation takes linked clips along).
-fn moves(doc: &Document, primary: &str, ids: &[String], delta: f64, track: Option<String>) -> Vec<Op> {
+fn moves(
+    doc: &Document,
+    primary: &str,
+    ids: &[String],
+    delta: f64,
+    track: Option<String>,
+) -> Vec<Op> {
     let mut covered: Vec<String> = Vec::new();
     let mut ops = Vec::new();
     let mut order: Vec<&String> = ids.iter().collect();
@@ -434,18 +543,29 @@ fn moves(doc: &Document, primary: &str, ids: &[String], delta: f64, track: Optio
         if covered.contains(id) {
             continue;
         }
-        let Some((_, clip)) = doc.clip(id) else { continue };
+        let Some((_, clip)) = doc.clip(id) else {
+            continue;
+        };
         covered.extend(doc.linked(id));
         ops.push(Op::Move {
             clip: id.clone(),
             start: clip.start + delta,
-            track: if id == primary { track.clone() } else { None },
+            track: if id == primary {
+                track.clone()
+            } else {
+                None
+            },
         });
     }
     ops
 }
 
-pub(crate) fn hover(view: &mut TimelineView, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<TimelineView>) {
+pub(crate) fn hover(
+    view: &mut TimelineView,
+    event: &MouseMoveEvent,
+    _: &mut Window,
+    cx: &mut Context<TimelineView>,
+) {
     if view.gesture.is_some() || event.pressed_button.is_some() {
         return;
     }
@@ -456,7 +576,12 @@ pub(crate) fn hover(view: &mut TimelineView, event: &MouseMoveEvent, _: &mut Win
     }
 }
 
-pub(crate) fn scroll(view: &mut TimelineView, event: &ScrollEvent, window: &mut Window, cx: &mut Context<TimelineView>) {
+pub(crate) fn scroll(
+    view: &mut TimelineView,
+    event: &ScrollEvent,
+    window: &mut Window,
+    cx: &mut Context<TimelineView>,
+) {
     if view.scroll_needs_focus && !view.focus.is_focused(window) {
         return;
     }
@@ -473,30 +598,56 @@ pub(crate) fn scroll(view: &mut TimelineView, event: &ScrollEvent, window: &mut 
     } else {
         let height = f32::from(view.bounds.get().size.height) - RULER;
         let tall = view.rows.total > height;
-        let (pan, lift) = if event.modifiers.shift || !tall { (dx + if tall { 0.0 } else { dy }, 0.0) } else { (dx, dy) };
+        let (pan, lift) = if event.modifiers.shift || !tall {
+            (
+                dx + if tall {
+                    0.0
+                } else {
+                    dy
+                },
+                0.0,
+            )
+        } else {
+            (dx, dy)
+        };
         view.camera.left = (view.camera.left - f64::from(pan / view.camera.pps)).max(0.0);
         view.camera.top = (view.camera.top - lift).clamp(0.0, (view.rows.total - height).max(0.0));
     }
     cx.notify();
 }
 
-pub(crate) fn pinch(view: &mut TimelineView, event: &PinchEvent, window: &mut Window, cx: &mut Context<TimelineView>) {
+pub(crate) fn pinch(
+    view: &mut TimelineView,
+    event: &PinchEvent,
+    window: &mut Window,
+    cx: &mut Context<TimelineView>,
+) {
     if view.scroll_needs_focus && !view.focus.is_focused(window) {
         return;
     }
     cx.stop_propagation();
     let at = local(view, event.position);
-    view.camera.zoom_at(view.camera.pps * (1.0 + event.delta), at.0.max(HEADER));
+    view.camera
+        .zoom_at(view.camera.pps * (1.0 + event.delta), at.0.max(HEADER));
     cx.emit(TimelineEvent::Zoom(view.camera.pps));
     cx.notify();
 }
 
-pub(crate) fn key(view: &mut TimelineView, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<TimelineView>) {
+pub(crate) fn key(
+    view: &mut TimelineView,
+    event: &KeyDownEvent,
+    _: &mut Window,
+    cx: &mut Context<TimelineView>,
+) {
     let keys = &event.keystroke;
     let secondary = keys.modifiers.platform || keys.modifiers.control;
     let doc = view.doc.clone();
     let frame = doc.frame();
-    let step = if keys.modifiers.shift { 1.0 } else { frame };
+    let step = if keys.modifiers.shift {
+        1.0
+    } else {
+        frame
+    };
     match keys.key.as_str() {
         "space" => cx.emit(TimelineEvent::Play),
         "left" => seek(view, view.playhead - step, cx),
@@ -506,9 +657,13 @@ pub(crate) fn key(view: &mut TimelineView, event: &KeyDownEvent, _: &mut Window,
         "escape" if view.gesture.is_some() => view.gesture = None,
         "escape" => view.select(Vec::new(), cx),
         "a" if secondary => {
-            let all = doc.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id.clone())).collect();
+            let all = doc
+                .tracks
+                .iter()
+                .flat_map(|t| t.clips.iter().map(|c| c.id.clone()))
+                .collect();
             view.select(all, cx);
-        }
+        },
         "backspace" | "delete" if !view.selected.is_empty() => {
             let ripple = keys.modifiers.shift;
             let mut covered: Vec<String> = Vec::new();
@@ -518,19 +673,38 @@ pub(crate) fn key(view: &mut TimelineView, event: &KeyDownEvent, _: &mut Window,
                     continue;
                 }
                 covered.extend(doc.linked(id));
-                ops.push(Op::Remove { clip: id.clone(), ripple });
+                ops.push(Op::Remove {
+                    clip: id.clone(),
+                    ripple,
+                });
             }
-            let label = if ripple { "Ripple delete" } else { "Delete" };
+            let label = if ripple {
+                "Ripple delete"
+            } else {
+                "Delete"
+            };
             view.edit(ops, label.to_owned(), cx);
-        }
+        },
         "s" if !secondary => {
             let at = view.playhead;
             let under = |id: &String| {
-                doc.clip(id).is_some_and(|(t, c)| !doc.tracks[t].locked && c.start + EPSILON < at && at < c.end() - EPSILON)
+                doc.clip(id).is_some_and(|(t, c)| {
+                    !doc.tracks[t].locked && c.start + EPSILON < at && at < c.end() - EPSILON
+                })
             };
-            let mut chosen: Vec<String> = view.selected.iter().filter(|id| under(id)).cloned().collect();
+            let mut chosen: Vec<String> = view
+                .selected
+                .iter()
+                .filter(|id| under(id))
+                .cloned()
+                .collect();
             if chosen.is_empty() && view.selected.is_empty() {
-                chosen = doc.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id.clone())).filter(|id| under(id)).collect();
+                chosen = doc
+                    .tracks
+                    .iter()
+                    .flat_map(|t| t.clips.iter().map(|c| c.id.clone()))
+                    .filter(|id| under(id))
+                    .collect();
             }
             let mut covered: Vec<String> = Vec::new();
             let mut ops = Vec::new();
@@ -542,19 +716,22 @@ pub(crate) fn key(view: &mut TimelineView, event: &KeyDownEvent, _: &mut Window,
                 ops.push(Op::Split { clip: id, at });
             }
             view.edit(ops, "Split at playhead".to_owned(), cx);
-        }
+        },
         "b" if !secondary => {
             view.tool = Tool::Blade;
             cx.emit(TimelineEvent::Tool(Tool::Blade));
-        }
+        },
         "a" | "v" if !secondary => {
             view.tool = Tool::Select;
             cx.emit(TimelineEvent::Tool(Tool::Select));
-        }
+        },
         "m" if !secondary => {
-            let marker = crate::model::Marker { at: view.playhead, ..Default::default() };
+            let marker = crate::model::Marker {
+                at: view.playhead,
+                ..Default::default()
+            };
             view.edit(vec![Op::Mark { marker }], "Add marker".to_owned(), cx);
-        }
+        },
         "=" | "+" => view.zoom_by(1.5, cx),
         "-" => view.zoom_by(1.0 / 1.5, cx),
         "0" if secondary => view.fit(cx),

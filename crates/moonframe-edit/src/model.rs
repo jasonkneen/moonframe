@@ -84,8 +84,10 @@ impl Document {
     }
 
     /// Reads a document from a JSON value (a Luau table, as the host hands
-    /// it over).
-    pub fn from_value(value: Value) -> Result<Self, String> {
+    /// it over). Luau has one kind of table, so an empty one comes as a
+    /// list; where the document has a map, an empty list reads as one.
+    pub fn from_value(mut value: Value) -> Result<Self, String> {
+        loosen(&mut value);
         serde_json::from_value(value).map_err(|e| format!("not an edit document: {e}"))
     }
 
@@ -116,14 +118,22 @@ impl Document {
     /// A clip and the index of its track, by the clip's id.
     pub fn clip(&self, id: &str) -> Option<(usize, &Clip)> {
         self.tracks.iter().enumerate().find_map(|(t, track)| {
-            track.clips.iter().find(|clip| clip.id == id).map(|clip| (t, clip))
+            track
+                .clips
+                .iter()
+                .find(|clip| clip.id == id)
+                .map(|clip| (t, clip))
         })
     }
 
     /// Where a clip is: its track's index and its own.
     pub fn locate(&self, id: &str) -> Option<(usize, usize)> {
         self.tracks.iter().enumerate().find_map(|(t, track)| {
-            track.clips.iter().position(|clip| clip.id == id).map(|c| (t, c))
+            track
+                .clips
+                .iter()
+                .position(|clip| clip.id == id)
+                .map(|c| (t, c))
         })
     }
 
@@ -162,15 +172,20 @@ impl Document {
 
     /// One frame, in seconds.
     pub fn frame(&self) -> f64 {
-        if self.fps > 0.0 { 1.0 / self.fps } else { 0.04 }
+        if self.fps > 0.0 {
+            1.0 / self.fps
+        } else {
+            0.04
+        }
     }
 
     /// An id no clip, track or marker has yet, starting with `prefix`.
     pub fn fresh_id(&self, prefix: &str) -> String {
         let taken = |id: &str| {
-            self.tracks.iter().any(|track| {
-                track.id == id || track.clips.iter().any(|clip| clip.id == id)
-            }) || self.markers.iter().any(|marker| marker.id == id)
+            self.tracks
+                .iter()
+                .any(|track| track.id == id || track.clips.iter().any(|clip| clip.id == id))
+                || self.markers.iter().any(|marker| marker.id == id)
         };
         (1..)
             .map(|n| format!("{prefix}{n}"))
@@ -209,7 +224,9 @@ impl Document {
                 if !ids.insert(clip.id.as_str()) {
                     problems.push(format!("two tracks or clips are called `{}`", clip.id));
                 }
-                if clip.duration <= 0.0 || clip.duration.is_nan() {
+                if !clip.start.is_finite() || !clip.duration.is_finite() {
+                    problems.push(format!("`{}` has a time that is not a number", clip.id));
+                } else if clip.duration <= 0.0 {
                     problems.push(format!("`{}` has no length", clip.id));
                 }
                 if clip.start < -EPSILON {
@@ -217,11 +234,17 @@ impl Document {
                 }
                 if let Some(media) = &clip.media {
                     match self.media.get(media) {
-                        None => problems.push(format!("`{}` reads `{media}`, which is not in media", clip.id)),
+                        None => problems.push(format!(
+                            "`{}` reads `{media}`, which is not in media",
+                            clip.id
+                        )),
                         Some(m) => {
                             let from = clip.source_in();
                             if from < -EPSILON {
-                                problems.push(format!("`{}` reads `{media}` before its start", clip.id));
+                                problems.push(format!(
+                                    "`{}` reads `{media}` before its start",
+                                    clip.id
+                                ));
                             }
                             if let Some(length) = m.duration
                                 && from + clip.duration > length + EPSILON
@@ -232,12 +255,32 @@ impl Document {
                                     from + clip.duration
                                 ));
                             }
-                        }
+                        },
                     }
                 }
             }
         }
         problems
+    }
+}
+
+/// Empty lists where the document has maps (`media`, a clip's `color`,
+/// an operation's `props`) made maps, as Luau sends `{}` as a list.
+pub(crate) fn loosen(value: &mut Value) {
+    let empty_list = |v: &Value| v.as_array().is_some_and(Vec::is_empty);
+    if let Value::Object(map) = value {
+        for key in ["media", "color", "props"] {
+            if map.get(key).is_some_and(empty_list) {
+                map.insert(key.to_owned(), Value::Object(Map::new()));
+            }
+        }
+        for (_, child) in map.iter_mut() {
+            loosen(child);
+        }
+    } else if let Value::Array(items) = value {
+        for item in items {
+            loosen(item);
+        }
     }
 }
 
@@ -312,7 +355,12 @@ pub struct Track {
 
 impl Track {
     pub fn new(id: impl Into<String>, kind: TrackKind, name: impl Into<String>) -> Self {
-        Self { id: id.into(), kind, name: name.into(), ..Self::default() }
+        Self {
+            id: id.into(),
+            kind,
+            name: name.into(),
+            ..Self::default()
+        }
     }
 
     pub(crate) fn sort(&mut self) {
@@ -370,7 +418,13 @@ pub struct Clip {
 
 impl Clip {
     /// A stretch of `media` from `source`, at `start` on its track.
-    pub fn media(id: impl Into<String>, media: impl Into<String>, start: f64, source: f64, duration: f64) -> Self {
+    pub fn media(
+        id: impl Into<String>,
+        media: impl Into<String>,
+        start: f64,
+        source: f64,
+        duration: f64,
+    ) -> Self {
         Self {
             id: id.into(),
             start,
@@ -383,7 +437,13 @@ impl Clip {
 
     /// A title or caption of `text`.
     pub fn text(id: impl Into<String>, text: impl Into<String>, start: f64, duration: f64) -> Self {
-        Self { id: id.into(), start, duration, text: Some(text.into()), ..Self::default() }
+        Self {
+            id: id.into(),
+            start,
+            duration,
+            text: Some(text.into()),
+            ..Self::default()
+        }
     }
 
     pub fn end(&self) -> f64 {

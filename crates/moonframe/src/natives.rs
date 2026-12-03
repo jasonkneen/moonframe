@@ -24,6 +24,7 @@ pub(crate) fn natives() -> Natives {
         ("demos", crate::demos::native),
         ("diagrams", diagrams),
         ("docs", docs),
+        ("edit", edit),
         ("git", git),
         ("github", github),
         ("gitlab", gitlab),
@@ -155,6 +156,16 @@ fn shell() -> Box<dyn Native> {
     Box::new(LeftOut)
 }
 
+#[cfg(feature = "tracks")]
+fn edit() -> Box<dyn Native> {
+    moonframe_edits::native()
+}
+
+#[cfg(not(feature = "tracks"))]
+fn edit() -> Box<dyn Native> {
+    Box::new(LeftOut)
+}
+
 #[cfg(feature = "diagram")]
 fn diagrams() -> Box<dyn Native> {
     moonframe_diagrams::native()
@@ -260,6 +271,7 @@ fn usage() -> Box<dyn Native> {
         feature = "shell",
         feature = "speech",
         feature = "terminals",
+        feature = "tracks",
         feature = "usage"
     ),
     allow(dead_code)
@@ -315,6 +327,7 @@ mod tests {
             "chat",
             "diagrams",
             "docs",
+            "edit",
             "git",
             "github",
             "gitlab",

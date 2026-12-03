@@ -4,7 +4,7 @@
 use crate::model::{Document, TrackKind};
 
 /// The track headers' width.
-pub const HEADER: f32 = 120.0;
+pub const HEADER: f32 = 150.0;
 /// The ruler's height, over the rows.
 pub const RULER: f32 = 26.0;
 /// Pixels within which an edge, the playhead or a marker pulls a drag.
@@ -34,7 +34,11 @@ pub struct Camera {
 
 impl Default for Camera {
     fn default() -> Self {
-        Self { pps: 60.0, left: 0.0, top: 0.0 }
+        Self {
+            pps: 60.0,
+            left: 0.0,
+            top: 0.0,
+        }
     }
 }
 
@@ -44,6 +48,9 @@ pub const MAX_PPS: f32 = 2400.0;
 
 impl Camera {
     pub fn x(&self, t: f64) -> f32 {
+        if !t.is_finite() {
+            return -1.0e6;
+        }
         HEADER + ((t - self.left) as f32) * self.pps
     }
 
@@ -116,7 +123,11 @@ impl Rows {
 /// fixed set that leaves room for a label, and how many minor ticks
 /// between them.
 pub fn ruler_step(pps: f32, fps: f64) -> (f64, u32) {
-    let frame = if fps > 0.0 { 1.0 / fps } else { 0.04 };
+    let frame = if fps > 0.0 {
+        1.0 / fps
+    } else {
+        0.04
+    };
     let steps = [
         (frame, 1),
         (frame * 5.0, 5),
@@ -159,12 +170,21 @@ pub fn ruler_label(t: f64, step: f64, fps: f64) -> String {
 
 /// `t` as a timecode, `hh:mm:ss:ff`.
 pub fn timecode(t: f64, fps: f64) -> String {
-    let fps = if fps > 0.0 { fps } else { 25.0 };
+    let fps = if fps > 0.0 {
+        fps
+    } else {
+        25.0
+    };
     let frames_total = (t.max(0.0) * fps).round() as u64;
     let per = fps.round().max(1.0) as u64;
     let frames = frames_total % per;
     let secs = frames_total / per;
-    format!("{:02}:{:02}:{:02}:{frames:02}", secs / 3600, (secs / 60) % 60, secs % 60)
+    format!(
+        "{:02}:{:02}:{:02}:{frames:02}",
+        secs / 3600,
+        (secs / 60) % 60,
+        secs % 60
+    )
 }
 
 #[cfg(test)]
@@ -173,7 +193,11 @@ mod tests {
 
     #[test]
     fn time_and_pixels_round_trip() {
-        let mut cam = Camera { pps: 50.0, left: 2.0, top: 0.0 };
+        let mut cam = Camera {
+            pps: 50.0,
+            left: 2.0,
+            top: 0.0,
+        };
         assert_eq!(cam.x(2.0), HEADER);
         assert!((cam.t(cam.x(7.5)) - 7.5).abs() < 1e-6);
         cam.zoom_at(100.0, HEADER + 250.0);
