@@ -6658,6 +6658,7 @@ dependencies = [
  "moonframe-diagrams",
  "moonframe-docs",
  "moonframe-documents",
+ "moonframe-edit",
  "moonframe-forge",
  "moonframe-frames",
  "moonframe-git",

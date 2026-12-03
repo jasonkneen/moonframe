@@ -67,6 +67,7 @@ default = [
   "studio",
   "terminals",
   "tokio",
+  "tracks",
   "transcripts",
   "updates",
   "usage",
@@ -139,6 +140,7 @@ system        = ["moonframe/system"]
 terminal      = ["moonframe/terminal"]
 terminals     = ["moonframe/terminals"]
 tokio         = ["moonframe/tokio"]
+tracks        = ["moonframe/tracks"]
 transcripts   = ["moonframe/transcripts"]
 updates       = ["moonframe/updates"]
 usage         = ["moonframe/usage"]

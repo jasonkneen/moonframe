@@ -64,6 +64,29 @@ ui.diagram = function(props: any)
 		__line = caller_line(),
 	}
 end
+-- `ui.tracks { id = "timeline", document = ..., playhead = ... }`: the
+-- built-in multitrack timeline (the `tracks` feature); every key but `id`,
+-- `class` and `style` is its props.
+ui.tracks = function(props: any)
+	if type(props) ~= "table" then
+		error("ui.tracks takes a table", 2)
+	end
+	local inner = {}
+	for key, value in props do
+		if key ~= "id" and key ~= "class" and key ~= "style" then
+			inner[key] = value
+		end
+	end
+	return {
+		type = "view",
+		name = "tracks",
+		id = props.id,
+		class = props.class,
+		style = props.style,
+		props = inner,
+		__line = caller_line(),
+	}
+end
 ui.button = element("button", "label")
 ui.item = element("item", "label")
 ui.region = element("region", "name")

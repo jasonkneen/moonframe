@@ -195,6 +195,9 @@ transcripts = ["dep:moonframe-transcripts"]
 # herdr-core and tmux run, and the coding agents in them, for an agent
 # workspace such as Moonmux. Off by default; the starter turns it on.
 terminals = ["dep:moonframe-terminals"]
+# `ui.tracks`: a multitrack timeline of an edit document (moonframe-edit),
+# for video and audio editors. Off by default; the starter turns it on.
+tracks = ["dep:moonframe-edit", "moonframe-edit/view"]
 # Socket providers (`kind = "socket"`): a program that runs on its own. Off
 # by default; the starter turns it on.
 socket = ["moonframe-providers/socket"]
@@ -275,6 +278,7 @@ moonframe-diagram             = { optional = true, workspace = true }
 moonframe-diagrams            = { optional = true, workspace = true }
 moonframe-docs                = { optional = true, workspace = true }
 moonframe-documents           = { optional = true, workspace = true }
+moonframe-edit                = { optional = true, workspace = true }
 moonframe-forge               = { optional = true, workspace = true }
 moonframe-git                 = { optional = true, workspace = true }
 moonframe-history.workspace   = true

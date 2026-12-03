@@ -2894,6 +2894,72 @@ export type DiagramProps = {
 	[string]: any,
 }
 
+-- An edit document for `ui.tracks` (moonframe-edit; the format is in
+-- plans/cutaway.md). Times are seconds.
+export type EditClip = {
+	id: string,
+	start: number,
+	duration: number,
+	media: string?,
+	-- Where in its media it reads from.
+	["in"]: number?,
+	-- A title's or caption's words.
+	text: string?,
+	name: string?,
+	-- Clips sharing a link move, trim and split together.
+	link: string?,
+	gain_db: number?,
+	[string]: any,
+}
+
+export type EditTrack = {
+	id: string,
+	kind: ("video" | "audio" | "title" | "caption")?,
+	name: string?,
+	muted: boolean?,
+	hidden: boolean?,
+	locked: boolean?,
+	clips: { EditClip },
+	[string]: any,
+}
+
+export type EditDocument = {
+	name: string?,
+	fps: number?,
+	width: number?,
+	height: number?,
+	media: { [string]: { path: string, name: string?, duration: number?, [string]: any } }?,
+	tracks: { EditTrack },
+	markers: { { id: string, at: number, label: string?, tone: string? } }?,
+	[string]: any,
+}
+
+-- `ui.tracks` (the `tracks` feature): a multitrack timeline drawn in
+-- Rust. It never changes the document: the mod hears `{ edit = { ops,
+-- label } }` (operations to apply, e.g. by sending them to a provider
+-- that keeps the document), `{ selected = ids }`, `{ seek = t }`,
+-- `{ play = true }`, `{ open = id }`, `{ tool = name }`, `{ zoom = pps }`.
+export type TracksProps = {
+	id: string?,
+	class: Class?,
+	style: Style?,
+	document: EditDocument | { [string]: any },
+	playhead: number?,
+	selected: { string }?,
+	-- Loudness per media id, 0 to 1, `rate` values a second of it.
+	peaks: { [string]: { rate: number, values: { number } } }?,
+	tool: ("select" | "blade")?,
+	-- Drags snap to edges, the playhead and markers (default true).
+	snap: boolean?,
+	-- Keep the playhead in sight as it moves (default true).
+	follow: boolean?,
+	-- Asked again with each new `seq`: fit the sequence or zoom to `zoom`
+	-- pixels per second.
+	camera: { fit: boolean?, zoom: number?, seq: any }?,
+	scroll_needs_focus: boolean?,
+	[string]: any,
+}
+
 export type ViewProps = {
 	class: Class?,
 	style: Style?,
@@ -3300,6 +3366,7 @@ declare ui: {
 	video: (props: string | VideoProps) -> Element,
 	view: (props: string | ViewProps) -> Element,
 	diagram: (props: DiagramProps) -> Element,
+	tracks: (props: TracksProps) -> Element,
 	input: (props: InputProps) -> Element,
 	markdown: (props: string | MarkdownProps) -> Element,
 	divider: () -> Element,
