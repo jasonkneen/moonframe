@@ -8,12 +8,14 @@
 // matrix-sdk's futures nest deeper than the default limit lets a spawn check.
 #![recursion_limit = "256"]
 
+// keep-sorted start
 mod engine;
 mod live;
 mod protocol;
 mod rooms;
 mod session;
 mod timeline;
+// keep-sorted end
 
 use std::path::PathBuf;
 

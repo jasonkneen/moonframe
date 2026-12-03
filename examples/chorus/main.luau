@@ -334,6 +334,8 @@ return mod<<State>> {
 				state.picker_query = tostring(msg.picker_query)
 				state.picker_open = true
 				state.picker_hi = 1
+				-- A large server lists only some members: search them all.
+				return state, send_provider({ cmd = "member_query", query = state.picker_query })
 			elseif msg.pick_person then
 				local id = tostring(msg.pick_person)
 				local exists = false
@@ -348,6 +350,7 @@ return mod<<State>> {
 				end
 				state.picker_query = ""
 				state.picker_open = false
+				return state, send_provider({ cmd = "member_query", query = "" })
 			elseif msg.remove_person then
 				local target = tostring(msg.remove_person)
 				local kept: { string } = {}

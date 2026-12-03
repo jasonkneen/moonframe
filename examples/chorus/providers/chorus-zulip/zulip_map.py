@@ -129,24 +129,30 @@ MAX_REPLIES = 50
 MAX_BYTES = 512 * 1024
 
 
+def _active(m):
+    """When a message last saw activity: its own time or its newest reply's."""
+    return max([m.get("ts_ms", 0)] + [r.get("ts_ms", 0) for r in m.get("replies") or []])
+
+
 def bounded(messages):
-    """The newest messages that fit one publish: at most MAX_SHOWN in all,
-    replies included (the newest MAX_REPLIES of a thread), and MAX_BYTES of
-    JSON, dropping the oldest first."""
-    shown = []
-    total = 0
-    for m in reversed(messages):
+    """The most recently active messages that fit one publish, in their own
+    order: at most MAX_SHOWN in all, replies included (the newest MAX_REPLIES
+    of a thread), and MAX_BYTES of JSON. A thread counts as recent when a
+    reply is, so a new reply to an old topic still shows."""
+    trimmed = []
+    for m in messages:
         replies = m.get("replies") or []
-        if len(replies) > MAX_REPLIES:
-            m = dict(m, replies=replies[-MAX_REPLIES:])
-        total += 1 + len(m["replies"])
-        if total > MAX_SHOWN and shown:
+        trimmed.append(dict(m, replies=replies[-MAX_REPLIES:]) if len(replies) > MAX_REPLIES else m)
+    kept = set()
+    total, size = 0, 2
+    for i in sorted(range(len(trimmed)), key=lambda i: _active(trimmed[i]), reverse=True):
+        total += 1 + len(trimmed[i].get("replies") or [])
+        # Each message's JSON, and the comma before it.
+        size += len(json.dumps(trimmed[i], ensure_ascii=False).encode("utf-8")) + 1
+        if kept and (total > MAX_SHOWN or size > MAX_BYTES):
             break
-        shown.append(m)
-    shown.reverse()
-    while len(shown) > 1 and len(json.dumps(shown, ensure_ascii=False).encode("utf-8")) > MAX_BYTES:
-        shown.pop(0)
-    return shown
+        kept.add(i)
+    return [trimmed[i] for i in sorted(kept)]
 
 
 def untitled(body, topic):

@@ -251,10 +251,21 @@ MAX_MEMBERS = 300
 
 
 def shown_members(store):
-    """You first, then the others online, then the rest, at most MAX_MEMBERS."""
+    """You first, then those matching what the people picker or an @mention
+    searches (`member_query`), then the others online, then the rest, at most
+    MAX_MEMBERS: anyone can be found, however large the server."""
     self_id = store.get("self_id")
+    query = str(store.get("member_query") or "").strip().lower()
+
+    def matches(m):
+        return bool(query) and (query in str(m.get("name", "")).lower() or query in str(m.get("handle", "")).lower())
+
     members = list(store["members"].values())
-    members.sort(key=lambda m: (m.get("id") != self_id, m.get("status") in ("offline", "invisible")))
+    members.sort(key=lambda m: (
+        m.get("id") != self_id,
+        not matches(m),
+        m.get("status") in ("offline", "invisible"),
+    ))
     return members[:MAX_MEMBERS]
 
 

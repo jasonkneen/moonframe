@@ -266,6 +266,15 @@ class TestPluginRuntime(unittest.TestCase):
         self.assertIsNone(self.rt.plugins.known("irc"))
         self.assertEqual(self.rt.snapshot()["backends"], [])
 
+    def test_anyone_can_be_found_however_large_the_server(self):
+        self.sign_in()
+        self.event({"ev": "members", "members": [{"id": f"@u{i}:x", "name": f"User {i}"} for i in range(5000)]})
+        self.assertNotIn("User 4321", [m["name"] for m in self.rt.snapshot()["members"]])
+        self.rt.handle_message({"cmd": "member_query", "query": "user 4321"})
+        names = [m["name"] for m in self.rt.snapshot()["members"]]
+        self.assertIn("User 4321", names)
+        self.assertLessEqual(len(names), 300)
+
     def test_a_dropped_session_falls_back_to_demo(self):
         self.sign_in()
         self.event({"ev": "status", "state": "logged_out", "error": "token revoked"})

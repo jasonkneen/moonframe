@@ -134,6 +134,14 @@ class TestLimits(unittest.TestCase):
         self.assertTrue(all(len(m["replies"]) <= zm.MAX_REPLIES for m in shown))
         self.assertLessEqual(len(json.dumps(shown).encode()), zm.MAX_BYTES)
 
+    def test_a_new_reply_keeps_an_old_topic(self):
+        messages = [msg(i, "", ts=i, content="hi") for i in range(2, 400)]
+        messages.insert(0, msg(1, "release", ts=1, content="old topic"))
+        messages.append(msg(500, "release", ts=500, content="new reply"))
+        shown = zm.bounded(zm.timeline(messages, ME))
+        self.assertEqual(shown[0]["topic"], "release")
+        self.assertEqual([r["body"] for r in shown[0]["replies"]], ["new reply"])
+
     def test_a_busy_room_keeps_only_its_newest_messages(self):
         backend = Backend("/nonexistent", lambda ev, **f: None)
         for i in range(CACHED + 50):

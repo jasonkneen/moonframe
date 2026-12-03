@@ -59,6 +59,8 @@ type Attachment = { id: string, name: string, detail: string? }
 
 type State = {
 	draft: string,
+	-- The @mention being typed, which Chorus searches all members for.
+	mention_q: string?,
 	caret: number,
 	formatting: boolean,
 	emoji_open: boolean,
@@ -207,6 +209,13 @@ return mod<<State>> {
 				state.draft = tostring(msg.draft)
 				state.caret = #state.draft
 				state.ac_dismissed = false
+				-- A large server lists only some members: ask for the ones
+				-- matching the @mention being typed.
+				local q = string.match(state.draft, "@([%w%._%-]*)$") or ""
+				if q ~= (state.mention_q or "") then
+					state.mention_q = q
+					return state, send_provider({ cmd = "member_query", query = q })
+				end
 			elseif msg.select and type(msg.select) == "table" and type(msg.select.caret) == "number" then
 				state.caret = msg.select.caret
 			elseif msg.ac_pick and type(msg.ac_pick) == "table" and type(msg.ac_pick.value) == "string" then

@@ -40,24 +40,43 @@ const SHOWN: usize = 150;
 const REPLIES: usize = 50;
 const BYTES: usize = 512 * 1024;
 
-/// The newest messages that fit one publish, the oldest dropped first.
-pub fn bounded(messages: Vec<Message>) -> Vec<Message> {
-    let mut shown = Vec::new();
-    let mut total = 0;
-    for mut message in messages.into_iter().rev() {
+/// When a message last saw activity: its own time or its newest reply's.
+fn active(message: &Message) -> i64 {
+    message
+        .replies
+        .iter()
+        .map(|r| r.ts_ms)
+        .fold(message.ts_ms, i64::max)
+}
+
+/// The most recently active messages that fit one publish, in their own
+/// order. A thread counts as recent when a reply is, so a new reply to an
+/// old thread still shows.
+pub fn bounded(mut messages: Vec<Message>) -> Vec<Message> {
+    for message in &mut messages {
         let extra = message.replies.len().saturating_sub(REPLIES);
         message.replies.drain(..extra);
-        total += 1 + message.replies.len();
-        if total > SHOWN && !shown.is_empty() {
+    }
+    let mut order: Vec<usize> = (0..messages.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(active(&messages[i])));
+    let mut kept = vec![false; messages.len()];
+    let (mut total, mut bytes, mut any) = (0, 2, false);
+    for i in order {
+        // Each message's JSON, and the comma before it.
+        let size = serde_json::to_vec(&messages[i]).map_or(0, |v| v.len()) + 1;
+        total += 1 + messages[i].replies.len();
+        bytes += size;
+        if any && (total > SHOWN || bytes > BYTES) {
             break;
         }
-        shown.push(message);
+        kept[i] = true;
+        any = true;
     }
-    shown.reverse();
-    while shown.len() > 1 && serde_json::to_vec(&shown).map_or(0, |v| v.len()) > BYTES {
-        shown.remove(0);
-    }
-    shown
+    messages
+        .into_iter()
+        .zip(kept)
+        .filter_map(|(m, keep)| keep.then_some(m))
+        .collect()
 }
 
 /// What the sync loop and the commands share.
@@ -362,7 +381,8 @@ mod tests {
             attachments: Vec::new(),
             reactions: Vec::new(),
             replies: (0..replies)
-                .map(|r| message(100_000 + r, "reply", 0))
+                // Replies as old as their root, so threads are not the newest.
+                .map(|r| Message { ts_ms: id as i64, ..message(100_000 + r, "reply", 0) })
                 .collect(),
         }
     }
@@ -390,5 +410,20 @@ mod tests {
         assert!(shown.iter().all(|m| m.replies.len() <= REPLIES));
         assert!(serde_json::to_vec(&shown).unwrap().len() <= BYTES);
         assert_eq!(shown.last().unwrap().id, "$399", "the newest stay");
+    }
+
+    #[test]
+    fn a_new_reply_keeps_an_old_thread() {
+        let mut messages: Vec<Message> = (0..300).map(|i| message(i, "hi", 0)).collect();
+        let mut reply = message(5_000, "new reply", 0);
+        reply.ts_ms = 10_000;
+        messages[0].replies.push(reply);
+        let shown = bounded(messages);
+        assert_eq!(
+            shown[0].id, "$0",
+            "the old thread with a new reply stays, first in order"
+        );
+        assert_eq!(shown[0].replies.len(), 1);
+        assert!(shown.windows(2).all(|w| w[0].ts_ms <= w[1].ts_ms));
     }
 }

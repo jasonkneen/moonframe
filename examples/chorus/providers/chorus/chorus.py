@@ -398,6 +398,12 @@ class Runtime:
         if self.plugins.handle(self, msg, sender):
             return
 
+        if cmd == "member_query":
+            # What the people picker or an @mention searches: listed first,
+            # before the snapshot's member cap.
+            self.store["member_query"] = str(msg.get("query") or "")[:64]
+            return
+
         if cmd == "close_modal":
             self.active_modal = None
             return
