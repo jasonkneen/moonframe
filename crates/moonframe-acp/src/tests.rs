@@ -653,6 +653,80 @@ fn run_ids_never_repeat_and_can_name_a_mark() {
     );
 }
 
+#[test]
+fn restoring_many_heavy_runs_stays_within_the_hosts_publish_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("runs.json");
+    let tools: Vec<Value> = (0..100)
+        .map(|n| {
+            json!({
+                "id": format!("t{n}"),
+                "title": format!("Read file {n}"),
+                "kind": "read",
+                "status": "completed",
+                "ms": 5,
+            })
+        })
+        .collect();
+    let saved_runs: Vec<Value> = (0..MAX_RUNS)
+        .map(|n| {
+            json!({
+                "id": format!("run-{n}"),
+                "owner": "feedback",
+                "agent": "claude",
+                "text": format!("Request {n}"),
+                "status": "done",
+                "started": 1700 + n as u64,
+                "finished": 1710 + n as u64,
+                "message": format!("Done {n}"),
+                "tool_count": tools.len(),
+                "tools": tools[tools.len() - 12..],
+                "parts": [
+                    { "kind": "text", "text": "Checking." },
+                    { "kind": "tools", "tools": tools },
+                    { "kind": "text", "text": format!("Done {n}") },
+                ],
+                "plan": [],
+            })
+        })
+        .collect();
+    let saved = json!({ "runs": saved_runs });
+    assert!(fit::values(&saved) > moonframe_providers::MAX_ENTRIES);
+    std::fs::write(&store, saved.to_string()).unwrap();
+
+    let settings = json!({
+        "starters": ["feedback"],
+        "cwd": dir.path(),
+        "store": store,
+    });
+    let events: Arc<Mutex<Vec<Event>>> = Arc::default();
+    let sink = Arc::clone(&events);
+    let host = Handle::new(
+        "acp",
+        dir.path(),
+        from_json(&settings).unwrap(),
+        Arc::new(move |event| sink.lock().unwrap().push(event)),
+    );
+    let mut acp = Acp::default();
+    acp.start(&host).unwrap();
+
+    let events = events.lock().unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Event::Failed { .. })),
+        "publish should stay under the host limit, got: {events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::Published { .. } | Event::Newest { .. }))
+    );
+    let published = acp.last.as_ref().unwrap();
+    assert!(from_json(published).is_ok());
+    assert_eq!(published["runs"].as_array().unwrap().len(), MAX_RUNS);
+}
+
 #[cfg(unix)]
 mod app;
 mod bench;
