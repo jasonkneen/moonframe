@@ -52,6 +52,8 @@ mod drop_corner;
 #[cfg(all(test, unix, feature = "markdown"))]
 mod e2e;
 mod embed;
+#[cfg(feature = "profiler")]
+mod frame_log;
 mod front_selection;
 mod gallery;
 pub mod gestures;

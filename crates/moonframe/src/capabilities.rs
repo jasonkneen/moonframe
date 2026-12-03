@@ -52,6 +52,7 @@ fn compiled() -> std::collections::BTreeMap<String, bool> {
         "pi",
         "planner",
         "procs",
+        "profiler",
         "projects",
         "prose",
         "restart",

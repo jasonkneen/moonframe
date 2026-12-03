@@ -10,6 +10,8 @@ impl Render for MoonframeApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "capture")]
         crate::capture::schedule(window, cx);
+        #[cfg(feature = "profiler")]
+        crate::frame_log::schedule(window, cx);
         let started = std::time::Instant::now();
         let gallery_open = self.gallery.is_some_and(|gallery| {
             cx.windows()

@@ -1,0 +1,9 @@
+[app]
+# Switching between ten tabs of live terminals, timed frame by frame: a
+# driver provider picks the tab, busy shells keep printing, and the app
+# logs GPUI's frame statistics for `scripts/tabbench.py` to read. Run it
+# with `just tabbench`, which builds the app with the `profiler` feature.
+keep     = []
+name     = "tabbench"
+requires = []
+title    = "Tabbench"

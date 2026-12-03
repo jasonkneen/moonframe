@@ -803,6 +803,8 @@ pub(crate) fn main(mut launch: Moonframe) -> ExitCode {
             show: !panel,
             ..framed(chrome)
         };
+        #[cfg(feature = "profiler")]
+        let options = crate::frame_log::window_options(options);
         let opened = cx.open_window(options, |window, cx| {
             if panel {
                 crate::panel::attach(window, cx);

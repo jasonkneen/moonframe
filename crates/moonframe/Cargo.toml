@@ -174,6 +174,10 @@ procs = ["dep:moonframe-procs"]
 # starter turns it on.
 projects = ["dep:moonframe-projects"]
 prose    = []
+# GPUI's frame statistics, and `MOONFRAME_FRAME_LOG=/abs/file.jsonl` to log
+# them once a second for benchmarks (`just tabbench`). Off by default, also
+# in the starter: it times every frame.
+profiler = ["dep:hdrhistogram", "gpui-kit/profiler"]
 # `app:restart`, and `restart = "on-failure"` for process providers. Off by
 # default; the starter turns it on.
 restart = ["moonframe-providers/restart"]
@@ -263,6 +267,7 @@ gpui-capture                  = { default-features = false, features = ["test-su
 gpui-kit.workspace            = true
 gpui-maps                     = { features = ["sprite_http_fetch"], optional = true, workspace = true }
 gpui-platform-capture         = { default-features = false, features = ["test-support"], optional = true, package = "gpui-pre-platform", version = "=0.3.12" }
+hdrhistogram                  = { default-features = false, optional = true, version = "7" }
 image                         = { optional = true, workspace = true }
 imagesize.workspace           = true
 keepawake                     = { optional = true, workspace = true }

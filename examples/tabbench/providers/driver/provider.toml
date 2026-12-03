@@ -1,0 +1,7 @@
+# Picks the tab to show, on a schedule, and gives the shells their work: a
+# process because it runs `hc` (or `tmux`) to type into the bench's own
+# terminals, which no sandbox reaches. It never touches another app's.
+command = ["python3", "-B", "driver.py"]
+kind    = "process"
+publish = "latest"
+start   = "always"
