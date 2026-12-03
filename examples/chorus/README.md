@@ -103,6 +103,55 @@ Tests: `python3 -B providers/chorus/test_plugins.py` (Chorus's side),
 `python3 -B providers/chorus-zulip/test_zulip.py`, and
 `cargo test --manifest-path matrix/Cargo.toml`.
 
+## Connecting to IRC
+
+Chorus also speaks IRC, to any network, with a pure-stdlib client:
+
+- **From the UI:** **File → Connect to IRC…** (or the backend pill in the title
+  bar). Pick a network (Libera.Chat, IRCnet, OFTC, EFnet, QuakeNet, Undernet,
+  DALnet, Rizon) or type any `host:port`, a nickname, and channels to join.
+- **Via environment variables (auto-connect on launch):**
+  ```sh
+  CHORUS_IRC_SERVER="irc.libera.chat:6697" \
+  CHORUS_IRC_NICK="fabien" \
+  CHORUS_IRC_CHANNELS="#moonframe" \
+  moonframe --profile chorus
+  ```
+  (`CHORUS_IRC_TLS=0` for a plain-text port; `CHORUS_IRC_ACCOUNT` and
+  `CHORUS_IRC_PASSWORD` to sign in.)
+
+Channels, private messages, and the server log become Chorus channels and DMs.
+The client negotiates IRCv3 (`server-time`, `echo-message`, `message-tags`
+for typing and reactions, `multi-prefix`, `away-notify`, SASL PLAIN) where
+the server offers it and works without it on servers that have no CAP at all
+(IRCnet's ircd 2.11, ircu on Undernet and QuakeNet, bahamut on DALnet). It
+answers PING cookies, retries taken nicks, honours each network's case
+mapping and PREFIX ranks, splits long messages under the 512-byte line limit,
+paces what it sends, and reconnects and rejoins after a drop. Accounts sign in
+with SASL only: on a network without SASL the password is not sent at all
+(an automatic `NickServ IDENTIFY` would hand it to whoever holds that nick,
+and IRCnet has no services), and Chorus says so. The composer takes `/join`,
+`/part`, `/me`, `/msg`, `/query`, `/nick`, `/topic`, `/whois`, `/away`,
+`/list`, and `/quote`; any other `/command` goes to the server as typed. The
+network, nickname, account name, and channels are saved in
+`~/.local/share/moonframe/chorus/irc.json` (mode `0600`); the password never is.
+
+## Tests
+
+```sh
+cd providers/chorus
+python3 -B test_campfire.py
+python3 -B test_plugins.py                   # plugged-in backends (BACKENDS.md)
+python3 -B test_irc.py                       # mock servers, one suite per network
+CHORUS_IRC_LIVE=1 python3 -B test_irc_live.py  # the real networks, opt in
+```
+
+`test_irc.py` runs the same suite against a mock server that reproduces each
+network's server software (`mock_irc_server.py`). `test_irc_live.py` signs two
+throwaway nicks in to each real network, meets in a fresh random channel,
+exchanges a channel and a private message, and quits; set `CHORUS_IRC_LIVE`
+to a comma list such as `ircnet,libera` to pick networks.
+
 ## Swapping in another chat backend
 
 All Luau UI mods read `app.chorus` and send commands to `provider:chorus`.

@@ -27,9 +27,10 @@ return mod<<State>> {
 	view = function(_, app)
 		local chorus = app.chorus
 		local is_campfire = chorus ~= nil and chorus.backend == "campfire"
-		-- Any real server: Campfire, or a backend plugged in (BACKENDS.md).
-		local is_plugin = chorus ~= nil and chorus.backend ~= "demo" and not is_campfire
-		local active = chorus ~= nil and (chorus.demo_mode ~= false or is_campfire or is_plugin)
+		local is_irc = chorus ~= nil and chorus.backend == "irc"
+		-- A backend plugged in (BACKENDS.md): any other real server.
+		local is_plugin = chorus ~= nil and chorus.backend ~= "demo" and not is_campfire and not is_irc
+		local active = chorus ~= nil and (chorus.demo_mode ~= false or is_campfire or is_irc or is_plugin)
 		if not active or not chorus then
 			return ui.row { width = 0 }
 		end
@@ -100,12 +101,12 @@ return mod<<State>> {
 				selected = if view == "feed" or view == "stage" then chorus.workspace_id else nil,
 				event = "select_workspace",
 				folder_event = "toggle_folder",
-				add = if is_plugin
-					then { choose_backend = true }
+				add = if is_irc then { cmd = "open_modal", modal = "irc" }
+					elseif is_plugin then { choose_backend = true }
 					elseif is_campfire then { cmd = "open_modal", modal = "campfire" }
 					else { cmd = "add_workspace" },
-				add_tooltip = if is_plugin
-					then "Connect another chat server"
+				add_tooltip = if is_irc then "Switch IRC network"
+					elseif is_plugin then "Connect another chat server"
 					elseif is_campfire then "Switch or reconnect ONCE Campfire server"
 					else "Create a demo workspace",
 				fill = true,

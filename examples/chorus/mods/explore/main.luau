@@ -188,7 +188,8 @@ return mod<<State>> {
 
 		-- Global Search view
 		local s = chorus.search or { query = "", tokens = {}, sort = "newest", results = {}, total = 0 }
-		-- Search filters come from the server's channels, not the demo's.
+		-- Live backends (Campfire, IRC, plugged-in servers) filter by their real
+		-- channels instead of the demo's.
 		local is_campfire = chorus.backend ~= "demo"
 		local active_tokens: { [string]: boolean } = {}
 		for _, tok in s.tokens or {} do

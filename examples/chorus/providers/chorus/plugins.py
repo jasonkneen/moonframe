@@ -20,6 +20,8 @@ OUTBOX_LIMIT = 64
 # The mod that relays for the backends; only it may speak for them.
 RELAY = "backends"
 RELAY_ONLY = ("backend_event", "outbox_ack", "backend_signing_in", "backend_disconnect")
+# Backends built into the chorus provider; no plugged-in one takes their ids.
+BUILT_IN = ("demo", "campfire", "irc")
 
 
 class Plugins:
@@ -41,6 +43,8 @@ class Plugins:
 
     def remember(self, backend_id):
         """The backend to sign in to again at the next launch, or None."""
+        if backend_id == self.resume:
+            return
         self.resume = backend_id
         try:
             os.makedirs(os.path.dirname(self.resume_file), exist_ok=True)
@@ -51,7 +55,7 @@ class Plugins:
 
     def get(self, backend_id):
         backend_id = str(backend_id or "")
-        if not backend_id or backend_id in ("demo", "campfire"):
+        if not backend_id or backend_id in BUILT_IN:
             return None
         if backend_id not in self.backends:
             self.backends[backend_id] = PluginBackend(backend_id, self.queue)
@@ -119,6 +123,8 @@ class Plugins:
                 backend.just_connected = False
                 if rt.campfire.connected:
                     rt.campfire.disconnect(clear_saved=False)
+                if rt.active_backend == "irc":
+                    rt.irc.disconnect()
                 rt.clear_pending_replies()
                 rt.active_backend = backend.id
                 self.remember(backend.id)
@@ -156,7 +162,8 @@ class Plugins:
         if cmd == "outbox_ack":
             self.ack(msg.get("epoch"), msg.get("seq"))
             return True
-        backend = self.get(msg.get("backend"))
+        # Only a backend's own events make it known; commands name known ones.
+        backend = self.known(msg.get("backend"))
         if backend is None:
             return False
         if cmd == "backend_signing_in":
@@ -173,6 +180,8 @@ class Plugins:
                 self.leave(rt)
             if rt.campfire.connected:
                 rt.campfire.disconnect(clear_saved=False)
+            if rt.active_backend == "irc":
+                rt.irc.disconnect()
             if backend.connected:
                 rt.active_backend = backend.id
                 self.remember(backend.id)

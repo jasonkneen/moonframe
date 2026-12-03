@@ -3,10 +3,10 @@
 
 Reads JSON-line commands (`{"from": ..., "message": ...}`) from stdin and
 publishes the full normalized workspace snapshot to stdout whenever state
-changes. Ships with an instant scripted Demo Mode (`seed.py`) and a live
-adapter for stock `basecamp/once-campfire` servers (`campfire_backend.py`);
-other servers (Matrix, Zulip...) plug in as `chorus-<id>` providers
-(`plugins.py`, ../../BACKENDS.md).
+changes. Ships with an instant scripted Demo Mode (`seed.py`), a live adapter
+for stock `basecamp/once-campfire` servers (`campfire_backend.py`), and an IRC
+client for any IRC network (`irc_backend.py`); other servers (Matrix,
+Zulip...) plug in as `chorus-<id>` providers (`plugins.py`, ../../BACKENDS.md).
 """
 
 import fcntl
@@ -19,6 +19,7 @@ import time
 
 from campfire_backend import CampfireBackend
 from commands import handle, next_id, now_label
+from irc_backend import IrcBackend
 from plugins import Plugins
 from seed import make_seed
 from snapshot import find_message, member_of, out
@@ -29,6 +30,7 @@ _profile = re.sub(rb"[^A-Za-z0-9_-]", b"-", os.environb.get(b"MOONFRAME_PROFILE"
 DATA = (_xdg if _xdg.startswith("/") else HOME + "/.local/share") + "/moonframe/" + _profile.decode()
 FILE = DATA + "/state.json"
 CAMPFIRE_FILE = DATA + "/campfire.json"
+IRC_FILE = DATA + "/irc.json"
 RESUME_FILE = DATA + "/backend.json"
 
 SCRIPTED_REPLIES = [
@@ -61,7 +63,7 @@ def _make_wake_pipe():
 
 
 class Runtime:
-    def __init__(self, state_file=FILE, campfire_file=CAMPFIRE_FILE, resume_file=RESUME_FILE):
+    def __init__(self, state_file=FILE, campfire_file=CAMPFIRE_FILE, irc_file=IRC_FILE, resume_file=RESUME_FILE):
         self.state_file = state_file
         self.campfire_file = campfire_file
         self.wake_r, self.wake_w = _make_wake_pipe()
@@ -69,6 +71,7 @@ class Runtime:
         self.active_backend = "demo"
         self.active_modal = None
         self.campfire = CampfireBackend(campfire_file, on_wake=self.wake)
+        self.irc = IrcBackend(irc_file, on_wake=self.wake)
         self.plugins = Plugins(resume_file)
         self.pending_replies = []
         self.toast_until = 0.0
@@ -81,6 +84,8 @@ class Runtime:
     def store(self):
         if self.active_backend == "campfire":
             return self.campfire.store
+        if self.active_backend == "irc":
+            return self.irc.store
         plugin = self.plugins.known(self.active_backend)
         if plugin is not None:
             return plugin.store
@@ -101,6 +106,7 @@ class Runtime:
 
     def close(self):
         self.campfire.disconnect(clear_saved=False)
+        self.irc.disconnect()
         for fd in (self.wake_r, self.wake_w):
             try:
                 os.close(fd)
@@ -141,6 +147,64 @@ class Runtime:
             elif err:
                 self.set_toast(f"Campfire auto-connect failed: {err}", "muted")
             return
+
+        irc_server = os.environ.get("CHORUS_IRC_SERVER", "").strip()
+        if irc_server and self.active_backend == "demo":
+            self.connect_irc({
+                "server": irc_server,
+                "port": os.environ.get("CHORUS_IRC_PORT", "").strip() or None,
+                "tls": os.environ.get("CHORUS_IRC_TLS", "1").strip().lower() not in ("0", "false", "no"),
+                "nick": os.environ.get("CHORUS_IRC_NICK", "").strip() or os.environ.get("USER", "chorus"),
+                "realname": os.environ.get("CHORUS_IRC_REALNAME", "").strip(),
+                "account": os.environ.get("CHORUS_IRC_ACCOUNT", "").strip(),
+                "password": os.environ.get("CHORUS_IRC_PASSWORD", ""),
+                "channels": os.environ.get("CHORUS_IRC_CHANNELS", ""),
+            })
+
+    def connect_irc(self, msg):
+        # Fields the form left untouched (absent or null) come from the saved network.
+        saved = self.irc.saved
+
+        def pick(key, fallback):
+            value = msg.get(key)
+            return fallback if value is None else value
+
+        saved_server = f"{saved['host']}:{saved.get('port', 6697)}" if saved.get("host") else ""
+        use_account = msg.get("use_account")
+        account = "" if use_account is False else pick("account", saved.get("account", ""))
+        password = "" if use_account is False else (msg.get("password") or "")
+        ok, err = self.irc.connect(
+            server=pick("server", saved_server),
+            port=msg.get("port") or None,
+            tls=pick("tls", saved.get("tls", True)) is not False,
+            nick=pick("nick", saved.get("nick", "")),
+            realname=pick("realname", saved.get("realname", "")),
+            account=account,
+            password=password,
+            channels=pick("channels", saved.get("channels", [])),
+        )
+        if not ok:
+            self.irc.error = err
+            self.set_toast(f"IRC: {err}", "muted")
+            return
+        self.clear_pending_replies()
+        if self.campfire.connected:
+            self.campfire.disconnect(clear_saved=False)
+        self.plugins.leave(self)
+        self.active_backend = "irc"
+        self.active_modal = None
+        self.set_toast(f"Connecting to {self.irc.config.host}…")
+
+    def _step_irc(self):
+        changed = self.irc.step(self)
+        failure = self.irc.take_failure()
+        if failure:
+            # Never got in: back to Demo Mode with the form open and the reason shown.
+            self.active_backend = "demo"
+            self.active_modal = "irc"
+            self.set_toast(f"IRC: {failure}", "muted")
+            changed = True
+        return changed
 
     def save(self):
         if self.active_backend != "demo":
@@ -207,6 +271,8 @@ class Runtime:
             return True
         if self.campfire.connected or self.campfire.has_pending_work():
             return True
+        if self.irc.connected or self.irc.status == "reconnecting":
+            return True
         if self.plugins.pending() or self.plugins.known(self.active_backend) is not None:
             return True
         h = self.demo_store.get("huddle")
@@ -223,6 +289,10 @@ class Runtime:
 
         if self.campfire.connected:
             if self.campfire.step():
+                changed = True
+
+        if self.irc.connected or self.irc.status == "reconnecting":
+            if self._step_irc():
                 changed = True
 
         if self.plugins.step(self):
@@ -317,10 +387,12 @@ class Runtime:
 
         if cmd == "open_modal":
             target_modal = msg.get("modal")
-            if target_modal in ("campfire", "new-room"):
+            if target_modal in ("campfire", "new-room", "irc"):
                 self.active_modal = target_modal
                 if target_modal == "campfire":
                     self.campfire.error = None
+                if target_modal == "irc":
+                    self.irc.error = None
             return
 
         if self.plugins.handle(self, msg, sender):
@@ -341,6 +413,7 @@ class Runtime:
             )
             if ok:
                 self.clear_pending_replies()
+                self.irc.disconnect()
                 self.active_backend = "campfire"
                 self.active_modal = None
                 self.set_toast(f"Connected to ONCE Campfire ({self.campfire._server_name()})")
@@ -356,9 +429,33 @@ class Runtime:
             self.set_toast("Disconnected from ONCE Campfire — back in Demo Mode", "muted")
             return
 
+        if cmd == "connect_irc":
+            self.connect_irc(msg)
+            return
+
+        if cmd == "disconnect_irc":
+            self.irc.disconnect(forget=bool(msg.get("forget")))
+            self.active_backend = "demo"
+            self.demo_store["demo_mode"] = True
+            self.set_toast(f"Disconnected from {self.irc.server_label()} — back in Demo Mode", "muted")
+            return
+
         if cmd == "switch_backend":
             target = msg.get("backend")
+            if target == "irc":
+                if self.irc.connected or self.irc.status == "reconnecting":
+                    if self.campfire.connected:
+                        self.campfire.disconnect(clear_saved=False)
+                    self.plugins.leave(self)
+                    self.active_backend = "irc"
+                elif self.irc.saved.get("account"):
+                    # Passwords are never saved: ask for it again.
+                    self.active_modal = "irc"
+                elif self.irc.saved.get("host"):
+                    self.connect_irc({**self.irc.saved, "server": self.irc.saved["host"]})
+                return
             if target == "demo":
+                self.irc.disconnect()
                 if self.campfire.connected:
                     self.campfire.disconnect(clear_saved=False)
                 self.plugins.leave(self)
@@ -369,11 +466,13 @@ class Runtime:
             if target == "campfire":
                 self.plugins.leave(self)
                 if self.campfire.connected:
+                    self.irc.disconnect()
                     self.active_backend = "campfire"
                     self.set_toast(f"Switched to ONCE Campfire ({self.campfire._server_name()})")
                 elif self.campfire.status_dict().get("has_saved_session"):
                     ok, err = self.campfire.reconnect_saved()
                     if ok:
+                        self.irc.disconnect()
                         self.active_backend = "campfire"
                         self.set_toast(f"Reconnected to ONCE Campfire ({self.campfire._server_name()})")
                     else:
@@ -383,14 +482,17 @@ class Runtime:
         if cmd == "set_demo_mode" and msg.get("enabled"):
             if self.campfire.connected:
                 self.campfire.disconnect(clear_saved=False)
+            self.irc.disconnect()
             self.plugins.leave(self)
             self.active_backend = "demo"
 
-        if cmd == "create_channel" and self.active_backend == "campfire":
+        if cmd == "create_channel" and self.active_backend in ("campfire", "irc"):
             self.active_modal = None
 
         if self.active_backend == "campfire":
             self.campfire.handle_command(msg, self)
+        elif self.active_backend == "irc":
+            self.irc.handle_command(msg, self)
         elif self.plugins.known(self.active_backend) is not None:
             if cmd == "create_channel":
                 self.active_modal = None
@@ -417,6 +519,9 @@ class Runtime:
             outbox=self.plugins.outbox(),
         )
         snap["modal"] = self.active_modal
+        snap["irc"] = self.irc.status_dict()
+        if self.active_backend == "irc":
+            self.irc.snapshot_extras(snap)
         return snap
 
 
@@ -439,7 +544,13 @@ def main():
                 last = line
             wait = (
                 0.25
-                if (rt.pending_replies or rt.has_typing() or rt.campfire.has_pending_work() or rt.plugins.pending())
+                if (
+                    rt.pending_replies
+                    or rt.has_typing()
+                    or rt.campfire.has_pending_work()
+                    or rt.irc.has_pending_work()
+                    or rt.plugins.pending()
+                )
                 else (1.0 if rt.has_active_timer() else 30.0)
             )
             ready, _, _ = select.select([stdin, rt.wake_r], [], [], wait)

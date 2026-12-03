@@ -38,6 +38,17 @@ local COMMANDS = {
 	{ id = "huddle", name = "huddle", detail = "Join Design Lounge voice huddle", icon = "headphones" },
 }
 
+local IRC_COMMANDS = {
+	{ id = "join", name = "join", detail = "Join a channel: /join #name", icon = "hash", insert = "/join #" },
+	{ id = "me", name = "me", detail = "Send an action: /me waves", icon = "sparkles", insert = "/me " },
+	{ id = "msg", name = "msg", detail = "Private message: /msg nick text", icon = "message-square", insert = "/msg " },
+	{ id = "nick", name = "nick", detail = "Change your nickname", icon = "user", insert = "/nick " },
+	{ id = "part", name = "part", detail = "Leave this channel", icon = "log-out", insert = "/part" },
+	{ id = "topic", name = "topic", detail = "Set this channel's topic", icon = "pencil", insert = "/topic " },
+	{ id = "whois", name = "whois", detail = "Look someone up", icon = "info", insert = "/whois " },
+	{ id = "quote", name = "quote", detail = "Send a raw IRC line", icon = "terminal", insert = "/quote " },
+}
+
 local SAMPLE_ATTACHMENTS = {
 	{ id = "att-1", name = "tokens-v2.json", detail = "JSON · 34 KB" },
 	{ id = "att-2", name = "launch-checklist.md", detail = "Markdown · 12 KB" },
@@ -67,6 +78,24 @@ type State = {
 	lightbox_index: number?,
 	lightbox_pic: number?,
 }
+
+-- Element ids allow 1..64 of letters, digits, `-` and `_`; `chat-composer`
+-- appends `-emoji-search` (13 chars), so cap the prefix at 51.
+local function composer_id(cid: string): string
+	local safe = string.gsub(cid, "[^%w%-]", function(c: string): string
+		return string.format("_%02x", string.byte(c))
+	end)
+	local full = `chorus-composer-{safe}`
+	if #full <= 51 then
+		return full
+	end
+	local hash = 5381
+	for i = 1, #cid do
+		hash = (hash * 33 + string.byte(cid, i)) % 4294967296
+	end
+	local tag = string.format("-%08x", hash)
+	return string.sub(full, 1, 51 - #tag) .. tag
+end
 
 local function send_provider(payload: any): { { to: string, msg: any } }
 	return { { to = "provider:chorus", msg = payload } }
@@ -260,8 +289,10 @@ return mod<<State>> {
 		local huddle_on = chorus.huddle and chorus.huddle.connected == true
 		local self_id = if chorus.self and chorus.self.id then chorus.self.id else "alex"
 		local caps = chorus.capabilities or {}
-		-- A real server (Campfire, Matrix) has no demo slash commands or sample files.
-		local is_campfire = chorus.backend ~= "demo"
+		-- A real server (Campfire, a plugged-in backend) has no demo slash commands
+		-- or sample files; IRC has its own commands.
+		local is_irc = chorus.backend == "irc"
+		local is_campfire = chorus.backend ~= "demo" and not is_irc
 
 		-- Header member avatars preview
 		local header_members: { any } = {}
@@ -509,8 +540,10 @@ return mod<<State>> {
 					bookmarked = item.bookmarked == true,
 					pin = if caps.pins ~= false then { cmd = "toggle_pin", channel_id = cid, message_id = mid } else nil,
 					pinned = item.pinned ~= nil and item.pinned ~= false,
-					edit = if item.author_id == self_id then { start_edit = mid, text = item.body } else nil,
-					delete = if item.author_id == self_id then { cmd = "delete_message", channel_id = cid, message_id = mid } else nil,
+					edit = if item.author_id == self_id and caps.edit ~= false then { start_edit = mid, text = item.body } else nil,
+					delete = if item.author_id == self_id and caps.edit ~= false
+						then { cmd = "delete_message", channel_id = cid, message_id = mid }
+						else nil,
 				}
 
 				local row_props: { [any]: any } = {
@@ -583,10 +616,12 @@ return mod<<State>> {
 		end
 
 		local composer = chat_composer {
-			id = `chorus-composer-{cid}`,
+			id = composer_id(cid),
 			value = state.draft,
 			caret = state.caret,
-			placeholder = if ch.is_dm then `Message {ch.name}…` else `Message #{ch.name}… (try @maya, #design, :rocket, /poll)`,
+			placeholder = if ch.is_dm then `Message {ch.name}…`
+				elseif is_irc then `Message #{ch.name}… (try /me, /join #channel, /msg nick)`
+				else `Message #{ch.name}… (try @maya, #design, :rocket, /poll)`,
 			change = "draft",
 			select = "select",
 			submit = "send-message",
@@ -597,13 +632,13 @@ return mod<<State>> {
 			broadcasts = true,
 			channels = ac_channels,
 			emoji = SHORTCODES,
-			commands = if is_campfire then nil else COMMANDS,
+			commands = if is_irc then IRC_COMMANDS elseif is_campfire then nil else COMMANDS,
 			highlighted = state.highlighted,
 			event = "ac_pick",
 			dismiss = "dismiss-ac",
 			dismissed = state.ac_dismissed,
 			attachments = att_props,
-			attach = if is_campfire then nil else "attach-sample",
+			attach = if is_campfire or is_irc then nil else "attach-sample",
 			mention = "insert-at",
 			emoji_open = state.emoji_open,
 			toggle_emoji = "toggle-emoji",
@@ -616,8 +651,8 @@ return mod<<State>> {
 				else nil,
 			max_length = if #state.draft > 1200 then 2000 else nil,
 			show_count = #state.draft > 1200,
-			hint = if chorus.backend == "campfire"
-				then "Enter to send · Shift+Enter newline · Connected to ONCE Campfire"
+			hint = if is_irc then `Enter to send · /join, /me, /msg, /nick · Connected to {(chorus.irc or {}).network or "IRC"}`
+				elseif chorus.backend == "campfire" then "Enter to send · Shift+Enter newline · Connected to ONCE Campfire"
 				elseif is_campfire then `Enter to send · Shift+Enter newline · Connected to {chorus.workspace and chorus.workspace.name or "the server"}`
 				else "Enter to send · Shift+Enter newline · Try /poll or Demo Mode ↗",
 		}

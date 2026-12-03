@@ -221,6 +221,12 @@ class TestPluginRuntime(unittest.TestCase):
         self.rt.receive(json.dumps({"from": "backends", "message": forged}).encode())
         self.assertIn("forged", [m["body"] for m in self.rt.snapshot()["messages"]])
 
+    def test_built_in_backends_are_not_taken_for_plugins(self):
+        self.rt.handle_message({"cmd": "switch_backend", "backend": "irc"}, "shell")
+        self.rt.handle_message({"cmd": "backend_event", "backend": "irc", "event": dict(HELLO, id="irc")}, "backends")
+        self.assertIsNone(self.rt.plugins.known("irc"))
+        self.assertEqual(self.rt.snapshot()["backends"], [])
+
     def test_a_dropped_session_falls_back_to_demo(self):
         self.sign_in()
         self.event({"ev": "status", "state": "logged_out", "error": "token revoked"})
