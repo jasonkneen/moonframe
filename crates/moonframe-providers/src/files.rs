@@ -148,7 +148,9 @@ fn open_exactly(real: &Path, folder: bool) -> std::io::Result<fs::File> {
         let flags = match (last, folder) {
             (false, _) => search | OFlags::NOFOLLOW,
             (true, true) => OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-            (true, false) => OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            // Non-blocking, so a named pipe never holds the open: what was
+            // opened is then refused unless it is a regular file.
+            (true, false) => OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
         };
         at = openat(&at, *name, flags, Mode::empty())?;
     }
@@ -158,6 +160,17 @@ fn open_exactly(real: &Path, folder: bool) -> std::io::Result<fs::File> {
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
         )?;
+    }
+    if !folder {
+        let kind = rustix::fs::FileType::from_raw_mode(rustix::fs::fstat(&at)?.st_mode);
+        if kind != rustix::fs::FileType::RegularFile {
+            return Err(std::io::Error::other(format!(
+                "{} is not a file",
+                real.display()
+            )));
+        }
+        // Reads of a regular file wait for the disk as usual.
+        rustix::fs::fcntl_setfl(&at, OFlags::empty())?;
     }
     Ok(fs::File::from(at))
 }
@@ -358,5 +371,21 @@ mod tests {
             let error = call(&mut files, method, json!({ "path": picked })).unwrap_err();
             assert!(error.contains("macOS and Linux only"), "{method}: {error}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_is_refused_rather_than_waited_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join("notes.txt");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        if !made.is_ok_and(|status| status.success()) {
+            return;
+        }
+        let real = pipe.canonicalize().unwrap();
+        let started = std::time::Instant::now();
+        let error = open_exactly(&real, false).unwrap_err();
+        assert!(error.to_string().contains("is not a file"), "{error}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 }
