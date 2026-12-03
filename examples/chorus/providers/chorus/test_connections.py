@@ -272,6 +272,40 @@ class TestConnections(unittest.TestCase):
         self.assertEqual(self.rt.active_backend, "irc")
         self.assertFalse(self.rt.plugins.known("acme").connected)
 
+    def test_saved_networks_reopen_beside_a_configured_campfire(self):
+        os.makedirs(os.path.join(self.tmp.name, "irc"), exist_ok=True)
+        with open(os.path.join(self.tmp.name, "irc", self.ircnet_id + ".json"), "w", encoding="utf-8") as fh:
+            json.dump({"host": "localhost", "port": self.ircnet.port, "tls": False, "nick": "fabien", "channels": ["#linux.fr"]}, fh)
+        self.rt.close()
+        old = os.environ.get("CHORUS_CAMPFIRE_URL")
+        os.environ["CHORUS_CAMPFIRE_URL"] = "http://127.0.0.1:1"  # fails to connect: still restore IRC
+        try:
+            self.rt = self.runtime()
+        finally:
+            if old is None:
+                os.environ.pop("CHORUS_CAMPFIRE_URL", None)
+            else:
+                os.environ["CHORUS_CAMPFIRE_URL"] = old
+        self.assertIn(self.ircnet_id, self.rt.ircs.nets)
+
+    def test_a_plugin_inbox_row_opens_its_conversation(self):
+        from test_plugins import HELLO, ME, ROOMS
+
+        def event(ev):
+            self.rt.handle_message({"cmd": "backend_event", "backend": "acme", "event": ev}, "backends")
+        event(dict(HELLO))
+        self.rt.handle_message({"cmd": "backend_signing_in", "backend": "acme"}, "backends")
+        event({"ev": "status", "state": "live", "user_id": ME, "server": "https://example.org"})
+        event({"ev": "rooms", "rooms": ROOMS})
+        self.rt.step()
+        row = next(r for r in self.rt.snapshot()["inbox"] if r["connection"] == "acme")
+        self.rt.handle_message({"cmd": "open_inbox"})
+        self.rt.handle_message({"cmd": "inbox_open", "connection": "acme", "channel_id": row["channel_id"]})
+        snap = self.rt.snapshot()
+        self.assertEqual(snap["backend"], "acme")
+        self.assertEqual(snap["channel_id"], row["channel_id"])
+        self.assertEqual(snap["channel"]["name"], row["name"])
+
     def test_inbox_badge_counts_beyond_the_rows_shown(self):
         self.both()
         self.libera.state.bot_line("maya", "PRIVMSG fabien :one")

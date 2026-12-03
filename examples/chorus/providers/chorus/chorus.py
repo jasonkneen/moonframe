@@ -156,15 +156,16 @@ class Runtime:
                 self.set_toast(f"Connected to ONCE Campfire ({self.campfire._server_name()})")
             elif err:
                 self.set_toast(f"Campfire auto-connect failed: {err}", "muted")
-            return
 
-        # Networks used last time come back on their own, except those that sign in:
-        # their password is never saved, so they wait for the dialog.
+        # Networks used last time come back on their own beside Campfire, except those
+        # that sign in: their password is never saved, so they wait for the dialog.
+        # One takes the screen only when nothing else would show (Demo paused, no Campfire).
+        idle = self.active_backend == "demo" and not self.demo_store.get("demo_mode", True)
         for saved in self.ircs.saved_networks():
             if saved.get("account"):
                 continue
             server = f"{saved['host']}:{saved.get('port', 6697)}"
-            self.connect_irc({**saved, "server": server}, quiet=True, show=not self.demo_store.get("demo_mode", True))
+            self.connect_irc({**saved, "server": server}, quiet=True, show=idle)
 
         irc_server = os.environ.get("CHORUS_IRC_SERVER", "").strip()
         if irc_server:

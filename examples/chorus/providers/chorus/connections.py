@@ -98,6 +98,8 @@ def handle(rt, msg):
             rt.ircs.active_id = conn
         elif conn == "demo":
             _show_demo(rt)
+        elif rt.plugins.known(conn) is not None and rt.plugins.known(conn).connected:
+            rt.active_backend = conn  # the signed-in plug-in: already the one on screen
         else:
             return True
         rt.ircs.fresh = False
