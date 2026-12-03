@@ -19,6 +19,7 @@ import time
 from campfire_backend import CampfireBackend
 import connections
 from commands import handle, next_id, now_label
+from irc_backend import parse_server
 from irc_networks import IrcNetworks
 from seed import make_seed
 from snapshot import find_message, member_of, out
@@ -184,7 +185,7 @@ class Runtime:
         account = "" if use_account is False else pick("account", saved.get("account", ""))
         password = "" if use_account is False else (msg.get("password") or "")
         previous = (self.active_backend, self.ircs.active_id)
-        ok, err, be = self.ircs.connect({
+        attempt = {
             "server": pick("server", saved_server),
             "port": msg.get("port") or None,
             "tls": pick("tls", saved.get("tls", True)) is not False,
@@ -193,9 +194,13 @@ class Runtime:
             "account": account,
             "password": password,
             "channels": pick("channels", saved.get("channels", [])),
-        })
+        }
+        ok, err, be = self.ircs.connect(attempt)
         if not ok:
             if not quiet:
+                host, port, tls = parse_server(attempt["server"], tls=attempt["tls"], port=attempt["port"])
+                kept = {k: v for k, v in attempt.items() if k not in ("server", "password")}
+                self.ircs.ask_again({**kept, "host": host, "port": port, "tls": tls}, err)
                 self.set_toast(f"IRC: {err}", "muted")
             return
         be.quiet = quiet
@@ -215,6 +220,8 @@ class Runtime:
             if self.active_backend == "irc":
                 connections.fall_back(self)
             if not getattr(be, "quiet", False):
+                # Reopen the form on the attempt that failed, not on whatever is on screen.
+                self.ircs.ask_again(be.settings() if be.config else {}, reason)
                 self.active_modal = "irc"
             self.set_toast(f"IRC: {reason}", "muted")
         return changed
@@ -298,6 +305,7 @@ class Runtime:
             self.toast_until = 0.0
             changed = True
 
+        self.campfire.visible = self.active_backend == "campfire"
         if self.campfire.connected:
             if self.campfire.step():
                 changed = True
@@ -399,13 +407,14 @@ class Runtime:
                 if target_modal == "campfire":
                     self.campfire.error = None
                 if target_modal == "irc":
+                    self.ircs.close_form()
                     self.ircs.fresh = bool(msg.get("fresh"))
-                    self.irc.error = None
+                    self.ircs.form_backend().error = None
             return
 
         if cmd == "close_modal":
             self.active_modal = None
-            self.ircs.fresh = False
+            self.ircs.close_form()
             return
 
         if connections.handle(self, msg):
@@ -449,6 +458,7 @@ class Runtime:
             if target == "campfire":
                 if self.campfire.connected:
                     self.active_backend = "campfire"
+                    connections.mark_shown_read(self)
                     self.set_toast(f"Switched to ONCE Campfire ({self.campfire._server_name()})")
                 elif self.campfire.status_dict().get("has_saved_session"):
                     ok, err = self.campfire.reconnect_saved()
@@ -486,9 +496,11 @@ class Runtime:
     def snapshot(self):
         snap = out(self.store, self.typing_phase, campfire_status=self.campfire.status_dict())
         snap["modal"] = self.active_modal
-        if self.irc is self.ircs.blank:
-            self.ircs.blank.saved = self.ircs.form_defaults()
+        form = self.ircs.form_backend()
+        if form is self.ircs.blank:
+            form.saved = self.ircs.form_defaults()
         snap["irc"] = self.irc.status_dict()
+        snap["irc_form"] = form.status_dict()
         if self.active_backend == "irc":
             self.irc.snapshot_extras(snap)
         inbox = build_inbox(self)

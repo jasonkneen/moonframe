@@ -15,6 +15,7 @@ local function tile(ws: any): any
 		unread = ws.unread,
 		mentions = ws.mentions,
 		tooltip = ws.tooltip or ws.name,
+		context = ws.context,
 	}
 end
 

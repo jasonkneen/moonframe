@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import irc_backend
 from chorus import Runtime
 from irc_backend import parse_server, split_channels
+from irc_networks import network_id
 from irc_client import MAX_OUT_QUEUE, MAX_RX_LINE_BYTES, WANTED_CAPS
 from irc_state import CHANNEL_LIMIT, MEMBER_LIMIT, ensure_member, tracked_channel_count
 from irc_protocol import (
@@ -303,7 +304,7 @@ class IrcNetworkTests(IrcHarness):
             self.assertIn("did not send your password", self.snap()["toast"]["text"])
         self.assertFalse(any("hunter2" in ln for ln in self.state.lines_from_clients if not ln.startswith("AUTHENTICATE")),
                          "the password only ever travels inside SASL")
-        with open(os.path.join(self.tmp.name, "irc", "irc-127-0-0-1.json"), encoding="utf-8") as fh:
+        with open(os.path.join(self.tmp.name, "irc", network_id("127.0.0.1", self.server.port) + ".json"), encoding="utf-8") as fh:
             saved = fh.read()
         self.assertNotIn("hunter2", saved)
 
@@ -316,7 +317,7 @@ class IrcNetworkTests(IrcHarness):
             self.connect(password="wrong")
             expected = "password"
         self.assertTrue(pump(self.rt, lambda: self.rt.active_backend == "demo" and self.rt.active_modal == "irc"))
-        self.assertIn(expected, self.snap()["irc"]["error"])
+        self.assertIn(expected, self.snap()["irc_form"]["error"])
 
     def test_typing_and_reactions_follow_message_tags(self):
         self.connect_and_join()
@@ -361,7 +362,7 @@ class TestIrcRuntime(IrcHarness, unittest.TestCase):
     def test_credentials_never_cross_a_plain_text_link(self):
         self.rt.handle_message({"cmd": "connect_irc", "server": "irc.example.org:6667", "tls": False, "nick": "fabien", "account": "chorus", "password": "hunter2"})
         self.assertEqual(self.rt.active_backend, "demo")
-        self.assertIn("needs TLS", self.snap()["irc"]["error"])
+        self.assertIn("needs TLS", self.snap()["irc_form"]["error"])
 
     def test_unprompted_authenticate_gets_no_password(self):
         self.connect_and_join()
@@ -385,7 +386,7 @@ class TestIrcRuntime(IrcHarness, unittest.TestCase):
     def test_unreachable_server_reports_and_returns_to_demo(self):
         self.rt.handle_message({"cmd": "connect_irc", "server": "127.0.0.1:1", "tls": False, "nick": "fabien"})
         self.assertTrue(pump(self.rt, lambda: self.rt.active_backend == "demo" and self.rt.active_modal == "irc"))
-        self.assertIn("127.0.0.1:1", self.snap()["irc"]["error"])
+        self.assertIn("127.0.0.1:1", self.snap()["irc_form"]["error"])
 
     def test_disabled_account_sign_in_drops_password(self):
         self.connect(use_account=False, account="chorus", password="hunter2")
@@ -431,7 +432,7 @@ class TestIrcRuntime(IrcHarness, unittest.TestCase):
         self.connect_and_join()
         self.rt.handle_message({"cmd": "send_message", "text": "/part"})
         self.assertTrue(pump(self.rt, lambda: not self.rt.irc.store["channels"]["#chorus"]["joined"]))
-        with open(os.path.join(self.tmp.name, "irc.json"), encoding="utf-8") as fh:
+        with open(os.path.join(self.tmp.name, "irc", network_id("127.0.0.1", self.server.port) + ".json"), encoding="utf-8") as fh:
             saved = json.load(fh)
         self.assertEqual(saved["channels"], [])
         self.state.drop_clients()
@@ -451,21 +452,19 @@ class TestIrcRuntime(IrcHarness, unittest.TestCase):
         self.rt.handle_message({"cmd": "send_message", "text": "/join #other"})
         self.assertTrue(pump(self.rt, lambda: self.snap()["channel_id"] == "#other" and "kenji" in self.channel_members()))
 
-    def test_switching_to_campfire_disconnects_irc(self):
+    def test_campfire_and_irc_stay_open_side_by_side(self):
         self.connect_and_join()
         self.rt.campfire.connect = lambda **kw: (setattr(self.rt.campfire, "connected", True) or True, None)
         self.rt.campfire._server_name = lambda: "test"
         self.rt.handle_message({"cmd": "connect_campfire", "url": "https://campfire.example"})
         self.assertEqual(self.rt.active_backend, "campfire")
-        self.assertFalse(self.rt.irc.connected)
-        self.assertEqual(self.rt.irc.status, "offline")
+        self.assertEqual(self.rt.ircs.nets[network_id("127.0.0.1", self.server.port)].status, "online", "connecting Campfire keeps IRC open")
 
-        self.connect_and_join()
-        self.rt.campfire.connected = True
+        self.rt.handle_message({"cmd": "select_workspace", "workspace_id": network_id("127.0.0.1", self.server.port)})
+        self.assertEqual(self.rt.active_backend, "irc")
         self.rt.handle_message({"cmd": "switch_backend", "backend": "campfire"})
         self.assertEqual(self.rt.active_backend, "campfire")
-        self.assertFalse(self.rt.irc.connected)
-        self.assertEqual(self.rt.irc.status, "offline")
+        self.assertTrue(self.rt.ircs.nets[network_id("127.0.0.1", self.server.port)].connected)
 
     def test_hostile_server_cannot_grow_channels_members_or_caps_without_bound(self):
         self.connect_and_join()

@@ -77,6 +77,7 @@ class CampfireBackend:
         self._resync_retry_due = 0.0
         self._viewing_history_room = None
         self.store = empty_store()
+        self.visible = True  # False while another connection is on screen (set by the runtime)
         self._load_saved_config()
 
     def status_dict(self):
@@ -533,7 +534,7 @@ class CampfireBackend:
             if isinstance(data, dict):
                 rid = str(data.get("roomId") or data.get("room_id") or "")
                 ch = self.store["channels"].get(rid)
-                if ch and rid != self.store.get("channel_id"):
+                if ch and (rid != self.store.get("channel_id") or not self.visible):
                     ch["unread"] = True
                     return True
             return False
@@ -574,6 +575,8 @@ class CampfireBackend:
                 rid = m_room.group(1)
                 for raw in parse_messages(inner):
                     self._upsert_message(rid, raw)
+                    if not self.visible and str(raw.get("author_id")) != self.self_id and rid in self.store["channels"]:
+                        self.store["channels"][rid]["unread"] = True
                     changed = True
                 continue
 

@@ -144,6 +144,7 @@ local function menu(irc: any): Element
 		menu_action("list", "Browse channels", "Fetches the network's channel list", { cmd = "refresh_irc" }),
 		menu_action("plus", "Join a channel…", "Joins, or creates, a channel by name", { cmd = "open_modal", modal = "new-room" }),
 		menu_action("plus", "Add another network…", "Stays connected to this one too", { cmd = "open_modal", modal = "irc", fresh = true }),
+		menu_action("trash-2", "Forget this network", "Disconnects and drops its saved settings", { cmd = "forget_irc", network = irc.id }),
 		ui.divider(),
 		ui.row {
 			align = "center",
@@ -229,6 +230,9 @@ return mod<<State>> {
 		if not chorus or chorus.modal ~= "irc" then
 			return ui.row { width = 0, height = 0 }
 		end
+		-- The dialog is about the attempt in hand: the open network, or a new,
+		-- failed, or saved one (`irc_form`), never silently the one on screen.
+		irc = chorus.irc_form or irc
 
 		local f = form(state, irc)
 		local function input(id: string, value: string, placeholder: string, change: string, extra: { [string]: any }?): Element

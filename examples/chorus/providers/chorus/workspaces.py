@@ -7,6 +7,7 @@ and mentions from all of them, each row tagged with its network.
 
 IRC_COLOR = "#0d9488"
 CAMPFIRE_COLOR = "#ea580c"
+OFFLINE_COLOR = "#9ca3af"
 INBOX_LIMIT = 40
 INBOX_ID = "inbox"
 _MARKDOWN = str.maketrans("", "", "*`~")
@@ -62,6 +63,19 @@ def build_rail(rt, inbox):
             "unread": unread,
             "mentions": mentions,
             "tooltip": f"{be.network} · IRC · {state}",
+        })
+    for nid, saved in rt.ircs.offline():
+        name = saved.get("network") or saved.get("host")
+        how = "sign in to connect" if saved.get("account") else "click to connect"
+        irc_tiles.append({
+            "id": nid,
+            "name": name,
+            "initial": _initials(name),
+            "color": OFFLINE_COLOR,
+            "unread": False,
+            "mentions": 0,
+            "tooltip": f"{name} · IRC · offline, {how} (right-click to forget)",
+            "context": {"cmd": "forget_irc", "network": nid},
         })
     if irc_tiles:
         items.append({"id": "folder-irc", "name": "IRC", "color": IRC_COLOR, "collapsed": "folder-irc" in rt.collapsed, "items": irc_tiles})
@@ -140,7 +154,8 @@ def build_inbox(rt):
                 "_ts": int((last or {}).get("ts") or 0),
             })
     rows.sort(key=lambda r: (not r["unread"], -r["_ts"]))
+    unread = sum(1 for r in rows if r["unread"])  # before trimming: the badge counts everything waiting
     rows = rows[:INBOX_LIMIT]
     for row in rows:
         row.pop("_ts")
-    return {"rows": rows, "unread": sum(1 for r in rows if r["unread"])}
+    return {"rows": rows, "unread": unread}

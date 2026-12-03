@@ -11,6 +11,24 @@ def _show_demo(rt):
     rt.demo_store["demo_mode"] = True
 
 
+def mark_shown_read(rt):
+    """The conversation a connection shows when brought back on screen is now read."""
+    store = rt.store
+    ch = store.get("channels", {}).get(store.get("channel_id") or "")
+    if ch is not None:
+        ch["unread"] = False
+        ch["mentions"] = 0
+
+
+def _open_saved(rt, settings):
+    """A saved network that is not open: connect, or ask for the password it needs."""
+    if settings.get("account"):
+        rt.ircs.ask_again(settings)
+        rt.active_modal = "irc"
+        return
+    rt.connect_irc({**settings, "server": f"{settings['host']}:{settings.get('port', 6697)}"})
+
+
 def fall_back(rt):
     """After the open connection goes away: another IRC network, Campfire, or Demo."""
     if rt.ircs.nets:
@@ -33,10 +51,16 @@ def handle(rt, msg):
         rt.ircs.fresh = False
         if wid == "campfire" and rt.campfire.connected:
             rt.active_backend = "campfire"
+            mark_shown_read(rt)
             return True
         if wid in rt.ircs.nets:
             rt.active_backend = "irc"
             rt.ircs.active_id = wid
+            mark_shown_read(rt)
+            return True
+        offline = dict(rt.ircs.offline())
+        if wid in offline:
+            _open_saved(rt, offline[wid])
             return True
         _show_demo(rt)
         return False  # the demo handler switches between its own workspaces
@@ -65,12 +89,17 @@ def handle(rt, msg):
         rt.handle_message({"cmd": "open_channel", "channel_id": cid})
         return True
 
-    if cmd == "disconnect_irc":
+    if cmd in ("disconnect_irc", "forget_irc"):
         nid = str(msg.get("network") or rt.ircs.active_id or "")
         label = rt.ircs.nets[nid].network if nid in rt.ircs.nets else "IRC"
-        rt.ircs.remove(nid, forget=bool(msg.get("forget")))
-        fall_back(rt)
-        rt.set_toast(f"Disconnected from {label}", "muted")
+        forget = cmd == "forget_irc" or bool(msg.get("forget"))
+        if forget:
+            rt.ircs.forget(nid)
+        else:
+            rt.ircs.remove(nid)
+        if rt.active_backend == "irc":
+            fall_back(rt)
+        rt.set_toast(f"{'Forgot' if forget else 'Disconnected from'} {label}", "muted")
         return True
 
     if cmd == "switch_backend":
@@ -84,11 +113,9 @@ def handle(rt, msg):
             if rt.ircs.nets:
                 rt.active_backend = "irc"
                 rt.ircs.active_id = rt.ircs.active_id or next(iter(rt.ircs.nets))
-            elif rt.ircs.blank.saved.get("account"):
-                rt.active_modal = "irc"  # passwords are never saved: ask for it again
+                mark_shown_read(rt)
             elif rt.ircs.blank.saved.get("host"):
-                saved = rt.ircs.blank.saved
-                rt.connect_irc({**saved, "server": f"{saved['host']}:{saved.get('port', 6697)}"})
+                _open_saved(rt, rt.ircs.blank.saved)
             return True
         return False  # campfire: reconnecting a saved session lives in the runtime
 

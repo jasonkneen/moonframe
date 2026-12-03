@@ -156,12 +156,10 @@ class IrcBackend:
     def request_save(self):
         self._save_needed = True
 
-    def save(self):
-        self._save_needed = False
-        if self.config is None:
-            return
+    def settings(self):
+        """What is saved for this network: never the password."""
         cfg = self.config
-        payload = {
+        return {
             "host": cfg.host,
             "port": cfg.port,
             "tls": cfg.tls,
@@ -169,7 +167,14 @@ class IrcBackend:
             "realname": cfg.realname,
             "account": cfg.sasl_account or "",
             "channels": list(self.autojoin[:CHANNEL_LIMIT]),
+            "network": self.network,
         }
+
+    def save(self):
+        self._save_needed = False
+        if self.config is None:
+            return
+        payload = self.settings()
         if payload == self.saved:
             return
         try:

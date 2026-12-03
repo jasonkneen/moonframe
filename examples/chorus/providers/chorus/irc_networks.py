@@ -2,10 +2,12 @@
 
 Each network saves its settings to `irc/<id>.json` (mode 0600, never the
 password). The pre-multi-network `irc.json` moves there on first load.
-`blank` stands in while no network is open: it carries the last error and
-the defaults the Connect to IRC dialog starts from.
+`blank` stands in for the Connect to IRC dialog while it is not about an
+open network: adding another one, retrying one that failed, or signing in
+to a saved one. It carries that attempt's settings and error.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -13,8 +15,17 @@ import re
 from irc_backend import IrcBackend, parse_server
 
 
-def network_id(host):
-    return "irc-" + (re.sub(r"[^a-z0-9]+", "-", (host or "").lower()).strip("-") or "network")
+def network_id(host, port):
+    """A stable id per server address: host and port, plus a digest so that
+    `irc.example.net` and `irc-example.net` never share one."""
+    host = (host or "").strip().lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", host).strip("-")[:40] or "network"
+    digest = hashlib.sha1(f"{host}:{port}".encode("utf-8")).hexdigest()[:6]
+    return f"irc-{slug}-{port}-{digest}"
+
+
+def saved_id(saved):
+    return network_id(saved.get("host"), saved.get("port") or 6697)
 
 
 class IrcNetworks:
@@ -24,6 +35,7 @@ class IrcNetworks:
         self.nets = {}
         self.active_id = None
         self.fresh = False
+        self.retry = None
         self._migrate(legacy_file)
         self.blank = IrcBackend(os.path.join(folder, ".blank.json"), on_wake=on_wake)
         self.blank.saved = self.last_saved()
@@ -41,7 +53,7 @@ class IrcNetworks:
                 data = json.load(fh)
             if isinstance(data, dict) and data.get("host"):
                 os.makedirs(self.folder, exist_ok=True)
-                os.replace(legacy_file, self._path(network_id(data["host"])))
+                os.replace(legacy_file, self._path(saved_id(data)))
         except (OSError, ValueError):
             pass
 
@@ -63,35 +75,67 @@ class IrcNetworks:
                 continue
         return [data for _mtime, data in sorted(out, key=lambda item: -item[0])]
 
+    def offline(self):
+        """Saved networks that are not open, as (id, settings)."""
+        return [(saved_id(s), s) for s in self.saved_networks() if saved_id(s) not in self.nets]
+
     def last_saved(self):
         saved = self.saved_networks()
         return saved[0] if saved else {}
 
-    # -- the open network ---------------------------------------------------------------------
+    def forget(self, nid):
+        self.remove(nid, forget=True)
+        try:
+            os.remove(self._path(nid))
+        except OSError:
+            pass
+        self.blank.saved = self.last_saved()
+
+    # -- what is on screen, and what the dialog is about --------------------------------------
 
     @property
     def active(self):
-        """The network on screen; `blank` while none is, or while adding a new one."""
-        if self.fresh:
-            return self.blank
+        """The network on screen (`blank` while none is)."""
         return self.nets.get(self.active_id) or self.blank
 
-    def live(self):
-        return [be for be in self.nets.values() if be.connected or be.status == "reconnecting"]
+    def form_backend(self):
+        """The backend the Connect to IRC dialog shows: the open network, or `blank`
+        while adding, retrying, or signing in to a saved network."""
+        if self.fresh or self.retry is not None:
+            return self.blank
+        return self.active
 
     def form_defaults(self):
         """What untouched fields of the Connect to IRC dialog fall back to."""
+        if self.retry is not None:
+            return self.retry
         if self.fresh:
             last = self.last_saved()
             return {"nick": last.get("nick", ""), "realname": last.get("realname", ""), "tls": True}
         return self.active.saved if self.active is not self.blank else self.blank.saved
 
+    def ask_again(self, settings, error=None):
+        """Point the dialog at `settings` (a failed attempt, or a saved network
+        that needs its password), keeping the open network untouched."""
+        self.retry = dict(settings)
+        self.blank.error = error
+
+    def close_form(self):
+        self.fresh = False
+        self.retry = None
+
+    def live(self):
+        return [be for be in self.nets.values() if be.connected or be.status == "reconnecting"]
+
+    # -- connections ---------------------------------------------------------------------------
+
     def connect(self, fields):
         """Open (or reopen) the network `fields` name; returns (ok, error, backend)."""
-        host, _port, _tls = parse_server(fields.get("server", ""), tls=fields.get("tls", True), port=fields.get("port"))
+        host, port, _tls = parse_server(fields.get("server", ""), tls=fields.get("tls", True), port=fields.get("port"))
         if not host:
-            return False, "Enter an IRC server, such as irc.libera.chat", None
-        nid = network_id(host)
+            self.blank.error = "Enter an IRC server, such as irc.libera.chat"
+            return False, self.blank.error, None
+        nid = network_id(host, port)
         be = self.nets.get(nid) or IrcBackend(self._path(nid), on_wake=self._on_wake)
         ok, err = be.connect(**fields)
         if not ok:
@@ -100,7 +144,7 @@ class IrcNetworks:
         be.net_id = nid
         self.nets[nid] = be
         self.active_id = nid
-        self.fresh = False
+        self.close_form()
         return True, None, be
 
     def remove(self, nid, forget=False):
@@ -117,14 +161,13 @@ class IrcNetworks:
         changed = False
         failures = []
         for nid, be in list(self.nets.items()):
-            be.visible = rt.active_backend == "irc" and nid == self.active_id and not self.fresh
+            be.visible = rt.active_backend == "irc" and nid == self.active_id
             if not (be.connected or be.status == "reconnecting"):
                 continue
             if be.step(rt):
                 changed = True
             reason = be.take_failure()
             if reason:
-                self.blank.error = reason
                 self.nets.pop(nid, None)
                 if self.active_id == nid:
                     self.active_id = next(iter(self.nets), None)

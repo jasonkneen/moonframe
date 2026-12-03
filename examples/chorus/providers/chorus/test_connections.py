@@ -7,9 +7,13 @@ import sys
 import tempfile
 import unittest
 
+import workspaces
+from campfire_backend import CampfireBackend
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from chorus import Runtime
+from irc_networks import network_id
 from mock_irc_server import MockIrcServer
 from test_irc import pump
 
@@ -22,6 +26,8 @@ class TestConnections(unittest.TestCase):
         self.libera.state.add_bot("maya", ["#moonframe"], op=True)
         self.ircnet.state.add_bot("toto", ["#linux.fr"])
         self.rt = self.runtime()
+        self.libera_id = network_id("127.0.0.1", self.libera.port)
+        self.ircnet_id = network_id("localhost", self.ircnet.port)
 
     def tearDown(self):
         self.rt.close()
@@ -56,10 +62,10 @@ class TestConnections(unittest.TestCase):
         self.assertIn("hq", ids, "Demo workspaces stay on the rail")
         irc = next(item for item in rail["items"] if item["id"] == "folder-irc")
         self.assertEqual({t["name"] for t in irc["items"]}, {"Libera.Chat", "IRCnet"})
-        self.assertEqual(rail["selected"], "irc-localhost")
+        self.assertEqual(rail["selected"], self.ircnet_id)
         self.assertIsNotNone(rail["inbox"])
 
-        self.rt.handle_message({"cmd": "select_workspace", "workspace_id": "irc-127-0-0-1"})
+        self.rt.handle_message({"cmd": "select_workspace", "workspace_id": self.libera_id})
         self.assertEqual(self.rt.snapshot()["channel"]["name"], "moonframe")
         self.rt.handle_message({"cmd": "select_workspace", "workspace_id": "hq"})
         snap = self.rt.snapshot()
@@ -90,7 +96,7 @@ class TestConnections(unittest.TestCase):
 
     def test_a_network_in_the_background_counts_mentions_in_its_open_channel(self):
         self.both()
-        self.assertEqual(self.rt.ircs.active_id, "irc-localhost")
+        self.assertEqual(self.rt.ircs.active_id, self.ircnet_id)
         self.libera.state.bot_line("maya", "PRIVMSG #moonframe :fabien: are you there?")
         self.assertTrue(pump(self.rt, lambda: any(r["name"] == "#moonframe" for r in self.rt.snapshot()["inbox"])))
         row = next(r for r in self.rt.snapshot()["inbox"] if r["name"] == "#moonframe")
@@ -102,8 +108,8 @@ class TestConnections(unittest.TestCase):
 
     def test_dropping_one_network_keeps_the_other(self):
         self.both()
-        self.rt.handle_message({"cmd": "disconnect_irc", "network": "irc-localhost"})
-        self.assertEqual(list(self.rt.ircs.nets), ["irc-127-0-0-1"])
+        self.rt.handle_message({"cmd": "disconnect_irc", "network": self.ircnet_id})
+        self.assertEqual(list(self.rt.ircs.nets), [self.libera_id])
         self.assertEqual(self.rt.snapshot()["backend"], "irc")
         self.assertEqual(self.rt.snapshot()["irc"]["network"], "Libera.Chat")
 
@@ -114,17 +120,92 @@ class TestConnections(unittest.TestCase):
         self.rt.close()
         self.rt = self.runtime()
         self.assertFalse(os.path.exists(legacy))
-        self.assertTrue(pump(self.rt, lambda: "irc-localhost" in self.rt.ircs.nets and self.rt.ircs.nets["irc-localhost"].status == "online"))
+        self.assertTrue(pump(self.rt, lambda: self.ircnet_id in self.rt.ircs.nets and self.rt.ircs.nets[self.ircnet_id].status == "online"))
         self.assertEqual(self.rt.snapshot()["backend"], "demo", "a restored network waits on the rail")
 
     def test_add_network_dialog_starts_blank_but_keeps_your_nick(self):
         self.both()
         self.rt.handle_message({"cmd": "open_modal", "modal": "irc", "fresh": True})
-        irc = self.rt.snapshot()["irc"]
+        irc = self.rt.snapshot()["irc_form"]
         self.assertEqual(irc["server"], "")
         self.assertEqual(irc["nick"], "fabien")
         self.rt.handle_message({"cmd": "close_modal"})
-        self.assertNotEqual(self.rt.snapshot()["irc"]["server"], "")
+        self.assertNotEqual(self.rt.snapshot()["irc_form"]["server"], "")
+
+    # -- review findings ------------------------------------------------------------------------
+
+    def test_network_ids_keep_distinct_servers_apart(self):
+        ids = {network_id("chat.example.net", 6667), network_id("chat.example.net", 7000),
+               network_id("irc.example.net", 6697), network_id("irc-example.net", 6697)}
+        self.assertEqual(len(ids), 4)
+        self.assertEqual(network_id("IRC.Example.NET", 6697), network_id("irc.example.net", 6697))
+
+    def test_a_failed_new_network_reopens_on_itself_not_the_open_one(self):
+        self.connect(f"127.0.0.1:{self.libera.port}", "#moonframe")
+        self.assertTrue(pump(self.rt, lambda: self.rt.irc.status == "online"))
+        self.rt.handle_message({"cmd": "open_modal", "modal": "irc", "fresh": True})
+        self.rt.handle_message({"cmd": "connect_irc", "server": "127.0.0.1:1", "tls": False, "nick": "fabien", "channels": "#nope"})
+        self.assertTrue(pump(self.rt, lambda: self.rt.active_modal == "irc" and self.rt.snapshot()["irc_form"]["error"]))
+        form = self.rt.snapshot()["irc_form"]
+        self.assertEqual((form["server"], form["port"], form["channels"]), ("127.0.0.1", 1, "#nope"))
+        self.assertEqual(self.rt.snapshot()["irc"]["network"], "Libera.Chat", "the open network is untouched")
+        # Retrying with nothing retyped goes to the failed server again, not to Libera.
+        self.rt.handle_message({"cmd": "connect_irc"})
+        self.assertTrue(pump(self.rt, lambda: "127.0.0.1:1" in (self.rt.snapshot()["irc_form"]["error"] or "")))
+        self.assertEqual(list(self.rt.ircs.nets), [self.libera_id])
+
+    def test_hidden_campfire_still_marks_its_last_room_unread(self):
+        cf = CampfireBackend(os.path.join(self.tmp.name, "cf.json"))
+        cf.store["channels"] = {"5": {"id": "5", "name": "All Talk", "unread": False}}
+        cf.store["channel_id"] = "5"
+        cf._handle_cable_event("message", {"channel": "UnreadRoomsChannel"}, {"roomId": 5})
+        self.assertFalse(cf.store["channels"]["5"]["unread"], "the room on screen stays read")
+        cf.visible = False
+        cf._handle_cable_event("message", {"channel": "UnreadRoomsChannel"}, {"roomId": 5})
+        self.assertTrue(cf.store["channels"]["5"]["unread"])
+
+    def test_bringing_a_network_back_on_screen_reads_its_conversation(self):
+        self.both()
+        self.libera.state.bot_line("maya", "PRIVMSG #moonframe :fabien: still there?")
+        self.assertTrue(pump(self.rt, lambda: self.rt.ircs.nets[self.libera_id].store["channels"]["#moonframe"]["mentions"] == 1))
+        self.rt.handle_message({"cmd": "select_workspace", "workspace_id": self.libera_id})
+        ch = self.rt.ircs.nets[self.libera_id].store["channels"]["#moonframe"]
+        self.assertEqual((ch["unread"], ch["mentions"]), (False, 0))
+        tile = next(t for f in self.rt.snapshot()["rail"]["items"] if f["id"] == "folder-irc" for t in f["items"] if t["id"] == self.libera_id)
+        self.assertEqual(tile["mentions"], 0)
+
+    def test_saved_networks_that_sign_in_are_on_the_rail_and_ask_for_the_password(self):
+        os.makedirs(os.path.join(self.tmp.name, "irc"), exist_ok=True)
+        nid = network_id("irc.libera.chat", 6697)
+        with open(os.path.join(self.tmp.name, "irc", nid + ".json"), "w", encoding="utf-8") as fh:
+            json.dump({"host": "irc.libera.chat", "port": 6697, "tls": True, "nick": "fabien", "account": "fabien", "channels": ["#moonframe"], "network": "Libera.Chat"}, fh)
+        self.rt.close()
+        self.rt = self.runtime()
+        self.assertEqual(self.rt.ircs.nets, {}, "a network that signs in is not reopened without its password")
+        irc = next(item for item in self.rt.snapshot()["rail"]["items"] if item["id"] == "folder-irc")
+        tile = next(t for t in irc["items"] if t["id"] == nid)
+        self.assertIn("sign in", tile["tooltip"])
+        self.assertEqual(tile["context"], {"cmd": "forget_irc", "network": nid})
+        self.rt.handle_message({"cmd": "select_workspace", "workspace_id": nid})
+        self.assertEqual(self.rt.active_modal, "irc")
+        form = self.rt.snapshot()["irc_form"]
+        self.assertEqual((form["server"], form["account"], form["channels"]), ("irc.libera.chat", "fabien", "#moonframe"))
+        self.rt.handle_message({"cmd": "forget_irc", "network": nid})
+        self.assertFalse(any(t["id"] == nid for f in self.rt.snapshot()["rail"]["items"] for t in f.get("items", [])))
+
+    def test_inbox_badge_counts_beyond_the_rows_shown(self):
+        self.both()
+        self.libera.state.bot_line("maya", "PRIVMSG fabien :one")
+        self.ircnet.state.bot_line("toto", "PRIVMSG fabien :two")
+        self.assertTrue(pump(self.rt, lambda: {"maya", "toto"} <= {r["name"] for r in self.rt.snapshot()["inbox"]}))
+        unread = self.rt.snapshot()["rail"]["inbox"]["count"]
+        old, workspaces.INBOX_LIMIT = workspaces.INBOX_LIMIT, 1
+        try:
+            snap = self.rt.snapshot()
+            self.assertEqual(len(snap["inbox"]), 1)
+            self.assertEqual(snap["rail"]["inbox"]["count"], unread)
+        finally:
+            workspaces.INBOX_LIMIT = old
 
 
 if __name__ == "__main__":
