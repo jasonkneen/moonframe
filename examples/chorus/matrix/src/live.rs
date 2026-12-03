@@ -58,7 +58,8 @@ pub fn bounded(mut messages: Vec<Message>) -> Vec<Message> {
         message.replies.drain(..extra);
     }
     let mut order: Vec<usize> = (0..messages.len()).collect();
-    order.sort_by_key(|&i| std::cmp::Reverse(active(&messages[i])));
+    // Most recent first; of equal times, the later one.
+    order.sort_by_key(|&i| std::cmp::Reverse((active(&messages[i]), i)));
     let mut kept = vec![false; messages.len()];
     let (mut total, mut bytes, mut any) = (0, 2, false);
     for i in order {

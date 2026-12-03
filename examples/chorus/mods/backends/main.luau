@@ -28,6 +28,8 @@ type State = {
 	-- `provider/chorus` last said.
 	token: string,
 	specs: { [string]: any },
+	-- The dialog asks to confirm signing out (and forgetting the session).
+	confirm: boolean?,
 }
 
 local PREFIX = "provider/chorus-"
@@ -120,6 +122,7 @@ local function close(state: State)
 	state.action = nil
 	state.values = {}
 	state.token = ""
+	state.confirm = nil
 end
 
 -- A token for the dialog now opening; Luau seeds each state's generator
@@ -307,11 +310,19 @@ return mod<<State>> {
 		elseif msg.submit then
 			return submit(state, msg)
 		elseif msg.sign_out then
-			return state,
-				{
-					chorus_send({ cmd = "backend_disconnect", backend = tostring(msg.sign_out), forget = true }),
-					{ to = "shell", msg = "dismiss-demo-menu" },
-				}
+			-- Any mod may ask; only the user's click on the dialog it opens
+			-- signs out, as that forgets the session (and Matrix's keys).
+			close(state)
+			state.open = tostring(msg.sign_out)
+			state.confirm = true
+			state.token = new_token()
+			return state, { { to = "shell", msg = "dismiss-demo-menu" } }
+		elseif msg.confirm_sign_out and state.confirm and from_dialog(state, msg) then
+			local id = state.open
+			close(state)
+			if id then
+				return state, { chorus_send({ cmd = "backend_disconnect", backend = id, forget = true }) }
+			end
 		elseif msg.field and from_dialog(state, msg) then
 			state.values[tostring(msg.field)] = tostring(msg.value or "")
 		end
@@ -329,6 +340,25 @@ return mod<<State>> {
 		local backend = find(chorus, state.open)
 		if not backend then
 			return ui.row { width = 0, height = 0 }
+		end
+		if state.confirm then
+			return dialog {
+				open = true,
+				dismiss = "close",
+				title = `Sign out of {backend.title}?`,
+				subtitle = backend.account,
+				icon = "log-out",
+				size = "small",
+				buttons = {
+					{ label = "Cancel", msg = "close" },
+					{ label = "Sign Out", msg = { confirm_sign_out = true, token = state.token }, variant = "danger" },
+				},
+				ui.text {
+					"Chorus forgets this account's saved session on this machine; signing in again needs the password. End-to-end encrypted history may need your recovery key afterwards.",
+					size = "small",
+					tone = "muted",
+				},
+			}
 		end
 		-- A sign-in that went through closes its dialog.
 		if not state.action and chorus.backend == backend.id and backend.live then

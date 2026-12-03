@@ -142,6 +142,13 @@ class TestLimits(unittest.TestCase):
         self.assertEqual(shown[0]["topic"], "release")
         self.assertEqual([r["body"] for r in shown[0]["replies"]], ["new reply"])
 
+    def test_of_messages_sent_in_the_same_second_the_newest_stay(self):
+        big = "x" * 9_000
+        messages = [msg(i, "", ts=100, content=big) for i in range(1, 200)]
+        shown = zm.bounded(zm.timeline(messages, ME))
+        self.assertEqual(shown[-1]["id"], "199")
+        self.assertEqual([int(m["id"]) for m in shown], sorted(int(m["id"]) for m in shown))
+
     def test_a_busy_room_keeps_only_its_newest_messages(self):
         backend = Backend("/nonexistent", lambda ev, **f: None)
         for i in range(CACHED + 50):

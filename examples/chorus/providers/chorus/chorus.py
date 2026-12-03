@@ -399,10 +399,17 @@ class Runtime:
             return
 
         if cmd == "member_query":
-            # What the people picker or an @mention searches: listed first,
-            # before the snapshot's member cap.
+            # What the people picker or an @mention searches, and the people
+            # picked so far: listed first, before the snapshot's member cap.
             self.store["member_query"] = str(msg.get("query") or "")[:64]
+            if "keep" in msg:
+                keep = msg.get("keep") if isinstance(msg.get("keep"), list) else []
+                self.store["member_keep"] = [str(k) for k in keep[:50]]
             return
+
+        if cmd in ("close_picker", "confirm_picker"):
+            self.store["member_query"] = ""
+            self.store["member_keep"] = []
 
         if cmd == "close_modal":
             self.active_modal = None

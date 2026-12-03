@@ -251,11 +251,13 @@ MAX_MEMBERS = 300
 
 
 def shown_members(store):
-    """You first, then those matching what the people picker or an @mention
-    searches (`member_query`), then the others online, then the rest, at most
-    MAX_MEMBERS: anyone can be found, however large the server."""
+    """You first, then the people picked in the picker (`member_keep`), then
+    those matching what it or an @mention searches (`member_query`), then the
+    others online, then the rest, at most MAX_MEMBERS: anyone can be found,
+    and stays listed once picked, however large the server."""
     self_id = store.get("self_id")
     query = str(store.get("member_query") or "").strip().lower()
+    keep = set(store.get("member_keep") or [])
 
     def matches(m):
         return bool(query) and (query in str(m.get("name", "")).lower() or query in str(m.get("handle", "")).lower())
@@ -263,6 +265,7 @@ def shown_members(store):
     members = list(store["members"].values())
     members.sort(key=lambda m: (
         m.get("id") != self_id,
+        m.get("id") not in keep,
         not matches(m),
         m.get("status") in ("offline", "invisible"),
     ))

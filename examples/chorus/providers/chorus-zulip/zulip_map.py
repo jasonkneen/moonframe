@@ -145,7 +145,8 @@ def bounded(messages):
         trimmed.append(dict(m, replies=replies[-MAX_REPLIES:]) if len(replies) > MAX_REPLIES else m)
     kept = set()
     total, size = 0, 2
-    for i in sorted(range(len(trimmed)), key=lambda i: _active(trimmed[i]), reverse=True):
+    # Most recent first; of equal times (Zulip's whole seconds), the later one.
+    for i in sorted(range(len(trimmed)), key=lambda i: (_active(trimmed[i]), i), reverse=True):
         total += 1 + len(trimmed[i].get("replies") or [])
         # Each message's JSON, and the comma before it.
         size += len(json.dumps(trimmed[i], ensure_ascii=False).encode("utf-8")) + 1

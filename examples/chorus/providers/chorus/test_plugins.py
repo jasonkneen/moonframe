@@ -275,6 +275,15 @@ class TestPluginRuntime(unittest.TestCase):
         self.assertIn("User 4321", names)
         self.assertLessEqual(len(names), 300)
 
+    def test_people_picked_stay_listed_after_the_search_clears(self):
+        self.sign_in()
+        self.event({"ev": "members", "members": [{"id": f"@u{i}:x", "name": f"User {i}"} for i in range(5000)]})
+        picked = self.rt.plugins.known("acme").ids.user("@u4321:x")
+        self.rt.handle_message({"cmd": "member_query", "query": "", "keep": [picked]})
+        self.assertIn(picked, [m["id"] for m in self.rt.snapshot()["members"]])
+        self.rt.handle_message({"cmd": "close_picker"})
+        self.assertNotIn(picked, [m["id"] for m in self.rt.snapshot()["members"]])
+
     def test_a_dropped_session_falls_back_to_demo(self):
         self.sign_in()
         self.event({"ev": "status", "state": "logged_out", "error": "token revoked"})
