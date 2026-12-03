@@ -40,6 +40,7 @@ mod font_size;
 mod gestures;
 mod history;
 mod input_caret;
+mod instance_cost;
 mod lightbox;
 mod list_scoped;
 mod list_scroll;

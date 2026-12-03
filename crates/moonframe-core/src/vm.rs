@@ -9,7 +9,11 @@ use {
         Lua, LuaOptions, StdLib, Value, Variadic, VmState,
         chunk::{Chunk, ChunkMode, Compiler},
     },
-    std::{cell::Cell, rc::Rc},
+    std::{
+        cell::{Cell, RefCell},
+        collections::HashMap,
+        rc::Rc,
+    },
 };
 
 const PRELUDE: &str = include_str!("prelude.luau");
@@ -70,12 +74,7 @@ pub(crate) fn open(
     let lua = Lua::new_with(libs, LuaOptions::new())?;
     // Disable Luau fastcalls that handle userdata inline without bailing out
     // to our wrapped globals (`DataProxy` masquerades as a read-only table).
-    lua.set_compiler(Compiler::new().set_disabled_builtins(vec![
-        "getmetatable".to_owned(),
-        "rawequal".to_owned(),
-        "type".to_owned(),
-        "typeof".to_owned(),
-    ]));
+    lua.set_compiler(compiler());
     let globals = lua.globals();
     for removed in REMOVED {
         globals.raw_set(*removed, Value::Nil)?;
@@ -179,9 +178,44 @@ pub fn printable(line: &str) -> String {
         .collect()
 }
 
-/// A script's source as a chunk named `name` in errors. Always text: Luau
-/// bytecode is not verified when loaded, so a file that looks like bytecode
-/// could escape the sandbox; in text mode it is a syntax error.
+/// The compiler every state uses. It leaves out the Luau fastcalls that
+/// handle userdata inline without bailing out to our wrapped globals
+/// (`DataProxy` masquerades as a read-only table).
+fn compiler() -> Compiler {
+    Compiler::new().set_disabled_builtins(vec![
+        "getmetatable".to_owned(),
+        "rawequal".to_owned(),
+        "type".to_owned(),
+        "typeof".to_owned(),
+    ])
+}
+
+/// Sources whose bytecode is kept; past it, the cache starts over.
+const MAX_COMPILED: usize = 512;
+
+thread_local! {
+    /// Bytecode by the source text it was compiled from, with [`compiler`]:
+    /// every state compiles the prelude, and every instance of a mod its
+    /// file, so a tab switch would compile both again.
+    static COMPILED: RefCell<HashMap<String, Rc<[u8]>>> = RefCell::new(HashMap::new());
+}
+
+/// `source`'s bytecode, compiled once; `None` when it does not compile, so
+/// the error comes from loading the text as before.
+fn compiled(source: &str) -> Option<Rc<[u8]>> {
+    COMPILED.with_borrow_mut(|cache| {
+        if let Some(bytecode) = cache.get(source) {
+            return Some(bytecode.clone());
+        }
+        let bytecode: Rc<[u8]> = compiler().compile(source).ok()?.into();
+        if cache.len() >= MAX_COMPILED {
+            cache.clear();
+        }
+        cache.insert(source.to_owned(), bytecode.clone());
+        Some(bytecode)
+    })
+}
+
 /// A table of globals for one chunk: it reads the shared ones, and what it
 /// assigns stays its own.
 pub(crate) fn own_globals(lua: &Lua) -> mlua::Result<mlua::Table> {
@@ -192,8 +226,15 @@ pub(crate) fn own_globals(lua: &Lua) -> mlua::Result<mlua::Table> {
     Ok(globals)
 }
 
+/// A script's source as a chunk named `name` in errors. Never bytecode
+/// from a file: Luau bytecode is not verified when loaded, so a file that
+/// looks like bytecode could escape the sandbox; in text mode it is a
+/// syntax error. What loads as bytecode is what this process compiled from
+/// that text, kept so the same text is compiled once ([`compiled`]).
 pub(crate) fn text<'a>(lua: &Lua, source: &'a str, name: &str) -> Chunk<'a> {
-    lua.load(source)
-        .set_mode(ChunkMode::Text)
-        .set_name(format!("={name}"))
+    let chunk = match compiled(source) {
+        Some(bytecode) => lua.load(bytecode.to_vec()).set_mode(ChunkMode::Binary),
+        None => lua.load(source).set_mode(ChunkMode::Text),
+    };
+    chunk.set_name(format!("={name}"))
 }
