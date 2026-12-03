@@ -15,6 +15,7 @@
 //! gpui-kit app can use it.
 
 // keep-sorted start
+pub mod captions;
 mod editor;
 pub mod model;
 pub mod ops;
