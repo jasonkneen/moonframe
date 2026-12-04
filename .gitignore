@@ -28,3 +28,6 @@ mise.local.toml
 
 # Claude Code
 /.claude/worktrees/
+
+# Local agent session state
+/.cua/

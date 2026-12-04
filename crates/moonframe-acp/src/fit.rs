@@ -3,8 +3,8 @@
 //! Each run's transcript can hold hundreds of tool calls, so thirty saved runs
 //! together easily pass the limit and would make the whole publish fail. When
 //! they do, older finished runs give up their tool-call details first while
-//! keeping their text, summary and `tool_count`; active runs stay whole unless
-//! even they alone do not fit.
+//! keeping their text, summary and `tool_count`, then the oldest finished runs
+//! go; active runs stay whole unless even they alone do not fit.
 
 use serde_json::{Value, json};
 
@@ -47,28 +47,30 @@ pub(crate) fn runs(mut runs: Vec<(bool, Value)>, room: usize) -> Value {
         total -= before.saturating_sub(values(run));
     }
 
-    // Second: if active runs alone still exceed the room, trim their oldest
+    // Second: drop finished runs, oldest first, so live replies keep their
+    // text and tool details for as long as they fit on their own.
+    while total > room {
+        let Some(index) = runs.iter().rposition(|(finished, _)| *finished) else {
+            break;
+        };
+        let (_, removed) = runs.remove(index);
+        total -= values(&removed);
+    }
+
+    // Third: if active runs alone still exceed the room, trim their oldest
     // transcript parts, plan and tools, oldest active run first.
-    for (finished, run) in runs.iter_mut().rev() {
+    for (_, run) in runs.iter_mut().rev() {
         if total <= room {
             break;
-        }
-        if *finished {
-            continue;
         }
         trim_active(run, &mut total, room);
     }
 
-    // Last resort: drop oldest finished runs, then oldest remaining runs.
+    // Last resort: drop the oldest remaining runs.
     while total > room {
-        let drop_at = runs
-            .iter()
-            .rposition(|(finished, _)| *finished)
-            .or_else(|| (!runs.is_empty()).then_some(runs.len() - 1));
-        let Some(index) = drop_at else {
+        let Some((_, removed)) = runs.pop() else {
             break;
         };
-        let (_, removed) = runs.remove(index);
         total -= values(&removed);
     }
 
@@ -219,6 +221,41 @@ mod tests {
         assert_eq!(list[0]["tools"].as_array().unwrap().len(), 12);
         assert_eq!(list[0]["parts"].as_array().unwrap().len(), 3);
         assert_eq!(list[2]["tools"], json!([]));
+    }
+
+    #[test]
+    fn finished_runs_go_before_an_active_run_is_trimmed() {
+        let input = vec![
+            (false, heavy_run("active", "running", 120)),
+            (true, heavy_run("old-1", "done", 120)),
+            (true, heavy_run("old-2", "done", 120)),
+        ];
+        let active_cost = values(&input[0].1);
+        // The active run fits alone, but not beside any compacted history.
+        let room = active_cost + 5;
+        let fitted = runs(input, room);
+        let list = fitted.as_array().unwrap();
+
+        assert!(values(&fitted) <= room);
+        assert_eq!(list.len(), 1, "finished runs are dropped");
+        assert_eq!(list[0]["id"], "active");
+        assert_eq!(list[0]["tools"].as_array().unwrap().len(), 12);
+        assert_eq!(list[0]["parts"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn an_active_run_too_big_alone_is_trimmed_not_dropped() {
+        let input = vec![
+            (false, heavy_run("active", "running", 120)),
+            (true, heavy_run("old", "done", 120)),
+        ];
+        let fitted = runs(input, 200);
+        let list = fitted.as_array().unwrap();
+
+        assert!(values(&fitted) <= 200);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["id"], "active");
+        assert_eq!(list[0]["text"], "fix it");
     }
 
     #[test]

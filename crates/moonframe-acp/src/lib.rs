@@ -40,6 +40,7 @@
 //! instructions, and a run's `warning` says what it was stopped from doing
 //! or that the bundle's signature broke.
 
+// keep-sorted start
 mod agents;
 mod allow;
 mod brief;
@@ -51,6 +52,7 @@ mod place;
 mod run;
 mod tree;
 mod verify;
+// keep-sorted end
 
 pub use keeper::{Keeper, set_keeper};
 use {
